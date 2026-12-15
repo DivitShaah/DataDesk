@@ -10,5 +10,6 @@ __pycache__/
 .streamlit/secrets.toml
 
 # Other local files
+data/
 .DS_Store
 Thumbs.db

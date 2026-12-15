@@ -1,0 +1,216 @@
+"""PostgreSQL AST validation for generated read-only queries."""
+from sqlglot import ErrorLevel, exp, parse, tokenize
+from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokens import TokenType
+
+
+MAX_SQL_LENGTH = 10_000
+ALLOWED_TABLES = frozenset(
+    {
+        "customers",
+        "departments",
+        "employee_location_history",
+        "employee_projects",
+        "employee_training",
+        "employees",
+        "leave_requests",
+        "office_locations",
+        "order_items",
+        "orders",
+        "performance_reviews",
+        "products",
+        "project_milestones",
+        "projects",
+        "purchase_order_items",
+        "purchase_orders",
+        "salary_history",
+        "sales",
+        "support_tickets",
+        "training_courses",
+        "vendor_invoices",
+        "vendor_payments",
+        "vendors",
+    }
+)
+ALLOWED_FUNCTIONS = frozenset(
+    {
+        "ABS",
+        "AGE",
+        "ARRAY_AGG",
+        "AVG",
+        "BTRIM",
+        "CAST",
+        "CEIL",
+        "CEILING",
+        "CHAR_LENGTH",
+        "CHARACTER_LENGTH",
+        "COALESCE",
+        "CONCAT",
+        "CONCAT_WS",
+        "COUNT",
+        "CURRENT_DATE",
+        "CURRENT_TIME",
+        "CURRENT_TIMESTAMP",
+        "DATE_PART",
+        "DATE_TRUNC",
+        "EXTRACT",
+        "FLOOR",
+        "GREATEST",
+        "INITCAP",
+        "LEAST",
+        "LEFT",
+        "LENGTH",
+        "LOWER",
+        "MAX",
+        "MIN",
+        "MOD",
+        "NOW",
+        "NULLIF",
+        "POWER",
+        "ROUND",
+        "STRING_AGG",
+        "SUBSTRING",
+        "SUM",
+        "TO_CHAR",
+        "TO_DATE",
+        "TO_NUMBER",
+        "TRIM",
+        "UPPER",
+    }
+)
+_FORBIDDEN_EXPRESSIONS = (
+    exp.DML,
+    exp.DDL,
+    exp.Command,
+    exp.Into,
+    exp.Lock,
+    exp.Operator,
+)
+
+
+class SQLValidationError(ValueError):
+    """Raised when SQL does not satisfy the application's read-only policy."""
+
+
+DEFAULT_ALLOWED_FUNCTIONS = ALLOWED_FUNCTIONS
+
+
+def parse_read_only_select(
+    sql: str,
+    *,
+    allowed_tables: frozenset[str] | set[str] | None = None,
+    allowed_functions: frozenset[str] | set[str] | None = None,
+    dialect: str = "postgres",
+) -> exp.Expression:
+    """Parse and allow only one SELECT over approved tables and functions."""
+    if not isinstance(sql, str) or not sql.strip():
+        raise SQLValidationError("A SQL query is required.")
+    if len(sql) > MAX_SQL_LENGTH:
+        raise SQLValidationError("The SQL query exceeds the allowed length.")
+
+    tables_allowlist = (
+        ALLOWED_TABLES
+        if allowed_tables is None
+        else frozenset(name.lower() for name in allowed_tables if name and name.strip())
+    )
+    if not tables_allowlist:
+        raise SQLValidationError("No approved tables are available for querying.")
+    functions_allowlist = (
+        ALLOWED_FUNCTIONS
+        if allowed_functions is None
+        else frozenset(fn.upper() for fn in allowed_functions)
+    )
+    sql_dialect = "sqlite" if dialect.lower() == "sqlite" else "postgres"
+
+    try:
+        tokens = tokenize(sql, read=sql_dialect)
+        if not tokens or tokens[0].token_type not in (TokenType.SELECT, TokenType.WITH):
+            raise SQLValidationError("Only read-only SELECT queries are allowed.")
+        if sum(token.token_type is TokenType.SEMICOLON for token in tokens) > 1:
+            raise SQLValidationError("Exactly one SQL statement is allowed.")
+        statements = parse(sql, read=sql_dialect, error_level=ErrorLevel.RAISE)
+    except (ParseError, TokenError) as error:
+        label = "SQLite" if sql_dialect == "sqlite" else "PostgreSQL"
+        raise SQLValidationError(f"The SQL query is not valid {label} syntax.") from error
+
+    statements = [
+        statement
+        for statement in statements
+        if statement is not None and not isinstance(statement, exp.Semicolon)
+    ]
+    if len(statements) != 1:
+        raise SQLValidationError("Exactly one SQL statement is allowed.")
+
+    query = statements[0]
+    if not isinstance(query, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
+        raise SQLValidationError("Only read-only SELECT queries are allowed.")
+
+    if any(isinstance(node, _FORBIDDEN_EXPRESSIONS) for node in query.walk()):
+        raise SQLValidationError("The query contains a prohibited SQL operation.")
+
+    cte_names = {
+        cte.alias_or_name.lower()
+        for cte in query.find_all(exp.CTE)
+        if cte.alias_or_name
+    }
+    for table in query.find_all(exp.Table):
+        name = table.name.lower()
+        schema = table.db.lower()
+        catalog = table.catalog.lower()
+        if not name or catalog:
+            raise SQLValidationError("Only approved public tables may be queried.")
+        if not schema and name in cte_names:
+            continue
+        qualified = f"{schema}.{name}" if schema else name
+        if schema:
+            if qualified in tables_allowlist:
+                continue
+            if schema == "public" and name in tables_allowlist:
+                continue
+            raise SQLValidationError("Only approved public tables may be queried.")
+        if name not in tables_allowlist:
+            raise SQLValidationError("Only approved public tables may be queried.")
+
+    for function in query.find_all(exp.Func):
+        name = (
+            function.name.upper()
+            if isinstance(function, exp.Anonymous)
+            else function.sql_name().upper()
+        )
+        if name not in functions_allowlist:
+            raise SQLValidationError("The query uses a function that is not permitted.")
+
+    for node in query.find_all(exp.Dot):
+        if isinstance(node.expression, exp.Func):
+            namespace = node.this.name.lower() if isinstance(node.this, exp.Identifier) else ""
+            if sql_dialect != "postgres" or namespace != "pg_catalog":
+                raise SQLValidationError("Qualified user-defined functions are not allowed.")
+
+    if query.find(exp.Parameter):
+        raise SQLValidationError("Dynamic SQL parameters are not allowed in query text.")
+
+    for select in query.find_all(exp.Select):
+        if select.args.get("into") or select.args.get("locks"):
+            raise SQLValidationError("SELECT INTO and row-locking queries are not allowed.")
+
+    return query
+
+
+def is_read_only_select(
+    sql: str,
+    *,
+    allowed_tables: frozenset[str] | set[str] | None = None,
+    allowed_functions: frozenset[str] | set[str] | None = None,
+    dialect: str = "postgres",
+) -> bool:
+    """Compatibility predicate for callers that need a boolean validation result."""
+    try:
+        parse_read_only_select(
+            sql,
+            allowed_tables=allowed_tables,
+            allowed_functions=allowed_functions,
+            dialect=dialect,
+        )
+    except SQLValidationError:
+        return False
+    return True

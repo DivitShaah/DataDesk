@@ -1,0 +1,116 @@
+# Changelog
+
+All notable project milestones from Day 1 of the internship project through the Phase 0 SaaS baseline are documented here in chronological order.
+
+**Status legend:**
+- **Implemented** – Code, schema, or documentation exists in the repository.
+- **Tested** – Verified by documented automated tests or direct execution.
+- **Planned** – Approved on the roadmap for an upcoming phase.
+- **Pending** – Proposed and awaiting separate review/approval or future implementation.
+- **Deferred** – Intentionally postponed to a later review cycle.
+
+---
+
+## Pre-Commit / Week 1 Foundation (Exact date unrecorded; prior to 2026-12-09)
+*Reconstructed from [`README.md`](README.md), [`docs/TECHNICAL.md`](docs/TECHNICAL.md), and initial commit `9984efc`.*
+
+- **Status:** Implemented; Tested (manual checks)
+- **What was done:** Built the initial Natural Language to SQL Generator prototype (`app.py`, `backend.py`, `create_db.py`, `company.db`) covering Week 1 LLM and OpenAI-style API fundamentals.
+- **Why:** Enable non-technical users (managers, HR, sales) to ask plain-English questions about employees and departments without writing SQL.
+- **How it was implemented:**
+  - Created a light-themed Streamlit UI (`app.py`, `.streamlit/config.toml`) with example question buttons, `format_sql`, and inline error states.
+  - Integrated Groq SDK (`openai/gpt-oss-120b`, `temperature=0`) using system/user prompting, schema context (`SCHEMA_TEXT`), and JSON reply parsing (`parse_reply`), alongside a no-key local rule fallback (`generate_sql_demo`).
+  - Seeded a 2-table local SQLite database (`company.db` with `departments` and `employees`) and added a regex-based single-SELECT check (`is_single_select`).
+- **Outcome:** Working single-page prototype with four example queries and deterministic demo error triggers (`offline`, `delete`, `bonus`, blank input).
+- **Tests performed:** Manual UI walkthroughs; no automated test suite existed at this stage (as documented in initial `docs/TECHNICAL.md`).
+
+---
+
+## 2026-12-09 — Initial GitHub Repository & Prototype Commits (`cfc1d73`, `9984efc`, `1a860bc`)
+*Verified via `git log --stat --format=fuller`.*
+
+- **Status:** Implemented
+- **What was done:** Created the GitHub repository (`DivitShaah/nl2sql`), pushed the initial `README.md` (`cfc1d73`, 15:42 IST), committed the complete SQLite + Streamlit + Groq prototype (`9984efc`, 15:59 IST, 11 files), and merged remote `README.md` updates (`1a860bc`, 16:30 IST).
+- **Why:** Establish version control, exclude `.env`/`.venv/` via `.gitignore`, and document Week 1 learning outcomes and troubleshooting in `docs/TECHNICAL.md`.
+- **How it was implemented:** Standard Git repository initialization with `README.md`, `docs/TECHNICAL.md`, `docs/USER_GUIDE.md` (empty placeholder), and `docs/screenshot.png`.
+- **Outcome:** Repository cleanly versioned on `main`.
+- **Tests performed:** No automated test suite existed yet; manual UI/syntax check instructions were documented in `docs/TECHNICAL.md`.
+
+---
+
+## 2026-12-09 — Migration to Supabase PostgreSQL & 23-Table Schema (`ca3fc2e`)
+*Verified via commit `ca3fc2e` (`2026-12-09 19:06:11 +0530`) and `company.db` inspection.*
+
+- **Status:** Implemented
+- **What was done:** Migrated runtime execution from local SQLite to hosted **Supabase PostgreSQL**, expanded the schema from 2 tables to **23 related tables**, and updated `company.db` to a 19,165-row offline snapshot.
+- **Why:** Replace the tiny local SQLite file with a realistic, multi-domain relational company dataset (HR, projects, sales/orders, procurement, vendor payments, and customer support) on hosted PostgreSQL.
+- **How it was implemented:**
+  - Added `db.py` (SQLAlchemy `postgresql+psycopg2` engine with `sslmode=require` and `pool_pre_ping=True`) and `main.py` (connection smoke test).
+  - Expanded `create_db.py` to create 23 tables, 26 indexes, RLS enablement, and `en_IN` Faker synthetic data; added `Faker`, `SQLAlchemy`, and `psycopg2` to `requirements.txt`.
+  - Updated `app.py` (`SCHEMA`) and `backend.py` (`SCHEMA_TEXT`) with all 23 table definitions and revenue/office-history rules.
+- **Outcome:** App ran against hosted Supabase PostgreSQL; `company.db` remained an unused 1.59 MB legacy SQLite snapshot.
+- **Tests performed:** Connection smoke check via `main.py` and manual example queries.
+
+---
+
+## 2026-12-10 — Dataset Scaling, Security Audit & Service-Layer Refactor (Uncommitted Baseline Work)
+*Verified via [`audit/REPORT.md`](audit/REPORT.md) (`2026-12-10`), [`migrations/001_readonly_app_role.sql`](migrations/001_readonly_app_role.sql), and file timestamps.*
+
+- **Status:** Implemented; Tested (initial suite)
+- **What was done:**
+  1. Authored [`scale_sample_data.py`](scale_sample_data.py) and scaled Supabase fact/history tables to **1,520,828 rows** (`220.7`–`220.8 MB`), with a 460 MB storage guard.
+  2. Conducted a read-only database health audit ([`audit/REPORT.md`](audit/REPORT.md)), identifying that the runtime connection used the privileged `postgres` role (`BYPASSRLS`, `CREATEDB`, `CREATEROLE`, `REPLICATION`) while RLS was enabled without policies.
+  3. Refactored query generation, validation, execution, and orchestration out of `app.py` into [`services/`](services/__init__.py):
+     - [`services/sql_validation.py`](services/sql_validation.py): PostgreSQL AST validation (`sqlglot>=26.0`) enforcing one `SELECT`/set-op over 23 `ALLOWED_TABLES` and 42 `ALLOWED_FUNCTIONS`.
+     - [`services/query_execution.py`](services/query_execution.py): Re-validation, outer `LIMIT 1000`, `SET TRANSACTION READ ONLY`, `5000ms` statement timeout, `search_path = pg_catalog, public`, and bound `:params`.
+     - [`services/sql_generation.py`](services/sql_generation.py) and [`services/query_service.py`](services/query_service.py): Unified generation routing and safe UI status mapping.
+  4. Split `db.py` into least-privilege `create_database_engine()` (`APP_DB_USER` / `APP_DB_PASSWORD`, `nl2sql_app`) and `create_admin_database_engine()` (`user` / `password`), and authored [`migrations/001_readonly_app_role.sql`](migrations/001_readonly_app_role.sql) and [`docs/PHASE_1_SECURITY.md`](docs/PHASE_1_SECURITY.md).
+  5. Added the automated test suite in `tests/` (`test_database_config.py`, `test_query_service.py`, `test_sql_validation.py`, `test_query_execution.py`).
+- **Why:** Replace regex SQL checking (`is_single_select`) with AST-level allowlisting, eliminate privileged `postgres` credentials from app runtime, and establish regression tests.
+- **Outcome:** Core security refactoring implemented; live `nl2sql_app` role setup awaited manual database-owner approval, so `test_query_execution.py` initially used `create_admin_database_engine()`.
+- **Tests performed:** Unit tests for config, query service, and SQL validation, plus read-only execution tests against Supabase.
+
+---
+
+## 2026-12-15 — Restricted Role Closure, Live Database Audit & Phase 0 SaaS Baseline
+*Verified via [`audit/REPORT.md`](audit/REPORT.md) closure update, live Supabase diagnostics, Git inspection, and test runs.*
+
+- **Status:** Implemented; Tested
+- **What was done:**
+  1. Confirmed [`migrations/001_readonly_app_role.sql`](migrations/001_readonly_app_role.sql) is active on Supabase (`nl2sql_app` role verified with `NOSUPERUSER`, `NOBYPASSRLS`, `SELECT`-only on all 23 tables, RLS policies `nl2sql_app_read` active, zero access to `auth`/`storage`/`vault`/`extensions`). Documented inherited `PUBLIC` `TEMP` database privilege as an accepted limitation mitigated by `SET TRANSACTION READ ONLY`.
+  2. Verified Streamlit app startup (`http://localhost:8501`) in `.venv` and configured local Git `main` to track `origin/main` without altering uncommitted work.
+  3. Completed Phase 0 SaaS baseline audit (code, Supabase DB health, security, and gaps toward the 3-block SaaS architecture).
+  4. Hardened [`db.py`](db.py) with explicit `connect_timeout = 10` and independent `APP_DB_USER` validation (no longer fails when maintenance `user` is omitted in runtime-only `.env`).
+  5. Updated stale `salary_history` cardinality text in [`backend.py`](backend.py) (`SCHEMA_TEXT`) from `"one or two records"` to `"2 to 21 per employee in the scaled dataset"`.
+  6. Expanded tests: added `db.py` timeout/validation tests in [`tests/test_database_config.py`](tests/test_database_config.py), added [`tests/test_backend.py`](tests/test_backend.py), and added `RestrictedAppRoleExecutionTests` in [`tests/test_query_execution.py`](tests/test_query_execution.py) testing actual `nl2sql_app` role privileges (including write rejection without `SET TRANSACTION READ ONLY` and non-`public` schema denial).
+  7. Created `CHANGELOG.md`, [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md), [`docs/SECURITY.md`](docs/SECURITY.md), and [`docs/TESTING.md`](docs/TESTING.md); updated [`README.md`](README.md) and [`docs/TECHNICAL.md`](docs/TECHNICAL.md); explicitly documented `company.db` as a legacy synthetic SQLite snapshot never to be used for Public Demo.
+- **Why:** Establish a clean, verified, well-documented, and strictly separated baseline before implementing the 3-block multi-user SaaS roadmap.
+- **Outcome:** All Phase 0 code, test, and documentation deliverables completed; baseline commit staged/pushed only after explicit user review.
+- **Tests performed:** Separate offline unit test suite and live Supabase integration test suite (including restricted `nl2sql_app` role verification); exact results recorded in [`docs/TESTING.md`](docs/TESTING.md).
+
+---
+
+## 2026-12-15 — Block 1 SaaS Architecture Implementation (Public Demo, Auth, Customer DBs & Admin Dashboard)
+*Verified via `compileall`, 45 offline unit tests, and 10 live Supabase `nl2sql_app` regression tests.*
+
+- **Status:** Implemented; Tested (offline unit + live 23-table Supabase regression; live Supabase Auth signup/login pending manual SQL migration & Auth env keys)
+- **What was done:**
+  1. Installed `supabase` (`2.34.2`) and `cryptography` (`51.0.1`) and added them to [`requirements.txt`](requirements.txt).
+  2. Authored [`migrations/002_saas_auth_and_connections.sql`](migrations/002_saas_auth_and_connections.sql) (for manual review/execution) defining `user_profiles`, `auth_audit_logs`, `user_connections`, `query_logs`, signup provisioning trigger (`role='user'`), strict RLS policies, and `REVOKE ALL` isolation from `nl2sql_app`.
+  3. Added Block 1 SaaS security & configuration modules: [`services/config.py`](services/config.py) (`.env` + Streamlit `st.secrets` support, also wired into [`db.py`](db.py)), [`services/security.py`](services/security.py) (`Fernet` credential encryption, DNS-resolving SSRF/private-IP validation, and `SlidingWindowRateLimiter`), and [`services/demo_db.py`](services/demo_db.py) (isolated 3-table SQLite `data/public_demo.db` for guests, never touching `company.db`).
+  4. Extended [`backend.py`](backend.py), [`services/sql_validation.py`](services/sql_validation.py), [`services/sql_generation.py`](services/sql_generation.py), [`services/query_execution.py`](services/query_execution.py), and [`services/query_service.py`](services/query_service.py) with schema/dialect injection (`process_demo_question`, `process_custom_postgres_question`) while preserving `process_question()` backward compatibility.
+  5. Added [`services/supabase_client.py`](services/supabase_client.py), [`services/auth_service.py`](services/auth_service.py) (Signup, Login, Logout, server-side JWT verify/refresh, password reset, `auth_audit_logs` & `query_logs`), [`services/connection_service.py`](services/connection_service.py) (PostgreSQL/Supabase test, `information_schema` discovery, `Fernet` persistence, tenant-isolated `(user_id, connection_id)` engine cache), and [`services/admin_service.py`](services/admin_service.py) (server-side RBAC overview & user role/status controls).
+  6. Modularized the Streamlit frontend across [`app.py`](app.py) and [`ui/`](ui/__init__.py) ([`ui/shared.py`](ui/shared.py), [`ui/public_demo.py`](ui/public_demo.py), [`ui/workspace.py`](ui/workspace.py), [`ui/admin_dashboard.py`](ui/admin_dashboard.py)) into the 3-block navigation: **Public Demo**, **User Workspace** (`demo` 23-table account vs customer DB workspace), and **Admin Dashboard**.
+  7. Added 23 offline unit tests across 5 new test files ([`tests/test_public_demo.py`](tests/test_public_demo.py), [`tests/test_security_and_ssrf.py`](tests/test_security_and_ssrf.py), [`tests/test_auth_service.py`](tests/test_auth_service.py), [`tests/test_connections_and_isolation.py`](tests/test_connections_and_isolation.py), [`tests/test_admin_service.py`](tests/test_admin_service.py)) and populated [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
+- **Why:** Transition the single-user internal prototype into a tenant-isolated SaaS platform where unauthenticated visitors can explore a safe 3-table demo, registered users query their own PostgreSQL/Supabase databases, the 23-table company dataset is gated behind an administrator-configured Presentation Demo account, and admins monitor users, auth/query logs, and connection health.
+- **Outcome:** Block 1 code, SQL migration, offline unit tests (`45/45` PASS), and live 23-table regression tests (`10/10` PASS) complete; ready for user to apply `migrations/002_saas_auth_and_connections.sql` and add Supabase Auth + `DB_CREDENTIAL_KEY` credentials.
+- **Tests performed:** `compileall` across all modules, `45` offline unit tests (`2.829s`), and `10` live Supabase `nl2sql_app` integration tests (`23.631s`); full breakdown recorded in [`docs/TESTING.md`](docs/TESTING.md).
+
+---
+
+## Planned & Deferred Items (Upcoming Blocks 2 & 3)
+
+- **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.
+- **Deferred (Optional Enhancement):** Local CSV / SQLite upload in customer User Workspace (deferred behind PostgreSQL/Supabase connections).
+- **Planned (Block 2 — AI Enhancements):** Multilingual support (English, Hindi, Marathi, Hinglish), multi-question splitting, AI clarifying questions, bounded SQL retry with revalidation, and 2-sentence aggregate-only summaries.
+- **Planned (Block 3 — Results & UX):** Optional automatic Altair charts, CSV/Excel export, Copy SQL button, truncation notices, and tenant-scoped Query History UI.

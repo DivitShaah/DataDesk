@@ -5,3 +5,6 @@ python-dotenv
 Faker
 SQLAlchemy
 psycopg2
+sqlglot>=26.0
+supabase>=2.34
+cryptography>=51.0

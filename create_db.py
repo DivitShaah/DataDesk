@@ -7,7 +7,7 @@ from faker import Faker
 from sqlalchemy import MetaData, Table, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from db import create_database_engine
+from db import create_admin_database_engine
 EMPLOYEE_COUNT = 1000
 PROJECT_COUNT = 30
 SALES_COUNT = 1000
@@ -996,7 +996,7 @@ insert_statements = (
     ),
 )
 
-engine = create_database_engine()
+engine = create_admin_database_engine()
 try:
     with engine.begin() as connection:
         for statement in schema_statements:

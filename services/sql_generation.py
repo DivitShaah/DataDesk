@@ -1,0 +1,161 @@
+"""Generate SQL from questions using Groq or the local demo rules."""
+import os
+import re
+from typing import TypedDict
+
+
+class SQLResponse(TypedDict):
+    sql: str
+    explanation: str
+
+
+class ParameterizedSQLResponse(SQLResponse, total=False):
+    params: dict[str, object]
+
+
+def generate_sql_demo(question: str) -> SQLResponse | ParameterizedSQLResponse:
+    """Return a rule-based query when the Groq API is not configured."""
+    q = question.strip().lower()
+
+    if "offline" in q:
+        raise ConnectionError("The SQL generation service is unavailable.")
+    if "delete" in q:
+        return {
+            "sql": "DELETE FROM employees WHERE salary < 70000;",
+            "explanation": "This query would delete employees below the salary threshold.",
+        }
+    if "bonus" in q:
+        return {
+            "sql": "SELECT name, bonus FROM employees ORDER BY bonus DESC;",
+            "explanation": "The query sorts employees by bonus, highest first.",
+        }
+
+    match = re.search(r"top (\d+)", q)
+    if match:
+        n = int(match.group(1))
+        return {
+            "sql": (
+                "SELECT name, job_title, salary FROM employees "
+                "ORDER BY salary DESC LIMIT :top_count;"
+            ),
+            "explanation": (
+                "The query sorts employees by salary, highest first. "
+                f"It returns the {n} highest-paid employees."
+            ),
+            "params": {"top_count": n},
+        }
+
+    for dept in ("engineering", "sales", "hr", "finance"):
+        if re.search(rf"\b{dept}\b", q) and not re.search(
+            r"average|avg|how many|count", q
+        ):
+            name = "HR" if dept == "hr" else dept.title()
+            return {
+                "sql": (
+                    "SELECT e.name, e.job_title, e.salary FROM employees e "
+                    "JOIN departments d ON d.id = e.department_id "
+                    "WHERE d.name = :department_name;"
+                ),
+                "explanation": (
+                    f"The query finds the {name} department. "
+                    "It lists the employees who belong to it."
+                ),
+                "params": {"department_name": name},
+            }
+
+    if re.search(r"no employees|without employees|empty department", q):
+        return {
+            "sql": (
+                "SELECT d.name AS department, d.location FROM departments d "
+                "LEFT JOIN employees e ON e.department_id = d.id "
+                "WHERE e.id IS NULL;"
+            ),
+            "explanation": (
+                "The query keeps departments without a matching employee. "
+                "It shows each department's name and location."
+            ),
+        }
+
+    if re.search(r"how many|count|number of", q) and "department" in q:
+        return {
+            "sql": (
+                "SELECT d.name AS department, COUNT(e.id) AS employees "
+                "FROM departments d LEFT JOIN employees e ON e.department_id = d.id "
+                "GROUP BY d.name ORDER BY employees DESC;"
+            ),
+            "explanation": (
+                "The query counts the employees in each department. "
+                "Departments with none show 0."
+            ),
+        }
+
+    if re.search(r"average|avg", q) and "salary" in q:
+        return {
+            "sql": (
+                "SELECT d.name AS department, ROUND(AVG(e.salary), 0) AS average_salary "
+                "FROM departments d JOIN employees e ON e.department_id = d.id "
+                "GROUP BY d.name ORDER BY average_salary DESC;"
+            ),
+            "explanation": (
+                "The query groups employees by department and calculates each average salary. "
+                "It lists departments from the highest average to the lowest."
+            ),
+        }
+
+    if re.search(r"hired|joined|recent|new hire", q):
+        return {
+            "sql": (
+                "SELECT name, job_title, hire_date FROM employees "
+                "WHERE hire_date >= CURRENT_DATE - INTERVAL '2 years' "
+                "ORDER BY hire_date DESC;"
+            ),
+            "explanation": (
+                "The query filters employees hired within the last two years. "
+                "It sorts those employees by hire date, newest first."
+            ),
+        }
+
+    return {
+        "sql": "SELECT name, job_title, salary, hire_date FROM employees LIMIT 10;",
+        "explanation": (
+            "This question is not one the tool recognises. "
+            "It returns up to ten employees with their salary and hire date."
+        ),
+    }
+
+
+def generate_sql(
+    question: str,
+) -> SQLResponse | ParameterizedSQLResponse:
+    """Use Groq when configured; otherwise preserve the local demo behavior."""
+    from services.config import sync_groq_env_from_secrets
+
+    sync_groq_env_from_secrets()
+    if os.environ.get("GROQ_API_KEY"):
+        from backend import generate_sql as ask_model
+
+        return ask_model(question)
+    return generate_sql_demo(question)
+
+
+def generate_sql_for_target(
+    question: str,
+    *,
+    schema_text: str,
+    dialect: str = "PostgreSQL",
+    fallback_generator=None,
+) -> SQLResponse | ParameterizedSQLResponse:
+    """Generate SQL for a custom schema (Public Demo or customer PostgreSQL)."""
+    from services.config import sync_groq_env_from_secrets
+
+    sync_groq_env_from_secrets()
+    if os.environ.get("GROQ_API_KEY"):
+        from backend import generate_sql_for_schema
+
+        return generate_sql_for_schema(question, schema_text, dialect=dialect)
+
+    if fallback_generator is not None:
+        return fallback_generator(question)
+    raise RuntimeError(
+        "GROQ_API_KEY is required to generate SQL for custom database schemas."
+    )

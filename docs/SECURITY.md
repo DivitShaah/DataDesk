@@ -1,0 +1,59 @@
+# Security Architecture & Controls
+
+This document details the security controls currently implemented in **Natural Language to SQL Generator (NL2SQL)** and the requirements governing upcoming Blocks 2 and 3. Historical Phase 0/1 role setup notes remain preserved in [`docs/PHASE_1_SECURITY.md`](PHASE_1_SECURITY.md).
+
+---
+
+## 1. Existing 23-Table Company DB Controls (Implemented & Verified)
+
+### Least-Privilege Role (`db.py`, `migrations/001_readonly_app_role.sql`)
+- Runtime Presentation Demo connections use only `nl2sql_app` (`rolsuper=false`, `rolinherit=false`, `rolcreaterole=false`, `rolcreatedb=false`, `rolcanlogin=true`, `rolreplication=false`, `rolbypassrls=false`, `rolconnlimit=20`).
+- `SELECT` granted exclusively on the 23 synthetic `public` tables; zero write privileges (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `CREATE`) and zero access to internal schemas (`auth`, `extensions`, `storage`, `vault`).
+- `db.create_database_engine()` validates `APP_DB_USER` (`nl2sql_app` or `nl2sql_app.<project-ref>`) and never falls back to maintenance `user` / `password`.
+- **TLS Transport Scope:** `db.py` uses `sslmode=require` (`TLSv1.3` verified to the Supabase pooler), which encrypts data in transit without strict CA/hostname verification (`verify-ca`/`verify-full` are selectable per customer connection in Block 1).
+
+### Row-Level Security on the 23 Synthetic Tables
+- RLS (`relrowsecurity = true`) is active on all 23 sample tables with `nl2sql_app_read` (`FOR SELECT TO nl2sql_app USING (true)`).
+- **Important Scope Note:** Because `USING (true)` grants shared read access to the synthetic dataset, those 23 tables are exposed **only** through the authenticated `role = 'demo'` Presentation Demo account—never to unauthenticated Public Demo visitors or arbitrary SaaS tenants.
+
+---
+
+## 2. Block 1 SaaS Security Controls (Implemented)
+
+### Public Guest Demo Isolation (`services/demo_db.py`, `ui/public_demo.py`)
+- Uses a separate minimal 3-table SQLite file (`data/public_demo.db`: `departments`, `employees`, `customers`)—never `company.db` and never the 23-table Supabase DB.
+- Connects via SQLite read-only URI (`?mode=ro`) plus `PRAGMA query_only = ON`, validates SQL strictly against `DEMO_ALLOWED_TABLES` with `sqlglot` (`dialect="sqlite"`), caps rows at `200`, and rate-limits sessions via `SlidingWindowRateLimiter` (15 queries/60s).
+
+### Server-Side Authentication & Role Integrity (`services/auth_service.py`, `migrations/002_saas_auth_and_connections.sql`)
+- **JWT Verification:** Active sessions are re-verified server-side on load through Supabase `auth.get_user(access_token)` (with `refresh_session` fallback). Client session state never supplies trusted `user_id` or `role` values.
+- **Privilege Separation:** `handle_new_auth_user()` signup trigger and `sign_up()` always provision accounts with `role = 'user'`. RLS on `user_profiles` grants authenticated users `SELECT` on their own row only—no `INSERT` or `UPDATE` policy exists for `authenticated`, preventing self-promotion to `demo` or `admin`.
+- **Disabled Accounts & Audit Logging:** `is_active = false` blocks login/session verification immediately. Signups, logins, failed logins, logouts, password reset requests, connection mutations, and admin actions are recorded in `auth_audit_logs`.
+- **Role Isolation from `nl2sql_app`:** `migrations/002_saas_auth_and_connections.sql` explicitly executes `REVOKE ALL` on `user_profiles`, `auth_audit_logs`, `user_connections`, and `query_logs` from `PUBLIC`, `anon`, and `nl2sql_app`.
+
+### Customer Database Credentials, SSRF & Tenant Isolation (`services/security.py`, `services/connection_service.py`)
+- **Credential Encryption:** Database passwords are encrypted server-side with `cryptography.fernet.Fernet` (`DB_CREDENTIAL_KEY`) before persisting to `user_connections`. Plaintext passwords and `encrypted_password` are never returned in `ConnectionSummary`, UI forms (`clear_on_submit=True`), logs, or Groq prompts.
+- **SSRF Prevention:** `validate_remote_host_ssrf()` rejects URLs/paths, reserved/internal hostnames (`localhost`, `.local`, `.internal`, `metadata.google.internal`), direct non-global IPs (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `::1`), and hostnames resolving to non-global IPs.
+- **Pool Isolation:** SQLAlchemy engines in `_ENGINE_CACHE` are keyed strictly by `(user_id, connection_id, sha256_config_digest)` with `pool_size=2`, `max_overflow=0`, `connect_timeout=10`, and `sslmode` in `{'require', 'verify-ca', 'verify-full'}`. Updating or deleting a connection disposes stale pools immediately.
+- **Dynamic AST Validation:** `services/sql_validation.py` parses generated queries with `sqlglot` (`MAX_SQL_LENGTH = 10_000`) and restricts customer queries to that user's selected `public` tables (`SELECT` / `UNION` / CTEs only, bounded `5000ms` timeout, `1000`-row cap).
+
+### Admin Access Control (`services/admin_service.py`)
+- Every admin operation calls `require_verified_admin(access_token)` to re-verify the JWT and confirm `role == 'admin'` and `is_active == True` server-side before querying or mutating data.
+- Self-deactivation and self-demotion are explicitly blocked, hostnames in connection overviews are masked (`mask_host`), and query logs exclude raw result rows and credentials.
+
+---
+
+## 3. Known Limitations
+
+1. **Pooler `pg_stat_ssl = false`:** PostgreSQL reports internal pooler-to-DB status separately; client-to-pooler transport is encrypted via `sslmode=require`.
+2. **Manual Supabase Setup Required for Multi-User Auth:** Live Auth, audit logging, and encrypted connection persistence remain inactive in Block 1 until an administrator executes `migrations/002_saas_auth_and_connections.sql` and supplies `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `DB_CREDENTIAL_KEY`.
+3. **LLM Prompt Egress:** Natural-language questions and permitted table/column names (never passwords or raw rows) are sent to Groq (`openai/gpt-oss-120b`) when `GROQ_API_KEY` is configured.
+4. **Accepted `TEMP` Privilege on Demo DB:** `nl2sql_app` inherits default `TEMPORARY` database privilege, mitigated by `SET TRANSACTION READ ONLY`.
+
+---
+
+## 4. Planned Security Requirements (Blocks 2 & 3)
+
+| Block | Control Area | Mandatory Requirement |
+|---|---|---|
+| **Block 2** | AI Retries & Summaries | Never send DB credentials, raw result rows, or PII to Groq; compute 2-sentence summaries solely from local aggregate statistics; always re-validate every retried SQL query via `parse_read_only_select()` before execution. |
+| **Block 3** | Exports, Charts & History | Scope exports (`CSV`/`Excel`) strictly to already-authorized in-memory query results (formula-injection mitigation such as escaping leading `=`, `+`, `-`, `@` cells in spreadsheet exports); enforce strict per-user RLS (`auth.uid() = user_id`) on Query History retrieval; render charts from validated tabular outputs without executing arbitrary scripts. |

@@ -1,0 +1,447 @@
+"""Server-side verified Supabase Auth, profile lookup, and audit/query logging."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from services.supabase_client import (
+    SupabaseConfigError,
+    create_anon_client,
+    create_service_client,
+)
+
+VALID_ROLES = frozenset({"user", "demo", "admin"})
+logger = logging.getLogger(__name__)
+
+
+class AuthenticationError(Exception):
+    """Raised for user-facing authentication failures without leaking secrets."""
+
+
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    """Verified server-side user identity and role derived from Supabase + user_profiles."""
+
+    user_id: str
+    email: str
+    full_name: str
+    role: str
+    is_active: bool
+    email_verified: bool
+    access_token: str
+    refresh_token: str
+
+
+def _safe_utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normalize_email(email: str) -> str:
+    cleaned = (email or "").strip().lower()
+    if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+        raise AuthenticationError("Please enter a valid email address.")
+    return cleaned
+
+
+def _extract_attr(obj: Any, key: str, default: Any = None) -> Any:
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def write_audit_log(
+    *,
+    event_type: str,
+    email: str = "",
+    user_id: str | None = None,
+    actor_role: str = "anonymous",
+    status: str = "info",
+    detail: str = "",
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Best-effort writer for auth_audit_logs using the server-side service role."""
+    payload = {
+        "user_id": user_id,
+        "email": (email or "")[:255],
+        "event_type": event_type[:80],
+        "actor_role": actor_role if actor_role in (*VALID_ROLES, "anonymous") else "anonymous",
+        "status": status if status in ("success", "failure", "info") else "info",
+        "detail": (detail or "")[:400],
+    }
+    try:
+        client = service_client_factory()
+        client.table("auth_audit_logs").insert(payload).execute()
+    except Exception:
+        # Never expose DB details or break auth flows if audit insert fails temporarily.
+        logger.warning("Could not persist auth_audit_logs event=%s", event_type)
+
+
+def record_query_log(
+    *,
+    workspace_type: str,
+    status: str,
+    question: str,
+    generated_sql: str = "",
+    row_count: int = 0,
+    error_code: str = "",
+    user_id: str | None = None,
+    connection_id: str | None = None,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Best-effort writer for sanitized query_logs (never stores raw result rows)."""
+    if workspace_type not in ("public_demo", "presentation_demo", "customer_postgres"):
+        return
+    if status not in ("ok", "blocked", "sql_error", "api_error", "empty", "rate_limited"):
+        return
+    payload = {
+        "user_id": user_id,
+        "workspace_type": workspace_type,
+        "connection_id": connection_id,
+        "question_preview": (question or "").strip()[:200],
+        "generated_sql": (generated_sql or "").strip()[:2000],
+        "status": status,
+        "row_count": max(0, int(row_count)),
+        "error_code": (error_code or "")[:80],
+    }
+    try:
+        client = service_client_factory()
+        client.table("query_logs").insert(payload).execute()
+    except Exception:
+        logger.warning("Could not persist query_logs status=%s", status)
+
+
+def _fetch_or_create_profile(
+    service_client: Any,
+    *,
+    user_id: str,
+    email: str,
+    full_name: str,
+) -> dict[str, Any]:
+    """Fetch authoritative server-side user profile; provision 'user' row if missing."""
+    response = (
+        service_client.table("user_profiles")
+        .select("id, email, full_name, role, is_active")
+        .eq("id", user_id)
+        .limit(1)
+        .execute()
+    )
+    rows = _extract_attr(response, "data", None) or []
+    if rows:
+        row = rows[0]
+        role = row.get("role", "user")
+        if role not in VALID_ROLES:
+            role = "user"
+        return {
+            "id": row.get("id", user_id),
+            "email": row.get("email", email),
+            "full_name": row.get("full_name", full_name) or full_name,
+            "role": role,
+            "is_active": bool(row.get("is_active", True)),
+        }
+
+    # Fallback profile creation strictly assigns role='user' (never trusting client claims).
+    new_profile = {
+        "id": user_id,
+        "email": email,
+        "full_name": full_name,
+        "role": "user",
+        "is_active": True,
+    }
+    service_client.table("user_profiles").upsert(new_profile).execute()
+    return new_profile
+
+
+def sign_up(
+    email: str,
+    password: str,
+    full_name: str = "",
+    *,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> dict[str, Any]:
+    """Register a new Supabase Auth user (always provisioned as standard 'user' role)."""
+    cleaned_email = _normalize_email(email)
+    if not password or len(password) < 8:
+        raise AuthenticationError("Password must be at least 8 characters long.")
+
+    cleaned_name = (full_name or "").strip()[:100]
+    try:
+        anon = anon_client_factory()
+        result = anon.auth.sign_up(
+            {
+                "email": cleaned_email,
+                "password": password,
+                "options": {"data": {"full_name": cleaned_name}},
+            }
+        )
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Signup failed for %s: %s", cleaned_email, exc.__class__.__name__)
+        raise AuthenticationError(
+            "Account creation failed. Verify your email/password or check whether the email is already registered."
+        ) from exc
+
+    user_obj = _extract_attr(result, "user", None)
+    session_obj = _extract_attr(result, "session", None)
+    user_id = _extract_attr(user_obj, "id", None)
+    if not user_id:
+        raise AuthenticationError(
+            "Account creation did not complete. Please verify your details and try again."
+        )
+
+    # Best-effort sync of user_profiles + signup audit event if trigger didn't run in a test mock.
+    try:
+        svc = service_client_factory()
+        _fetch_or_create_profile(
+            svc,
+            user_id=str(user_id),
+            email=cleaned_email,
+            full_name=cleaned_name,
+        )
+    except Exception:
+        logger.warning("Could not verify profile after signup for user_id=%s", user_id)
+
+    write_audit_log(
+        event_type="signup_requested",
+        email=cleaned_email,
+        user_id=str(user_id),
+        actor_role="user",
+        status="success",
+        detail="User signed up; email verification may be required depending on project settings",
+        service_client_factory=service_client_factory,
+    )
+
+    authenticated_user: AuthenticatedUser | None = None
+    if session_obj is not None:
+        access_token = _extract_attr(session_obj, "access_token", "")
+        refresh_token = _extract_attr(session_obj, "refresh_token", "")
+        if access_token:
+            authenticated_user = verify_session(
+                access_token,
+                refresh_token=refresh_token,
+                anon_client_factory=anon_client_factory,
+                service_client_factory=service_client_factory,
+            )
+
+    return {
+        "requires_email_verification": session_obj is None,
+        "user": authenticated_user,
+        "email": cleaned_email,
+    }
+
+
+def login(
+    email: str,
+    password: str,
+    *,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> AuthenticatedUser:
+    """Authenticate credentials via Supabase Auth and verify server-side profile."""
+    cleaned_email = _normalize_email(email)
+    if not password:
+        raise AuthenticationError("Password is required.")
+
+    try:
+        anon = anon_client_factory()
+        result = anon.auth.sign_in_with_password(
+            {"email": cleaned_email, "password": password}
+        )
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Login failed for %s: %s", cleaned_email, exc.__class__.__name__)
+        write_audit_log(
+            event_type="login_failed",
+            email=cleaned_email,
+            actor_role="anonymous",
+            status="failure",
+            detail="Invalid credentials or unverified email",
+            service_client_factory=service_client_factory,
+        )
+        raise AuthenticationError(
+            "Invalid email or password, or your email address is not verified yet."
+        ) from exc
+
+    session_obj = _extract_attr(result, "session", None)
+    access_token = _extract_attr(session_obj, "access_token", None)
+    refresh_token = _extract_attr(session_obj, "refresh_token", "") or ""
+    if not access_token:
+        write_audit_log(
+            event_type="login_failed",
+            email=cleaned_email,
+            actor_role="anonymous",
+            status="failure",
+            detail="No session token returned by Supabase Auth",
+            service_client_factory=service_client_factory,
+        )
+        raise AuthenticationError("Login did not return an active session.")
+
+    user = verify_session(
+        access_token,
+        refresh_token=refresh_token,
+        anon_client_factory=anon_client_factory,
+        service_client_factory=service_client_factory,
+    )
+
+    try:
+        svc = service_client_factory()
+        svc.table("user_profiles").update({"last_login_at": _safe_utc_now_iso()}).eq(
+            "id", user.user_id
+        ).execute()
+    except Exception:
+        logger.warning("Failed updating last_login_at for user_id=%s", user.user_id)
+
+    write_audit_log(
+        event_type="login_success",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="success",
+        detail=f"Authenticated as role={user.role}",
+        service_client_factory=service_client_factory,
+    )
+    return user
+
+
+def verify_session(
+    access_token: str,
+    *,
+    refresh_token: str = "",
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> AuthenticatedUser:
+    """Validate JWT server-side via Supabase Auth and load authoritative profile/role."""
+    if not access_token or not isinstance(access_token, str):
+        raise AuthenticationError("Your session has expired. Please log in again.")
+
+    anon = anon_client_factory()
+    current_access = access_token
+    current_refresh = refresh_token or ""
+    user_obj = None
+
+    try:
+        user_resp = anon.auth.get_user(current_access)
+        user_obj = _extract_attr(user_resp, "user", None)
+    except Exception:
+        user_obj = None
+
+    if user_obj is None and current_refresh:
+        try:
+            refreshed = anon.auth.refresh_session(current_refresh)
+            session_obj = _extract_attr(refreshed, "session", None)
+            new_access = _extract_attr(session_obj, "access_token", "")
+            new_refresh = _extract_attr(session_obj, "refresh_token", current_refresh)
+            if new_access:
+                current_access = new_access
+                current_refresh = new_refresh or current_refresh
+                user_resp = anon.auth.get_user(current_access)
+                user_obj = _extract_attr(user_resp, "user", None)
+        except Exception:
+            user_obj = None
+
+    user_id = _extract_attr(user_obj, "id", None)
+    if not user_id:
+        raise AuthenticationError("Your session is invalid or expired. Please log in again.")
+
+    user_email = str(_extract_attr(user_obj, "email", "") or "").lower()
+    metadata = _extract_attr(user_obj, "user_metadata", {}) or {}
+    full_name = str(_extract_attr(metadata, "full_name", "") or "")
+    email_verified = bool(_extract_attr(user_obj, "email_confirmed_at", None))
+
+    svc = service_client_factory()
+    profile = _fetch_or_create_profile(
+        svc,
+        user_id=str(user_id),
+        email=user_email,
+        full_name=full_name,
+    )
+
+    if not profile["is_active"]:
+        write_audit_log(
+            event_type="login_failed",
+            email=profile["email"],
+            user_id=str(user_id),
+            actor_role=profile["role"],
+            status="failure",
+            detail="Inactive account attempted access",
+            service_client_factory=service_client_factory,
+        )
+        raise AuthenticationError(
+            "This account has been disabled by an administrator."
+        )
+
+    return AuthenticatedUser(
+        user_id=str(user_id),
+        email=str(profile["email"]),
+        full_name=str(profile["full_name"]),
+        role=str(profile["role"]),
+        is_active=True,
+        email_verified=email_verified,
+        access_token=current_access,
+        refresh_token=current_refresh,
+    )
+
+
+def logout(
+    user: AuthenticatedUser | None,
+    *,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Sign out the current session and write an audit log entry."""
+    if user is None:
+        return
+    try:
+        anon = anon_client_factory()
+        anon.auth.sign_out()
+    except Exception:
+        logger.debug("Supabase client sign_out raised non-fatal error")
+
+    write_audit_log(
+        event_type="logout",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="info",
+        detail="User signed out",
+        service_client_factory=service_client_factory,
+    )
+
+
+def request_password_reset(
+    email: str,
+    *,
+    redirect_to: str | None = None,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Send a password reset email via Supabase Auth and log the request."""
+    cleaned_email = _normalize_email(email)
+    try:
+        anon = anon_client_factory()
+        options = {"redirect_to": redirect_to} if redirect_to else {}
+        anon.auth.reset_password_for_email(cleaned_email, options)
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Password reset failed: %s", exc.__class__.__name__)
+        raise AuthenticationError(
+            "Could not send password reset email right now."
+        ) from exc
+
+    write_audit_log(
+        event_type="password_reset_requested",
+        email=cleaned_email,
+        actor_role="anonymous",
+        status="info",
+        detail="Password reset email triggered",
+        service_client_factory=service_client_factory,
+    )

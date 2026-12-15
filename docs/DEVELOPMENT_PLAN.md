@@ -1,0 +1,55 @@
+# Development Plan
+
+This document tracks the evolution of **Natural Language to SQL Generator (NL2SQL)** from its verified Phase 0 baseline into a three-block multi-user SaaS platform.
+
+## Product Structure
+
+1. **Block 1 – Public Demo, Auth, Tenant Workspaces & Admin Dashboard** *(Core SaaS Foundation — Implemented; awaiting Supabase SQL migration + `.env` Auth keys for live multi-user execution)*
+   - **Public Guest Demo:** Unauthenticated visitors explore NL2SQL against an isolated 3-table sample SQLite database (`departments`, `employees`, `customers`), protected by sliding-window session rate limiting and zero access to the 23-table Supabase DB or `company.db`.
+   - **Supabase Authentication & Audit Trail:** Signup, Login, Logout, server-side JWT verification/refresh, password reset, email verification handling, and Supabase audit logs (`auth_audit_logs`, `query_logs`).
+   - **Presentation Demo Account (`role = 'demo'`):** Dedicated authenticated workspace pre-connected read-only (`nl2sql_app`) to the 23-table, 1.52M-row synthetic company Supabase dataset.
+   - **Customer PostgreSQL / Supabase Workspace (`role = 'user' / 'admin'`):** Add/test/save PostgreSQL or Supabase connections with SSRF protection, `Fernet` encrypted credentials (`DB_CREDENTIAL_KEY`), `information_schema` discovery, table selection, dynamic AST validation, and `(user_id, connection_id)` pool isolation. *(Optional CSV/SQLite upload deferred until after PostgreSQL workspace verification.)*
+   - **Admin Dashboard (`role = 'admin'`):** Server-side authorized dashboard for user metrics, role/status management, auth/admin audit logs, masked connection status, and sanitized query logs.
+2. **Block 2 – AI Intelligence Enhancements** *(Planned)*
+   - Multilingual support (English, Hindi, Marathi, Hinglish) with matching-language explanations.
+   - Multiple independent questions per prompt.
+   - Interactive AI-powered clarifying questions for ambiguous prompts.
+   - Controlled SQL error classification, bounded correction retry, and mandatory AST revalidation.
+   - Concise two-sentence AI result summaries computed strictly from local aggregates (never raw PII rows).
+3. **Block 3 – Results, Charts, Exports & Query History** *(Planned)*
+   - Optional automatic Altair charts (bar, line, etc.) inferred from query output shapes.
+   - CSV and Excel (`.xlsx`) export (`openpyxl` to be reviewed before install).
+   - One-click Copy SQL convenience control.
+   - Tenant-scoped saved Query History view in User Workspace.
+
+---
+
+## Block Roadmap & Status
+
+| Block | Scope | Status | Key Dependencies |
+|---|---|---|---|
+| **Phase 0** | Existing Project Audit, Baseline Hardening & Documentation | **Implemented & Verified** | Existing codebase, `nl2sql_app` setup |
+| **Block 1** | Public Demo, Supabase Auth & Audit Logs, Customer DB Connections, Presentation Demo, Admin Dashboard | **Implemented (Code + Offline Tests Verified)** | Manual review/run of `migrations/002_saas_auth_and_connections.sql` + Supabase Auth/Fernet `.env` keys |
+| **Block 2** | Multilingual (EN/HI/MR/Hinglish), Multi-Query, Clarify, Retry, Aggregate Summaries | **Planned** | Block 1 complete; live Auth E2E verified |
+| **Block 3** | Auto Charts, CSV/Excel Export, Copy SQL, Query History UI | **Planned** | Block 2 complete; `openpyxl` package approval |
+
+---
+
+## Approved Architectural Decisions
+
+1. **Preserve Existing Repository & Working Baseline:** Keep `https://github.com/DivitShaah/nl2sql` and existing `process_question`, `backend.py`, `db.py`, and `nl2sql_app` read-only safeguards backward-compatible.
+2. **Preserve `company.db` as Legacy Snapshot Only:** `company.db` (1.59 MB, 23 tables, 19,165 synthetic rows) remains tracked unchanged and must **never** be used by the Public Demo.
+3. **Dedicated 3-Table SQLite Sandbox (`data/public_demo.db`):** Public Demo creates and runs read-only (`mode=ro` + `PRAGMA query_only = ON`) strictly on `departments`, `employees`, and `customers`.
+4. **Separate Unit Tests from Live Integration Tests:** Keep offline unit suites isolated from live Supabase integration tests (`tests/test_query_execution.py`), reporting verified counts distinctly without silent skips.
+5. **Local `.env` + Streamlit Cloud `st.secrets` Compatibility:** `services/config.py` unifies local `.env` and hosted `st.secrets` lookups without changing credential privacy boundaries.
+6. **Optional Local File Upload (CSV / SQLite) Deferred:** Prioritized live PostgreSQL/Supabase connections first in Block 1; optional customer file upload remains cleanly deferrable if needed for presentations.
+
+---
+
+## Deferred Database Performance Proposal (Separate Review Required)
+
+**Proposal:** Performance indexes (`vendor_invoices(vendor_id)` + targeted B-tree indexes on `employees(salary)`, `employees(hire_date)`, `sales(sale_date)`, `orders(order_date)`) remain deferred for separate approval.
+
+- **Low-Cardinality Caution:** `leave_requests.status` and `vendor_payments.status` have only 4 distinct values across `100,000` rows; consider partial indexes only if minority statuses are filtered regularly.
+- **Transaction Compatibility:** `CREATE INDEX CONCURRENTLY` cannot run inside `BEGIN; ... COMMIT;` and must run standalone with autocommit enabled.
+- **Rollback Plan:** `DROP INDEX CONCURRENTLY IF EXISTS public.<index_name>;`

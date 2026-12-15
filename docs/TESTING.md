@@ -1,0 +1,123 @@
+# Testing Strategy & Test-Case Register
+
+## 1. Test Strategy
+
+Tests are strictly separated into **Offline Unit Tests** and **Live Supabase Integration Tests** so that network-dependent database checks are never silently skipped and misrepresented as full-suite passes.
+
+### Reporting Rules
+- Always report **Offline Unit Tests** and **Live Integration Tests** separately with explicit counts for `PASS`, `FAIL`, `SKIPPED`, and `NOT RUN`.
+- Never treat `PostgreSQLQueryExecutionTests` (which connects via `create_admin_database_engine()` solely to verify executor mechanics such as timeouts, row caps, and pooling) as proof of runtime-role security.
+- Runtime-role security (`nl2sql_app`) is verified independently by `RestrictedAppRoleExecutionTests` using `create_database_engine()`, including write-denial assertions (`ProgrammingError`) executed **without** `SET TRANSACTION READ ONLY`.
+
+---
+
+## 2. Test Setup & Commands
+
+### Offline Unit Tests (45 tests)
+Requires `.venv` dependencies only (no network, Supabase, or Groq credentials required):
+
+```powershell
+.venv\Scripts\python.exe -m unittest tests.test_database_config tests.test_query_service tests.test_sql_validation tests.test_backend tests.test_public_demo tests.test_security_and_ssrf tests.test_auth_service tests.test_connections_and_isolation tests.test_admin_service -v
+```
+
+### Live Supabase Integration Tests (10 tests)
+Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `user`, `password`, `host`, `port`, `dbname`) and outbound network access:
+
+```powershell
+.venv\Scripts\python.exe -m unittest tests.test_query_execution -v
+```
+
+*(Note: Live end-to-end Supabase Auth signup/login tests depend on applying `migrations/002_saas_auth_and_connections.sql` and setting `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `DB_CREDENTIAL_KEY`; Auth, Connection, and Admin services are currently covered offline with mocked Supabase clients.)*
+
+### Syntax Compilation Check
+
+```powershell
+.venv\Scripts\python.exe -m compileall -q app.py backend.py db.py services ui tests
+```
+
+---
+
+## 3. Latest Execution Summary (2026-12-15)
+
+| Suite | Executed Command | PASS | FAIL | SKIPPED | NOT RUN | Duration |
+|---|---|---:|---:|---:|---:|---|
+| **Offline Unit Tests** | `unittest tests.test_database_config ... tests.test_admin_service -v` | 45 | 0 | 0 | 0 | 2.829s |
+| **Live Supabase Integration — `PostgreSQLQueryExecutionTests`** *(admin-engine executor mechanics)* | `unittest tests.test_query_execution -v` | 6 | 0 | 0 | 0 | 23.631s *(combined run)* |
+| **Live Supabase Integration — `RestrictedAppRoleExecutionTests`** *(restricted `nl2sql_app` runtime-role security)* | `unittest tests.test_query_execution -v` | 4 | 0 | 0 | 0 | 23.631s *(combined run)* |
+| **Compilation (`compileall`)** | `compileall -q app.py backend.py db.py services ui tests` | All | 0 | 0 | 0 | <1s |
+
+*(Total tests verified: **55** = `45` offline unit tests + `6` admin-engine executor-mechanics integration tests + `4` restricted `nl2sql_app` runtime-role integration tests.)*
+
+---
+
+## 4. Test-Case Register
+
+### A. Offline Unit Tests — Phase 0 Baseline (`22` tests)
+
+| Test ID | Feature | Test Scenario | Preconditions | Steps | Expected Result | Actual Result | Status | Date Tested | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| `UT-DB-01` | DB config security | Reject admin login in `create_database_engine` | `APP_DB_USER="postgres"` patched | Call `create_database_engine()` | Raises `RuntimeError` matching `restricted nl2sql_app` | Raised expected `RuntimeError` | PASS | 2026-12-15 | `test_database_config.py` |
+| `UT-DB-02` | DB config independence | Pooler `nl2sql_app.<ref>` works without maintenance `user` | `user` omitted; `load_dotenv` patched | Call `create_database_engine()` and inspect URL & `connect_args` | Engine uses `nl2sql_app.<ref>`, `sslmode=require`, `connect_timeout=10` | Matched expected URL, SSL, and timeout | PASS | 2026-12-15 | `test_database_config.py` |
+| `UT-DB-03` | DB config direct role | Direct `nl2sql_app` works without maintenance `user` | `APP_DB_USER="nl2sql_app"` | Call `create_database_engine()` | Engine created with username `nl2sql_app` | Engine username `nl2sql_app` | PASS | 2026-12-15 | `test_database_config.py` |
+| `UT-DB-04` | DB config validation | Reject empty suffix, wrong prefix, or mismatched tenant suffix | Invalid `APP_DB_USER` cases | Call `create_database_engine()` for each case | Raises `RuntimeError` for every invalid case | All 4 subtests raised `RuntimeError` | PASS | 2026-12-15 | `test_database_config.py` |
+| `UT-QS-01` | Query service empty input | Blank question short-circuits | Mocked `generate_sql` and `engine_factory` | Call `process_question("  ", ...)` | Returns `{"status": "empty"}`; no generation or DB call | Returned `empty`; mocks uncalled | PASS | 2026-12-15 | `test_query_service.py` |
+| `UT-QS-02` | Query service API failure | Generation error maps safely | `generate_sql` raises `RuntimeError` | Call `process_question("question", ...)` | Logs exception; returns `{"status": "api_error"}` | Returned `api_error`; DB uncalled | PASS | 2026-12-15 | `test_query_service.py` |
+| `UT-QS-03` | Query service SQL block | Non-SELECT SQL blocked before DB | `generate_sql` returns `DELETE` | Call `process_question("question", ...)` | Returns `{"status": "blocked"}`; DB uncalled | Returned `blocked`; DB uncalled | PASS | 2026-12-15 | `test_query_service.py` |
+| `UT-QS-04` | Query service DB error | DB execution error maps safely | `execute_read_only_query` raises `RuntimeError` | Call `process_question("question", ...)` | Logs exception; returns `{"status": "sql_error"}` | Returned `sql_error` | PASS | 2026-12-15 | `test_query_service.py` |
+| `UT-QS-05` | Query service success | Bound parameters forwarded cleanly | Mocked `generate_sql` with `:name` & mocked executor | Call `process_question("question", ...)` | Returns `{"status": "ok"}` and passes `params` | Returned `ok` with expected DataFrame & params | PASS | 2026-12-15 | `test_query_service.py` |
+| `UT-VAL-01` | SQL validator examples | All 4 demo example queries pass | `generate_sql_demo` available | Validate SQL for all 4 example questions | All 4 return parsed AST | All 4 passed | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-02` | SQL validator DML/DDL | Reject 11 write/DDL/transaction statements | SQLGlot Postgres parser | Call `is_read_only_select()` on 11 statements | Returns `False` for all 11 | All 11 rejected | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-03` | SQL validator operators | Reject explicit `OPERATOR(...)` nodes | SQLGlot Postgres parser | Validate `SELECT 1 OPERATOR(public.+) 2` | Returns `False` | Rejected | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-04` | SQL validator multi-stmt | Reject stacked statements and `;;`; allow single trailing `;` and `;` in string/comment | SQLGlot Postgres parser | Validate 4 statement-count variants | Stacked/double rejected; single/quoted allowed | Matched expected outcomes | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-05` | SQL validator CTE writes | Reject DELETE in CTE, `SELECT INTO`, `FOR UPDATE` | SQLGlot Postgres parser | Validate 3 side-effect SELECT forms | Returns `False` for all 3 | All 3 rejected | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-06` | SQL validator functions | Reject `pg_sleep`, `pg_read_file`, `nextval`, `set_config`, custom/qualified funcs | `ALLOWED_FUNCTIONS` allowlist | Validate 6 unsafe function calls | Returns `False` for all 6 | All 6 rejected | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-07` | SQL validator relations | Reject `pg_catalog`, `information_schema`, `auth`; allow `public` & CTEs | `ALLOWED_TABLES` allowlist | Validate 3 unapproved schemas + 1 CTE query | Unapproved rejected; CTE accepted | Matched expected outcomes | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-08` | SQL validator placeholders | Accept `:name` bound parameter syntax | `exp.Placeholder` supported | Validate `WHERE name = :department_name` | Returns `True` | Accepted | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-VAL-09` | SQL validator errors | Invalid/blank SQL raises `SQLValidationError` | None | Call `parse_read_only_select("SELECT FROM")` & `" "` | Raises `SQLValidationError` | Raised `SQLValidationError` | PASS | 2026-12-15 | `test_sql_validation.py` |
+| `UT-BE-01` | Backend reply parser | Parse plain & markdown-fenced JSON | `backend.parse_reply` | Parse plain JSON and fenced JSON strings | Returns `{"sql", "explanation"}` | Returned expected dicts | PASS | 2026-12-15 | `test_backend.py` |
+| `UT-BE-02` | Backend invalid replies | Reject `"answerable": false`, missing JSON, blank SQL, missing keys | `backend.parse_reply` | Call `parse_reply` on 4 invalid payloads | Raises `ValueError` or `KeyError` | Raised expected exceptions | PASS | 2026-12-15 | `test_backend.py` |
+| `UT-BE-03` | Backend Groq call | Sends `MODEL`, `temperature=0`, system+user roles | Mocked `groq` module | Call `backend.generate_sql("List departments")` | Calls Groq completions once with expected args | Matched model, temp, and messages | PASS | 2026-12-15 | `test_backend.py` |
+| `UT-BE-04` | Backend schema sync | `SCHEMA_TEXT` includes all 23 `ALLOWED_TABLES` & updated `salary_history` | `backend.SCHEMA_TEXT` | Check all 23 table names and absence of stale text | All 23 present; stale note absent | All 23 present; stale note absent | PASS | 2026-12-15 | `test_backend.py` |
+
+### B. Offline Unit Tests — Block 1 SaaS Extensions (`23` tests)
+
+| Test ID | Feature | Test Scenario | Preconditions | Steps | Expected Result | Actual Result | Status | Date Tested | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| `UT-PD-01` | Public Demo DB isolation | Verify 3-table SQLite file (`departments`, `employees`, `customers`) separate from `company.db` | Temp SQLite DB path | Seed and inspect `sqlite_master` | Strictly 3 tables; path != `company.db` | Matched 3 tables cleanly | PASS | 2026-12-15 | `test_public_demo.py` |
+| `UT-PD-02` | Public Demo query | Valid SQLite `JOIN` query executes | Seeded demo SQLite engine | Execute `SELECT ... JOIN ... LIMIT 3` | Returns 3 rows with expected columns | Returned 3 rows | PASS | 2026-12-15 | `test_public_demo.py` |
+| `UT-PD-03` | Public Demo table allowlist | Reject access to 23-table/SaaS tables (`salary_history`, `purchase_orders`, `user_profiles`, `user_connections`) | Seeded demo SQLite engine | Execute `SELECT * FROM <forbidden>` | Raises `SQLValidationError` | All 4 rejected | PASS | 2026-12-15 | `test_public_demo.py` |
+| `UT-PD-04` | Public Demo write block | Reject writes in AST validator and SQLite `PRAGMA query_only` | Read-only SQLite engine | Attempt `DELETE` via executor and direct driver | Both raise exceptions | Both rejected | PASS | 2026-12-15 | `test_public_demo.py` |
+| `UT-PD-05` | Public Demo pipeline | Verify `empty`, `blocked`, `sql_error`, `api_error`, and `ok` statuses offline | `GROQ_API_KEY=""` patched | Call `process_demo_question` on 5 cases | Maps each to expected safe status | All 5 mapped cleanly | PASS | 2026-12-15 | `test_public_demo.py` |
+| `UT-PD-06` | Public Demo row cap | Reject `max_rows > DEMO_MAX_ROWS` | Demo SQLite engine | Call `execute_public_demo_query(..., max_rows=201)` | Raises `ValueError` | Raised `ValueError` | PASS | 2026-12-15 | `test_public_demo.py` |
+| `UT-SEC-01` | Fernet encryption | Encrypt/decrypt roundtrip and tamper rejection | Ephemeral Fernet key | Encrypt secret, decrypt, tamper ciphertext | Roundtrips plaintext; tampered raises `SecurityConfigError` | Matched expected behavior | PASS | 2026-12-15 | `test_security_and_ssrf.py` |
+| `UT-SEC-02` | Key config guard | Reject missing or invalid `DB_CREDENTIAL_KEY` | Cleared env / bad key | Call `encrypt_secret` | Raises `SecurityConfigError` | Both cases raised | PASS | 2026-12-15 | `test_security_and_ssrf.py` |
+| `UT-SEC-03` | SSRF IP/host block | Block `localhost`, `.internal`, `.local`, loopback/RFC1918/metadata IPs, URLs | Host test vectors | Call `validate_remote_host_ssrf` on 12 blocked values | Raises `SSRFValidationError` for all 12 | All 12 rejected | PASS | 2026-12-15 | `test_security_and_ssrf.py` |
+| `UT-SEC-04` | SSRF DNS check | Reject hostname resolving to `10.x`; allow public IP `93.184.216.34` | Custom mock DNS resolver | Resolve both hostnames | Private DNS rejected; public returned | Matched expected behavior | PASS | 2026-12-15 | `test_security_and_ssrf.py` |
+| `UT-SEC-05` | Rate limiter | Sliding-window enforces quota and recovers after window expiry | `SlidingWindowRateLimiter(2, 60)` | Consume 3 hits at `t=10,20,30`, then 1 at `t=71` | Hit 3 blocked with `retry_after`; hit 4 allowed | Matched expected tuples | PASS | 2026-12-15 | `test_security_and_ssrf.py` |
+| `UT-SEC-06` | Config/host masking | `mask_host` redacts domains; `get_setting` prefers env over `st.secrets` | Mock `streamlit.secrets` | Mask hostnames & query `get_setting` | Secret fallback works; env wins | Passed | PASS | 2026-12-15 | `test_security_and_ssrf.py` |
+| `UT-AUTH-01` | Signup role safety | `sign_up` enforces `role='user'` and logs `signup_requested` | Fake Supabase clients | Register `Alice` | Profile role `'user'`, audit logged | Passed | PASS | 2026-12-15 | `test_auth_service.py` |
+| `UT-AUTH-02` | Login & logout audit | `login` updates `last_login_at` and logs `login_success`; `logout` logs `logout` | Fake Supabase clients | Log in `demo` user then log out | Auth object returned; 2 audit rows logged | Passed | PASS | 2026-12-15 | `test_auth_service.py` |
+| `UT-AUTH-03` | Disabled/failed login | Bad password and `is_active=False` raise `AuthenticationError` & log `login_failed` | Fake Supabase clients | Attempt bad login & disabled account login | Both raise and record failure logs | Passed | PASS | 2026-12-15 | `test_auth_service.py` |
+| `UT-AUTH-04` | Token refresh | `verify_session` refreshes expired access token using valid refresh token | Fake Supabase `Auth` | Pass expired token + `"refresh-123"` | Returns refreshed tokens | Passed | PASS | 2026-12-15 | `test_auth_service.py` |
+| `UT-AUTH-05` | Reset & query log | `request_password_reset` & `record_query_log` omit raw rows | Fake Supabase clients | Trigger reset & query log | Email triggered; sanitized log stored | Passed | PASS | 2026-12-15 | `test_auth_service.py` |
+| `UT-TEN-01` | Credential encryption & isolation | Save encrypts password; User B cannot list or load User A's connection | Fake service DB + Fernet | Save as `user-a`; fetch as `user-b` | Ciphertext != plaintext; User B denied | Passed | PASS | 2026-12-15 | `test_connections_and_isolation.py` |
+| `UT-TEN-02` | Pool isolation & cleanup | Distinct `(user_id, connection_id)` return distinct `Engine` instances; delete disposes pool | Fake service DB + Fernet | Load engines for `user-a` & `user-b`, then delete `user-a` conn | Same user reuses engine; cross-tenant isolated; delete removes | Passed | PASS | 2026-12-15 | `test_connections_and_isolation.py` |
+| `UT-TEN-03` | Dynamic table scope | `process_custom_postgres_question` blocks tables outside user's selected list | Selected `{"invoices"}` | Mock SQL touching `secrets` | Returns `{"status": "blocked"}` | Blocked cleanly | PASS | 2026-12-15 | `test_connections_and_isolation.py` |
+| `UT-ADM-01` | Admin RBAC block | Ordinary `'user'` cannot call `get_admin_overview` or `admin_set_user_role` | Verified `role='user'` token | Call admin endpoints as `'user'` | Raises `AdminAuthorizationError` | Both rejected | PASS | 2026-12-15 | `test_admin_service.py` |
+| `UT-ADM-02` | Admin overview masking | Admin metrics accurate; hosts masked (`host_masked`); zero passwords returned | Verified `role='admin'` token | Call `get_admin_overview` | Metrics match; host masked; no passwords | Passed | PASS | 2026-12-15 | `test_admin_service.py` |
+| `UT-ADM-03` | Admin mutations & guard | Self-deactivation/demotion rejected; updating another user writes audit logs | Verified `role='admin'` token | Attempt self-lockout, then update `user-1` | Self actions raise `ValueError`; `user-1` updated & audited | Passed | PASS | 2026-12-15 | `test_admin_service.py` |
+
+### C. Live Supabase Integration Tests (`10` tests)
+
+| Test ID | Feature | Test Scenario | Preconditions | Steps | Expected Result | Actual Result | Status | Date Tested | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| `IT-EX-01` | Executor examples (admin mech) | Run 4 demo queries via `execute_read_only_query` | Maintenance `.env` + network | Run 4 `generate_sql_demo` queries | Returns DataFrames meeting minimum row counts | All 4 returned expected DataFrames | PASS | 2026-12-15 | `PostgreSQLQueryExecutionTests`; mechanics only |
+| `IT-EX-02` | Executor binding & cap | Bound `:department_name` and `max_rows=3` cap | Maintenance `.env` + network | Execute parameterized query & capped query | Exact department match and 3 rows returned | Matched `["Engineering"]` and 3 rows | PASS | 2026-12-15 | `PostgreSQLQueryExecutionTests` |
+| `IT-EX-03` | Executor timeout & pool | `10ms` statement timeout triggers and returns connection | Maintenance `.env` + network | Run recursive CTE with `statement_timeout_ms=10` | Raises `DBAPIError`; `checkedout()` unchanged | Raised `DBAPIError`; pool clean | PASS | 2026-12-15 | `PostgreSQLQueryExecutionTests` |
+| `IT-EX-04` | Executor DB error cleanup | Missing column raises error and closes connection | Maintenance `.env` + network | Query `missing_column` | Raises `DBAPIError`; `checkedout()` unchanged | Raised `DBAPIError`; pool clean | PASS | 2026-12-15 | `PostgreSQLQueryExecutionTests` |
+| `IT-EX-05` | Transaction read-only mode | Verify `SET TRANSACTION READ ONLY` sets setting `"on"` | Maintenance `.env` + network | Check `current_setting('transaction_read_only')` | Returns `"on"` | Returned `"on"` | PASS | 2026-12-15 | `PostgreSQLQueryExecutionTests` |
+| `IT-EX-06` | Pre-connection validation | Executor rejects `DELETE` before checking out a DB connection | Maintenance `.env` + network | Call `execute_read_only_query(..., "DELETE FROM departments")` | Raises `SQLValidationError`; `checkedout()` unchanged | Raised `SQLValidationError`; pool clean | PASS | 2026-12-15 | `PostgreSQLQueryExecutionTests` |
+| `IT-ROLE-01` | Runtime role identity | Verify `create_database_engine()` connects as unprivileged `nl2sql_app` | `APP_DB_USER`/`APP_DB_PASSWORD` + network | Query `current_user` & `pg_roles` flags | `current_user == 'nl2sql_app'`, all admin flags `False` | Verified `nl2sql_app` without `SUPERUSER`/`BYPASSRLS`/`CREATEDB`/`CREATEROLE` | PASS | 2026-12-15 | `RestrictedAppRoleExecutionTests` |
+| `IT-ROLE-02` | Runtime role queries | Run all 4 example queries as `nl2sql_app` under RLS | `APP_DB_USER`/`APP_DB_PASSWORD` + network | Run 4 `generate_sql_demo` queries via `create_database_engine()` | All 4 return expected rows through RLS | All 4 passed | PASS | 2026-12-15 | `RestrictedAppRoleExecutionTests` |
+| `IT-ROLE-03` | Role-level write denial | `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE` rejected **without** `SET TRANSACTION READ ONLY` | `APP_DB_USER`/`APP_DB_PASSWORD` + network | Execute 4 write statements directly on `nl2sql_app` connection | PostgreSQL raises `ProgrammingError` (`InsufficientPrivilege`) for all 4 | All 4 raised `ProgrammingError` | PASS | 2026-12-15 | `RestrictedAppRoleExecutionTests` |
+| `IT-ROLE-04` | Non-public schema denial | `SELECT 1 FROM auth.users LIMIT 1` rejected as `nl2sql_app` | `APP_DB_USER`/`APP_DB_PASSWORD` + network | Query `auth.users` | PostgreSQL raises `ProgrammingError` | Raised `ProgrammingError` | PASS | 2026-12-15 | `RestrictedAppRoleExecutionTests` |

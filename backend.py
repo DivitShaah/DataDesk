@@ -59,7 +59,7 @@ order_items(id INTEGER, order_id INTEGER, product_id INTEGER,
   Order value is SUM(quantity * unit_price). Each seeded order has one item.
 
 salary_history(id INTEGER, employee_id INTEGER, effective_date DATE, salary INTEGER)
-  employee_id matches employees.id. There are one or two records per employee.
+  employee_id matches employees.id. Employees have multiple historical salary records (2 to 21 per employee in the scaled dataset).
 
 project_milestones(id INTEGER, project_id INTEGER, name TEXT, due_date DATE,
                    status TEXT)
@@ -121,19 +121,30 @@ support_tickets(id INTEGER, customer_id INTEGER, assigned_employee_id INTEGER,
   when it is not NULL.
 """
 
-SYSTEM_PROMPT = f"""You turn questions about a company database into one PostgreSQL query.
+def build_system_prompt(schema_text: str, *, dialect: str = "PostgreSQL") -> str:
+    """Build a schema-aware read-only SQL generation prompt for any supported target."""
+    if dialect.lower() == "sqlite":
+        dialect_rules = (
+            "- For dates, use SQLite syntax, for example DATE('now', '-2 years') or strftime('%Y', ...).\n"
+            "- Write valid SQLite SELECT syntax only (do not use ILIKE, DATE_TRUNC, or :: casts)."
+        )
+    else:
+        dialect_rules = (
+            "- For current employee office assignments if present, filter employee_location_history\n"
+            "  with end_date IS NULL. Include the date range when reporting past offices.\n"
+            "- Do not join sales and orders to sum revenue if both exist; orders mirror sales.\n"
+            "- For dates, use PostgreSQL syntax, for example CURRENT_DATE - INTERVAL '5 years'."
+        )
 
-{SCHEMA_TEXT}
+    return f"""You turn questions about a database into one {dialect} query.
+
+{schema_text}
 
 Rules:
 - Write exactly one read-only SELECT statement. No other statement type.
   Use no semicolon except one at the very end.
-- Use only the tables and columns listed above. Never invent a column.
-- For current employee office assignments, filter employee_location_history
-  with end_date IS NULL. Include the date range when reporting past offices.
-- Do not join sales and orders to sum revenue; orders mirror sales. Use one
-  representation for a revenue total.
-- For dates, use PostgreSQL syntax, for example CURRENT_DATE - INTERVAL '5 years'.
+- Use only the tables and columns listed above. Never invent a column or table.
+{dialect_rules}
 - Give result columns readable aliases.
 - If the question cannot be answered from these tables, set "answerable" to false.
 - Write the explanation for a non-technical manager: 2 to 4 short plain sentences,
@@ -142,6 +153,9 @@ Rules:
 Reply with a single JSON object and nothing else, in this form:
 {{"answerable": true, "sql": "...", "explanation": "..."}}
 """
+
+
+SYSTEM_PROMPT = build_system_prompt(SCHEMA_TEXT, dialect="PostgreSQL")
 
 
 def parse_reply(text):
@@ -166,18 +180,29 @@ def parse_reply(text):
     return {"sql": sql.strip(), "explanation": str(explanation).strip()}
 
 
-def generate_sql(question):
-    """Takes the question text. Returns a dict with "sql" and "explanation"."""
-    # Imported here so the app still starts if the package is not installed
+def generate_sql_for_schema(question, schema_text, *, dialect="PostgreSQL"):
+    """Generate SQL and an explanation against a supplied schema and SQL dialect."""
     from groq import Groq
+    from services.config import sync_groq_env_from_secrets
 
+    sync_groq_env_from_secrets()
     client = Groq()  # reads GROQ_API_KEY from the environment
+    system_prompt = (
+        SYSTEM_PROMPT
+        if schema_text == SCHEMA_TEXT and dialect == "PostgreSQL"
+        else build_system_prompt(schema_text, dialect=dialect)
+    )
     completion = client.chat.completions.create(
         model=MODEL,
         temperature=0,  # reduces sampling variability; it does not guarantee correctness
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": question},
         ],
     )
     return parse_reply(completion.choices[0].message.content or "")
+
+
+def generate_sql(question):
+    """Takes the question text. Returns a dict with "sql" and "explanation"."""
+    return generate_sql_for_schema(question, SCHEMA_TEXT, dialect="PostgreSQL")

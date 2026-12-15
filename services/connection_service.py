@@ -1,0 +1,605 @@
+"""Customer PostgreSQL / Supabase connection management, schema discovery, and tenant engine isolation."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import create_engine
+from sqlalchemy.engine import URL, Engine
+
+from services.auth_service import write_audit_log
+from services.security import (
+    SSRFValidationError,
+    decrypt_secret,
+    encrypt_secret,
+    mask_host,
+    validate_remote_host_ssrf,
+)
+from services.supabase_client import create_service_client
+
+ALLOWED_PROVIDERS = frozenset({"postgresql", "supabase"})
+ALLOWED_SSLMODES = frozenset({"require", "verify-ca", "verify-full"})
+MAX_TABLES_IN_PROMPT = 40
+MAX_COLUMNS_PER_TABLE_IN_PROMPT = 30
+
+logger = logging.getLogger(__name__)
+
+# Tenant-isolated SQLAlchemy engine registry keyed strictly by
+# (user_id, connection_id, config_digest) so pooled sessions can never cross tenants
+# or retain stale credentials.
+_ENGINE_CACHE: dict[tuple[str, str, str], Engine] = {}
+_ENGINE_LOCK = threading.Lock()
+
+
+class ConnectionServiceError(Exception):
+    """Safe user-facing connection error (never contains credentials)."""
+
+
+@dataclass(frozen=True)
+class ConnectionSummary:
+    """Public metadata for a user's saved database connection (never holds passwords)."""
+
+    id: str
+    user_id: str
+    name: str
+    provider: str
+    host: str
+    port: int
+    dbname: str
+    db_user: str
+    sslmode: str
+    selected_tables: list[str]
+    cached_schema: dict[str, list[dict[str, str]]]
+    last_status: str
+    last_tested_at: str | None
+
+
+def validate_connection_inputs(
+    *,
+    name: str,
+    provider: str,
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    sslmode: str = "require",
+) -> dict[str, Any]:
+    """Validate and normalize customer database connection fields and run SSRF check."""
+    cleaned_name = (name or "").strip()
+    if not cleaned_name or len(cleaned_name) > 80:
+        raise ConnectionServiceError("Connection name must be 1 to 80 characters.")
+
+    cleaned_provider = (provider or "postgresql").strip().lower()
+    if cleaned_provider not in ALLOWED_PROVIDERS:
+        raise ConnectionServiceError("Provider must be PostgreSQL or Supabase.")
+
+    cleaned_host = (host or "").strip()
+    try:
+        validate_remote_host_ssrf(cleaned_host)
+    except SSRFValidationError as exc:
+        raise ConnectionServiceError(str(exc)) from exc
+
+    try:
+        port_int = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ConnectionServiceError("Port must be a number between 1 and 65535.") from exc
+    if not 1 <= port_int <= 65535:
+        raise ConnectionServiceError("Port must be between 1 and 65535.")
+
+    cleaned_dbname = (dbname or "").strip()
+    if not cleaned_dbname or len(cleaned_dbname) > 120:
+        raise ConnectionServiceError("Database name is required.")
+
+    cleaned_user = (db_user or "").strip()
+    if not cleaned_user or len(cleaned_user) > 120:
+        raise ConnectionServiceError("Database username is required.")
+
+    cleaned_ssl = (sslmode or "require").strip().lower()
+    if cleaned_ssl not in ALLOWED_SSLMODES:
+        raise ConnectionServiceError(
+            "SSL mode must be one of: require, verify-ca, verify-full."
+        )
+
+    return {
+        "name": cleaned_name,
+        "provider": cleaned_provider,
+        "host": cleaned_host,
+        "port": port_int,
+        "dbname": cleaned_dbname,
+        "db_user": cleaned_user,
+        "sslmode": cleaned_ssl,
+    }
+
+
+def build_customer_postgres_engine(
+    *,
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    password: str,
+    sslmode: str = "require",
+    connect_timeout: int = 10,
+) -> Engine:
+    """Create an isolated PostgreSQL SQLAlchemy engine after validating SSRF rules."""
+    validate_remote_host_ssrf(host)
+    if sslmode not in ALLOWED_SSLMODES:
+        raise ConnectionServiceError("Invalid SSL mode.")
+
+    url = URL.create(
+        "postgresql+psycopg2",
+        username=db_user,
+        password=password,
+        host=host,
+        port=int(port),
+        database=dbname,
+    )
+    return create_engine(
+        url,
+        pool_size=2,
+        max_overflow=0,
+        pool_pre_ping=True,
+        connect_args={
+            "connect_timeout": connect_timeout,
+            "sslmode": sslmode,
+        },
+    )
+
+
+def get_tenant_engine(
+    *,
+    user_id: str,
+    connection_id: str,
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    encrypted_password: str,
+    sslmode: str = "require",
+    encryption_key: str | None = None,
+) -> Engine:
+    """Return a cached SQLAlchemy engine strictly isolated by (user_id, connection_id, config_digest)."""
+    plaintext_password = decrypt_secret(
+        encrypted_password, encryption_key=encryption_key
+    )
+    digest_source = (
+        f"{user_id}|{connection_id}|{host}|{port}|{dbname}|{db_user}|{sslmode}|{encrypted_password}"
+    )
+    digest = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()[:24]
+    cache_key = (user_id, connection_id, digest)
+
+    with _ENGINE_LOCK:
+        # Evict any older config versions for the same (user_id, connection_id).
+        stale_keys = [
+            key
+            for key in _ENGINE_CACHE
+            if key[0] == user_id and key[1] == connection_id and key != cache_key
+        ]
+        for stale in stale_keys:
+            old_engine = _ENGINE_CACHE.pop(stale)
+            old_engine.dispose()
+
+        if cache_key not in _ENGINE_CACHE:
+            _ENGINE_CACHE[cache_key] = build_customer_postgres_engine(
+                host=host,
+                port=port,
+                dbname=dbname,
+                db_user=db_user,
+                password=plaintext_password,
+                sslmode=sslmode,
+            )
+        return _ENGINE_CACHE[cache_key]
+
+
+def dispose_tenant_engines(user_id: str, connection_id: str | None = None) -> int:
+    """Dispose cached engines for a user (or specific connection)."""
+    disposed = 0
+    with _ENGINE_LOCK:
+        targets = [
+            key
+            for key in _ENGINE_CACHE
+            if key[0] == user_id and (connection_id is None or key[1] == connection_id)
+        ]
+        for key in targets:
+            engine = _ENGINE_CACHE.pop(key)
+            engine.dispose()
+            disposed += 1
+    return disposed
+
+
+def test_postgres_connection(
+    *,
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    password: str,
+    sslmode: str = "require",
+) -> None:
+    """Verify live read-only connectivity (`SELECT 1`) and dispose temporary engine."""
+    validate_connection_inputs(
+        name="connection-test",
+        provider="postgresql",
+        host=host,
+        port=port,
+        dbname=dbname,
+        db_user=db_user,
+        sslmode=sslmode,
+    )
+    engine = build_customer_postgres_engine(
+        host=host,
+        port=port,
+        dbname=dbname,
+        db_user=db_user,
+        password=password,
+        sslmode=sslmode,
+    )
+    try:
+        with engine.connect() as conn:
+            with conn.begin():
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+                conn.exec_driver_sql("SET LOCAL statement_timeout = '5000ms'")
+                conn.exec_driver_sql("SELECT 1")
+    except Exception as exc:
+        logger.warning(
+            "Connection test failed for host=%s: %s",
+            mask_host(host),
+            exc.__class__.__name__,
+        )
+        raise ConnectionServiceError(
+            "Could not connect to the database. Check host, port, SSL mode, database name, and read-only user credentials."
+        ) from exc
+    finally:
+        engine.dispose()
+
+
+def discover_public_schema(engine: Engine) -> dict[str, list[dict[str, str]]]:
+    """Inspect readable tables and columns in PostgreSQL `public` schema."""
+    sql_tables = """
+        SELECT c.table_name, c.column_name, c.data_type, c.is_nullable
+        FROM information_schema.columns c
+        JOIN information_schema.tables t
+          ON t.table_schema = c.table_schema
+         AND t.table_name = c.table_name
+        WHERE c.table_schema = 'public'
+          AND t.table_type IN ('BASE TABLE', 'VIEW')
+        ORDER BY c.table_name, c.ordinal_position
+    """
+    schema: dict[str, list[dict[str, str]]] = {}
+    with engine.connect() as conn:
+        with conn.begin():
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '5000ms'")
+            rows = conn.exec_driver_sql(sql_tables).fetchall()
+
+    for table_name, column_name, data_type, is_nullable in rows:
+        schema.setdefault(str(table_name), []).append(
+            {
+                "column": str(column_name),
+                "type": str(data_type),
+                "nullable": str(is_nullable),
+            }
+        )
+    return schema
+
+
+def format_schema_for_prompt(
+    schema: dict[str, list[dict[str, str]]],
+    selected_tables: list[str] | None = None,
+) -> str:
+    """Format permitted PostgreSQL tables and columns concisely for Groq."""
+    tables = (
+        [t for t in selected_tables if t in schema]
+        if selected_tables
+        else list(schema.keys())
+    )
+    lines = ["PostgreSQL public schema tables and columns available to query:"]
+    for table_name in tables[:MAX_TABLES_IN_PROMPT]:
+        cols = schema.get(table_name, [])[:MAX_COLUMNS_PER_TABLE_IN_PROMPT]
+        col_desc = ", ".join(f"{col['column']} ({col['type']})" for col in cols)
+        lines.append(f"- {table_name}: {col_desc}")
+    return "\n".join(lines)
+
+
+def _row_to_summary(row: dict[str, Any]) -> ConnectionSummary:
+    return ConnectionSummary(
+        id=str(row["id"]),
+        user_id=str(row["user_id"]),
+        name=str(row["name"]),
+        provider=str(row.get("provider", "postgresql")),
+        host=str(row["host"]),
+        port=int(row["port"]),
+        dbname=str(row["dbname"]),
+        db_user=str(row["db_user"]),
+        sslmode=str(row.get("sslmode", "require")),
+        selected_tables=list(row.get("selected_tables") or []),
+        cached_schema=dict(row.get("cached_schema") or {}),
+        last_status=str(row.get("last_status", "untested")),
+        last_tested_at=row.get("last_tested_at"),
+    )
+
+
+def list_user_connections(
+    user_id: str,
+    *,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> list[ConnectionSummary]:
+    """List saved connections owned strictly by `user_id` without exposing encrypted_password."""
+    client = service_client_factory()
+    response = (
+        client.table("user_connections")
+        .select(
+            "id, user_id, name, provider, host, port, dbname, db_user, sslmode, "
+            "selected_tables, cached_schema, last_status, last_tested_at"
+        )
+        .eq("user_id", user_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
+    rows = getattr(response, "data", None) or []
+    return [_row_to_summary(row) for row in rows]
+
+
+def save_user_connection(
+    *,
+    user_id: str,
+    user_email: str,
+    name: str,
+    provider: str,
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    password: str,
+    sslmode: str = "require",
+    discover_schema: bool = True,
+    encryption_key: str | None = None,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> ConnectionSummary:
+    """Validate, encrypt password, test connectivity, discover schema, and save connection."""
+    validated = validate_connection_inputs(
+        name=name,
+        provider=provider,
+        host=host,
+        port=port,
+        dbname=dbname,
+        db_user=db_user,
+        sslmode=sslmode,
+    )
+    if not password:
+        raise ConnectionServiceError("Database password is required.")
+
+    encrypted = encrypt_secret(password, encryption_key=encryption_key)
+
+    schema_map: dict[str, list[dict[str, str]]] = {}
+    selected: list[str] = []
+    status = "untested"
+    tested_at: str | None = None
+
+    if discover_schema:
+        engine = build_customer_postgres_engine(
+            host=validated["host"],
+            port=validated["port"],
+            dbname=validated["dbname"],
+            db_user=validated["db_user"],
+            password=password,
+            sslmode=validated["sslmode"],
+        )
+        try:
+            schema_map = discover_public_schema(engine)
+            selected = list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
+            status = "ok"
+            tested_at = datetime.now(timezone.utc).isoformat()
+        except Exception as exc:
+            logger.warning(
+                "Schema discovery failed during save for user_id=%s host=%s: %s",
+                user_id,
+                mask_host(validated["host"]),
+                exc.__class__.__name__,
+            )
+            raise ConnectionServiceError(
+                "Could not connect or inspect schema on that database. Verify credentials and SSL settings."
+            ) from exc
+        finally:
+            engine.dispose()
+
+    payload = {
+        "user_id": user_id,
+        **validated,
+        "encrypted_password": encrypted,
+        "selected_tables": selected,
+        "cached_schema": schema_map,
+        "last_status": status,
+        "last_tested_at": tested_at,
+    }
+    client = service_client_factory()
+    response = client.table("user_connections").insert(payload).execute()
+    rows = getattr(response, "data", None) or []
+    if not rows:
+        raise ConnectionServiceError("Could not save database connection.")
+
+    write_audit_log(
+        event_type="connection_added",
+        email=user_email,
+        user_id=user_id,
+        actor_role="user",
+        status="success",
+        detail=f"Added connection '{validated['name']}' ({mask_host(validated['host'])})",
+        service_client_factory=service_client_factory,
+    )
+    return _row_to_summary(rows[0])
+
+
+def update_selected_tables(
+    *,
+    user_id: str,
+    connection_id: str,
+    selected_tables: list[str],
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Update the permitted subset of tables for a user's owned connection."""
+    cleaned = [t.strip() for t in selected_tables if isinstance(t, str) and t.strip()]
+    client = service_client_factory()
+    (
+        client.table("user_connections")
+        .update({"selected_tables": cleaned})
+        .eq("id", connection_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+
+
+def refresh_connection_schema(
+    *,
+    user_id: str,
+    user_email: str,
+    connection_id: str,
+    encryption_key: str | None = None,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> ConnectionSummary:
+    """Re-test and refresh public schema metadata strictly for `user_id`'s connection."""
+    client = service_client_factory()
+    response = (
+        client.table("user_connections")
+        .select("*")
+        .eq("id", connection_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(response, "data", None) or []
+    if not rows:
+        raise ConnectionServiceError("Database connection not found.")
+
+    row = rows[0]
+    engine = get_tenant_engine(
+        user_id=user_id,
+        connection_id=str(row["id"]),
+        host=str(row["host"]),
+        port=int(row["port"]),
+        dbname=str(row["dbname"]),
+        db_user=str(row["db_user"]),
+        encrypted_password=str(row["encrypted_password"]),
+        sslmode=str(row.get("sslmode", "require")),
+        encryption_key=encryption_key,
+    )
+    try:
+        schema_map = discover_public_schema(engine)
+        existing_selected = [
+            t for t in (row.get("selected_tables") or []) if t in schema_map
+        ]
+        selected = existing_selected or list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated = (
+            client.table("user_connections")
+            .update(
+                {
+                    "cached_schema": schema_map,
+                    "selected_tables": selected,
+                    "last_status": "ok",
+                    "last_tested_at": now_iso,
+                }
+            )
+            .eq("id", connection_id)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        updated_rows = getattr(updated, "data", None) or []
+        write_audit_log(
+            event_type="connection_tested",
+            email=user_email,
+            user_id=user_id,
+            actor_role="user",
+            status="success",
+            detail=f"Refreshed schema for '{row['name']}' ({len(schema_map)} tables)",
+            service_client_factory=service_client_factory,
+        )
+        return _row_to_summary(updated_rows[0] if updated_rows else {**row, "cached_schema": schema_map, "selected_tables": selected, "last_status": "ok", "last_tested_at": now_iso})
+    except Exception as exc:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        client.table("user_connections").update(
+            {"last_status": "error", "last_tested_at": now_iso}
+        ).eq("id", connection_id).eq("user_id", user_id).execute()
+        write_audit_log(
+            event_type="connection_tested",
+            email=user_email,
+            user_id=user_id,
+            actor_role="user",
+            status="failure",
+            detail=f"Schema refresh failed for '{row['name']}'",
+            service_client_factory=service_client_factory,
+        )
+        raise ConnectionServiceError(
+            "Connection health check failed. Verify credentials and network reachability."
+        ) from exc
+
+
+def get_owned_connection_engine(
+    *,
+    user_id: str,
+    connection_id: str,
+    encryption_key: str | None = None,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> tuple[ConnectionSummary, Engine]:
+    """Fetch a connection owned strictly by `user_id` and return its isolated Engine."""
+    client = service_client_factory()
+    response = (
+        client.table("user_connections")
+        .select("*")
+        .eq("id", connection_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(response, "data", None) or []
+    if not rows:
+        raise ConnectionServiceError(
+            "Database connection not found or access denied."
+        )
+    row = rows[0]
+    engine = get_tenant_engine(
+        user_id=user_id,
+        connection_id=str(row["id"]),
+        host=str(row["host"]),
+        port=int(row["port"]),
+        dbname=str(row["dbname"]),
+        db_user=str(row["db_user"]),
+        encrypted_password=str(row["encrypted_password"]),
+        sslmode=str(row.get("sslmode", "require")),
+        encryption_key=encryption_key,
+    )
+    return _row_to_summary(row), engine
+
+
+def delete_user_connection(
+    *,
+    user_id: str,
+    user_email: str,
+    connection_id: str,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Delete a saved connection strictly owned by `user_id` and dispose pooled engines."""
+    client = service_client_factory()
+    (
+        client.table("user_connections")
+        .delete()
+        .eq("id", connection_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    dispose_tenant_engines(user_id, connection_id)
+    write_audit_log(
+        event_type="connection_deleted",
+        email=user_email,
+        user_id=user_id,
+        actor_role="user",
+        status="info",
+        detail=f"Deleted connection id={connection_id}",
+        service_client_factory=service_client_factory,
+    )

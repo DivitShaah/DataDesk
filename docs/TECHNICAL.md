@@ -10,10 +10,10 @@ The tool turns a plain-English question into a SQL query, checks the query, runs
 
 1. The user types a question, or clicks an example, which fills the text box.
 2. The user clicks Generate SQL. Streamlit reruns `app.py` from top to bottom, and the button reports `True` for that one run.
-3. `process_question` calls `generate_sql`. It uses `backend.generate_sql` when `GROQ_API_KEY` is set and otherwise uses `generate_sql_demo`.
+3. `services.query_service.process_question` calls `services.sql_generation.generate_sql`. It uses `backend.generate_sql` when `GROQ_API_KEY` is set and otherwise uses `generate_sql_demo`.
 4. In the Groq path, the backend sends a system message and the user's question as a user message, extracts the completion text and parses its JSON into SQL and an explanation.
-5. `is_single_select` checks that the SQL is one read-only SELECT statement.
-6. `run_query` runs the SQL on Supabase PostgreSQL in a read-only transaction and returns a pandas DataFrame.
+5. `services.sql_validation.parse_read_only_select` parses PostgreSQL syntax and allows only one SELECT over approved tables and built-in functions.
+6. `services.query_execution.execute_read_only_query` runs the query on Supabase PostgreSQL in a read-only transaction with a statement timeout and row cap.
 7. `process_question` returns a result dictionary, which is stored in `st.session_state["outcome"]`.
 8. The page draws the SQL, the explanation and the results table, or an inline message if a step failed.
 
@@ -26,10 +26,10 @@ generate_sql
    |-- key not set ------> generate_sql_demo
    |
    v
-is_single_select -- rejected --> inline blocked message
+SQL AST validator -- rejected --> inline blocked message
    |
    v
-run_query -------- fails -----> inline database error
+query executor --- fails -----> inline database error
    |
    v
 SQL + explanation + results table
@@ -41,13 +41,29 @@ Generation exceptions (including invalid or unparseable model responses) are log
 
 | File | Purpose |
 |---|---|
-| `app.py` | Interface, styling, SQL-generation routing, safety check, database access |
-| `create_db.py` | Creates the Supabase tables and seeds synthetic sample rows |
-| `db.py` | Loads connection settings and creates the SQLAlchemy engine |
+| `app.py`, `ui/` | 3-Block SaaS shell and view modules (`public_demo.py`, `workspace.py`, `admin_dashboard.py`, `shared.py`) |
+| `services/config.py`, `services/security.py` | `.env`/`st.secrets` loader, `Fernet` encryption, SSRF/private-IP blocker, sliding-window rate limiter |
+| `services/demo_db.py` | Isolated 3-table SQLite Public Demo (`departments`, `employees`, `customers`) |
+| `services/supabase_client.py`, `services/auth_service.py`, `services/connection_service.py`, `services/admin_service.py` | Supabase Auth/JWT verification, audit & query logs, customer Postgres connections & pool isolation, Admin RBAC API |
+| `services/sql_generation.py` | Groq/local-demo query generation routing and schema-injectable target generation |
+| `services/sql_validation.py` | Dialect-aware (`postgres`/`sqlite`) AST validator and table/function allowlists |
+| `services/query_execution.py` | Read-only, timed, row-capped query execution |
+| `services/query_service.py` | Coordinates `process_question`, `process_demo_question`, and `process_custom_postgres_question` |
+| `create_db.py` | Creates Supabase tables and seeds rows with maintenance credentials |
+| `scale_sample_data.py` | Expands large Supabase fact and history tables to configured targets |
+| `db.py` | Creates restricted application (`nl2sql_app`) and maintenance SQLAlchemy engines via `services.config` |
+| `migrations/001_readonly_app_role.sql` | Applied SELECT-only role (`nl2sql_app`), grants and RLS policies on 23 company tables |
+| `migrations/002_saas_auth_and_connections.sql` | Manual SaaS migration for `user_profiles`, `auth_audit_logs`, `user_connections`, `query_logs` & strict RLS |
+| `docs/PHASE_1_SECURITY.md` | Approval and manual setup instructions for the restricted role |
+| `docs/DEVELOPMENT_PLAN.md` | Phased SaaS roadmap, approved decisions, and deferred DB proposals |
+| `docs/SECURITY.md` | Consolidated security architecture and SaaS security invariants |
+| `docs/TESTING.md` | Test strategy, separated unit/integration commands, and test-case register |
+| `CHANGELOG.md` | Chronological project history reconstructed from Day 1 |
+| `tests/` | Separated offline unit tests and live Supabase integration tests |
 | `main.py` | Tests the Supabase database connection |
-| `company.db` | Local SQLite snapshot of sample data; not used by the app |
+| `company.db` | Legacy synthetic SQLite snapshot (23 tables, 19,165 rows); unused at runtime and excluded from future Public Demo |
 | `.streamlit/config.toml` | Theme |
-| `requirements.txt` | Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy and psycopg2 |
+| `requirements.txt` | Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy, psycopg2 and SQLGlot |
 | `backend.py` | Groq chat-completion request, system prompt and response parser |
 
 ## 3. Structure of app.py
@@ -59,8 +75,8 @@ The file is divided into numbered sections, each marked with a comment.
 | 1. Imports and page setup | Imports, `st.set_page_config`, environment setup |
 | 2. Page styling | `CUSTOM_CSS`, injected once with `st.markdown(..., unsafe_allow_html=True)` |
 | 3. Example questions and table descriptions | `EXAMPLES` list and `SCHEMA` dictionary |
-| 4. SQL generation and database access | `generate_sql_demo`, `generate_sql` routing and `run_query` |
-| 5. Query safety checks and result handling | `is_single_select` and `process_question` |
+| 4. SQL generation and database access | Imported service functions; SQL generation and execution live outside the UI module |
+| 5. Query safety checks and result handling | `services.sql_validation` and `services.query_service` |
 | 6. Session state and example selection | Session state defaults and the `use_example` callback |
 | 7. Reusable display helpers | `section_heading`, `show_error`, `format_sql`, `show_table` |
 | 8. Question input and generation controls | Title, text area, example buttons, Generate SQL button |
@@ -76,6 +92,7 @@ The file is divided into numbered sections, each marked with a comment.
 | Input | The question text (string) |
 | Returns | A dictionary with `"sql"` and `"explanation"` (both strings) |
 | Raises | `ConnectionError` when the question contains "offline" (demo trigger) |
+| Module | `services/sql_generation.py` |
 | Status | Local fallback used when `GROQ_API_KEY` is not set |
 
 It lowercases the question and checks rules from top to bottom. The first match wins.
@@ -99,16 +116,16 @@ The order matters. A new rule placed too high can take over questions meant for 
 
 This dispatcher checks `os.environ["GROQ_API_KEY"]`. If present, it calls `backend.generate_sql`; otherwise it calls `generate_sql_demo`. Both return `"sql"` and `"explanation"` fields. The app also calls `load_dotenv` at startup so values in the root `.env` file are available in the environment.
 
-### run_query(sql)
+### execute_read_only_query(engine, sql, params=None)
 
 | | |
 |---|---|
 | Input | SQL text (string) |
-| Returns | A pandas DataFrame |
-| Raises | Any database error, for example an unknown column. The caller handles it. |
-| Status | Real |
+| Returns | A pandas DataFrame with at most 1,000 rows |
+| Raises | `SQLValidationError` or a database error. The query service maps failures to safe statuses. |
+| Module | `services/query_execution.py` |
 
-It gets the cached SQLAlchemy engine, starts a transaction in read-only mode, runs the query with `pd.read_sql_query` and closes the connection when the context exits. The read-only transaction is an additional write-protection layer if a query gets past the text-based safety check.
+It validates again before acquiring a connection, wraps the query with a row limit, starts a transaction in read-only mode, applies the statement timeout and fixed search path, then explicitly closes the result/connection through context managers. Values supplied by application code are passed as bound parameters.
 
 ### Groq prompt and API flow
 
@@ -120,17 +137,16 @@ The backend reads `completion.choices[0].message.content`, then `parse_reply` ex
 
 Authentication is supplied through `GROQ_API_KEY`. `app.py` calls `load_dotenv` on the root `.env` file, and `.gitignore` excludes `.env`. Never commit the key. When the Groq path is active, the user's question is sent to Groq; do not include sensitive data.
 
-### is_single_select(sql)
+### parse_read_only_select(sql)
 
 | | |
 |---|---|
 | Input | SQL text (string) |
-| Returns | `True` or `False` |
+| Returns | Parsed SQLGlot PostgreSQL AST |
+| Raises | `SQLValidationError` when the query is not permitted |
+| Module | `services/sql_validation.py` |
 
-It returns `False` if any of these hold:
-- A semicolon remains after removing one trailing semicolon (more than one statement).
-- The text does not start with SELECT (case-insensitive).
-- It contains any of these as a whole word: insert, update, delete, drop, alter, create, attach, detach, pragma, truncate.
+It requires one parsed SELECT/UNION query, rejects DML/DDL and transaction commands (including operations inside CTEs), row locks, `SELECT INTO`, multiple statements, non-allowlisted functions, and relations outside the approved public tables. `is_read_only_select` is a boolean wrapper for tests and callers that need a predicate.
 
 ### process_question(question)
 
@@ -140,11 +156,11 @@ Runs the whole flow and returns a dictionary with a `"status"`. The page reads o
 |---|---|---|
 | `empty` | The question is blank or only spaces | none |
 | `api_error` | `generate_sql` raised any exception | none |
-| `blocked` | `is_single_select` returned `False` | none |
-| `sql_error` | `run_query` raised any exception | none |
+| `blocked` | PostgreSQL AST validation rejected the SQL | none |
+| `sql_error` | Query execution or database connection failed | none |
 | `ok` | Everything worked | `sql`, `explanation`, `df` |
 
-Failures are logged to the terminal with `logging.exception`. The page shows only the short message.
+Failures are logged to the terminal with `logging.exception`. The page shows only the short message. Database configuration and connection errors are not returned to the page.
 
 ### use_example(text)
 
@@ -184,18 +200,16 @@ Each message has a one-line hint under it.
 
 ## 7. Security
 
-There are two layers.
+Runtime controls are layered; SQL parsing is not the security boundary by itself:
 
-1. **Text check (`is_single_select`).** Allows one SELECT statement and rejects write keywords.
-2. **Read-only PostgreSQL transaction.** Even if a write statement passed the check, the query transaction is marked read-only.
+1. **AST validation:** SQLGlot parses using PostgreSQL syntax. Only one SELECT over the explicit public-table allowlist and built-in function allowlist is accepted. DML/DDL, transaction commands, SELECT INTO, row locks, unapproved functions/tables, and multiple statements are rejected.
+2. **Read-only transaction:** each database query sets the transaction read-only before execution.
+3. **Resource limits:** a five-second PostgreSQL statement timeout and an outer 1,000-row limit are applied. The search path is set explicitly to `pg_catalog, public`.
+4. **Database permissions:** runtime connects only with the dedicated `nl2sql_app` account. Its migration grants SELECT only and enables a read policy for the sample tables. The migration is not automatic and must be applied after review and approval.
 
-Limits of the text check:
-- It reads text. It is not a SQL parser.
-- It can block safe queries. For example, a query using WITH is rejected because it does not start with SELECT. A text value containing a semicolon or a word such as "update" is also rejected.
-- It does not determine whether an allowed SELECT answers the question correctly, is efficient, or avoids misleading results. A model-generated query may be syntactically valid but semantically wrong.
-- Query results are shown to anyone who can open the page. The tool has no login and no per-user permissions.
+An earlier pre-closure audit initially found RLS enabled without policies while queries ran under `postgres`. On 2026-12-15, the manual role migration (`migrations/001_readonly_app_role.sql`) was verified active on Supabase: `nl2sql_app` connects with `NOSUPERUSER`, `NOBYPASSRLS`, `SELECT`-only table grants, and active `nl2sql_app_read` RLS policies across all 23 tables (see [`docs/SECURITY.md`](SECURITY.md) and [`docs/PHASE_1_SECURITY.md`](PHASE_1_SECURITY.md)). If `APP_DB_USER` / `APP_DB_PASSWORD` are missing or invalid, normal app database connections intentionally fail rather than falling back to maintenance credentials.
 
-Keep the read-only transaction and use a database account that has read access only. The current Supabase connection settings use the project database user, so a dedicated restricted application role is recommended before exposing the app publicly.
+The shared role's policy permits reads of all rows in the synthetic sample; it is not per-user isolation. Generated SQL can still be semantically incorrect or expensive within configured limits, so the result should be verified before consequential use.
 
 ## 8. Theme and styling
 
@@ -220,7 +234,11 @@ Colours used: background `#F7F6F2`, text `#1B1B1B`, secondary text `#6B6B66`, ha
 
 ## 9. Database
 
-`create_db.py` creates the tables in Supabase and inserts synthetic sample rows. It uses `CREATE TABLE IF NOT EXISTS` and conflict-safe inserts; rerunning it does not delete existing records. It requires the Supabase connection settings in the root `.env` file.
+`create_db.py` creates the tables in Supabase and inserts the baseline synthetic sample rows. It uses `CREATE TABLE IF NOT EXISTS` and conflict-safe inserts; rerunning it does not delete existing records. It uses the privileged `user` / `password` maintenance connection settings in the root `.env`.
+
+`scale_sample_data.py` expands large fact and history tables after the baseline tables exist. It preserves rows, checks each table against its target, and can be rerun to resume. It uses the maintenance connection, monitors PostgreSQL database size and stops if usage exceeds its 460 MB safety cutoff. Confirm the current Supabase project quota before running it.
+
+`db.create_database_engine()` is for normal app traffic only. It requires `APP_DB_USER` (`nl2sql_app` or `nl2sql_app.<project-ref>`, independent of whether maintenance `user` is present) and `APP_DB_PASSWORD`, applies `connect_timeout = 10` seconds, and does not fall back to admin credentials. `db.create_admin_database_engine()` exists for the explicit schema/data maintenance scripts only. `main.py` checks the restricted app connection.
 
 **departments**
 
@@ -333,24 +351,35 @@ Each seeded order has one item and mirrors one row in `sales`. Use either `sales
 | due_date | Milestone due date |
 | status | Not Started, In Progress, or Completed |
 
-The additional employee, purchasing, and support tables are:
+Current Supabase row counts after scaling (23 tables, 1,520,828 rows total):
 
 | Table | Relationships and purpose | Sample rows |
 |---|---|---:|
+| `departments` | Department lookup | 8 |
+| `employees` | Employees across departments | 10,000 |
+| `projects` | Department projects | 2,000 |
+| `employee_projects` | Employee-to-project assignments | 100,000 |
+| `sales` | Sales transactions | 100,000 |
+| `customers` | Customer directory | 10,000 |
+| `products` | Product catalog | 10 |
+| `orders` | Orders corresponding to sales | 100,000 |
+| `order_items` | Product lines corresponding to sales | 100,000 |
+| `salary_history` | Employee salary changes | 100,000 |
+| `project_milestones` | Project delivery milestones | 100,000 |
 | `office_locations` | Office directory used by employee location history | 8 |
-| `employee_location_history` | Employee-to-office assignments; `end_date IS NULL` means current | 1,237 |
-| `performance_reviews` | Employee reviews, with a different employee as reviewer | 2,000 |
-| `leave_requests` | Employee leave type, dates, requested days, and approval status | 1,200 |
+| `employee_location_history` | Employee-to-office assignments; `end_date IS NULL` means current | 100,000 |
+| `performance_reviews` | Employee reviews, with a different employee as reviewer | 100,000 |
+| `leave_requests` | Employee leave type, dates, requested days, and approval status | 100,000 |
 | `training_courses` | Course catalog | 12 |
-| `employee_training` | Employee enrollment, completion status, and score | 2,500 |
+| `employee_training` | Employee enrollment, completion status, and score | 100,000 |
 | `vendors` | Vendor directory | 40 |
-| `purchase_orders` | Vendor orders created by employees | 500 |
-| `purchase_order_items` | Product lines for purchase orders | 1,125 |
-| `vendor_invoices` | Vendor invoices linked to purchase orders | 500 |
-| `vendor_payments` | Payments linked to invoices; some invoices are partially paid | 304 |
-| `support_tickets` | Customer issues with optional employee assignment | 600 |
+| `purchase_orders` | Vendor orders created by employees | 99,375 |
+| `purchase_order_items` | Product lines for purchase orders | 100,000 |
+| `vendor_invoices` | Vendor invoices linked to purchase orders | 99,375 |
+| `vendor_payments` | Payments linked to invoices | 100,000 |
+| `support_tickets` | Customer issues with optional employee assignment | 100,000 |
 
-The current Supabase sample contains 8 departments, 1,000 employees, 30 projects, 2,000 employee-project assignments, 1,000 sales, 980 customers, 10 products, 1,000 orders, 1,000 order items, 1,991 salary-history records, 120 project milestones, and the 12 additional tables above (19,165 rows total). Faker generates synthetic names and business data; fixed random seeds make non-date values repeatable. Legal and Operations intentionally have no employees, preserving the "no employees" example. Dates are stored as PostgreSQL `DATE` values and generated relative to the day the script runs.
+The expanded Supabase database measured 220.7 MB after loading. The local `company.db` file remains the original 19,165-row SQLite snapshot and is not used by the app. It has not been refreshed with the expanded Supabase data. Faker generates synthetic names and business data; generated dates are relative to the day each script runs.
 
 The table and column descriptions appear in the `SCHEMA` dictionary in `app.py` and `SCHEMA_TEXT` in `backend.py`; both should stay aligned with the database.
 
@@ -365,14 +394,15 @@ The prompt demonstrates these techniques:
 - **Structured response:** the system prompt requests one JSON object with `answerable`, `sql` and `explanation`. `parse_reply` parses and validates required content, but this is prompt-requested JSON rather than provider-enforced schema output.
 - **Temperature:** the request sets `temperature=0` to reduce variation. It is not a factuality or safety guarantee.
 
-The schema and constraints help the model but cannot prevent hallucinations. The model may invent a column, misunderstand the user's intent, or return a plausible query with incorrect logic. JSON parsing only checks response shape; `is_single_select` checks a narrow SQL safety policy; neither proves that the result is correct. The result should be verified before being used for consequential decisions.
+The schema and constraints help the model but cannot prevent hallucinations. The model may invent a column, misunderstand the user's intent, or return a plausible query with incorrect logic. JSON parsing checks response shape and the PostgreSQL AST validator enforces the supported query policy; neither proves that the result is correct. The result should be verified before being used for consequential decisions.
 
 ## 11. Known limitations
 
-- The Groq response is not guaranteed to be correct, even when it parses and passes `is_single_select`.
-- The safety check is a text check, not a SQL parser; the read-only PostgreSQL transaction prevents database writes but does not check query meaning or resource usage.
+- The Groq response is not guaranteed to be correct, even when it parses and passes AST validation.
+- The SQL validator only admits a subset of PostgreSQL. Safe expressions outside the table/function allowlists are rejected until reviewed and added.
+- The database role migration and restricted app credentials require an administrator's manual setup; the current admin login is not used as a fallback.
 - Without `GROQ_API_KEY`, `generate_sql_demo` uses fixed keyword rules and falls back to a general first-ten-rows query.
-- There is no login, no per-user permission system and no limit on how often queries run.
+- There is no user login or per-user data isolation. Rate limiting is outside this phase.
 - The sample data is not real employee data.
 
 ## 12. Troubleshooting
@@ -385,7 +415,7 @@ The schema and constraints help the model but cannot prevent hallucinations. The
 | Browser page is blank | Server not running, or an old tab | Check the terminal for a Local URL. Open a fresh tab and press Ctrl+Shift+R. Check whether the port is 8502 or higher. |
 | Theme not applied (background is white) | `.streamlit` is a file, not a folder, or is in the wrong place | It must be a folder named `.streamlit`, next to `app.py`, containing `config.toml`. |
 | Ctrl+C shows `ConnectionResetError` | Windows closes the browser connection during shutdown | Harmless. Close the browser tab, or kill the terminal. |
-| Every question shows "could not be run on the database" | Supabase settings are wrong, connection unavailable, or tables are missing | Run `python main.py` to test connectivity; verify the `.env` settings, then run `python create_db.py` to create and seed tables. |
+| App database connection fails | Restricted app credentials or role migration are missing | Follow `docs/PHASE_1_SECURITY.md`, verify `APP_DB_USER` / `APP_DB_PASSWORD`, and run `python main.py`. Do not point the app to the maintenance/admin login. |
 | Groq generation fails | `GROQ_API_KEY` is missing/invalid, the model is unavailable, or the API response is unusable | Check the key in `.env`, the terminal log and the current Groq model list. Without a key, the app uses the local demo rules. |
 | Table does not appear | Older Streamlit version | `show_table` already falls back. Upgrade with `pip install --upgrade streamlit` if it persists. |
 | Nothing happens after clicking Generate SQL | The question box is empty, or the file was not saved | Enter a question, save the file, and click Rerun. |
@@ -410,13 +440,15 @@ The model can still produce a confident-looking answer that is wrong. It may mis
 | Database tables, columns or sample rows | `create_db.py`, `backend.py` (`SCHEMA_TEXT`) and `app.py` (`SCHEMA`) | The database, model context and page's schema reference need to agree. |
 | Model instructions or response format | `backend.py` (`SYSTEM_PROMPT` and `parse_reply`) | The prompt describes what the model should return; the parser determines what the app can accept. |
 | Groq model or request settings | `backend.py` (`MODEL` and `generate_sql`) | The model ID, temperature and messages are set at the API boundary. Check the current Groq model list before changing the ID. |
-| No-key demo responses | `app.py` (`generate_sql_demo`) | These keyword rules are only the local fallback, not the Groq prompt. |
-| SQL safety or execution | `app.py` (`is_single_select`, `process_question`, `run_query`) | Validation happens before execution; PostgreSQL read-only transactions provide an additional write-protection layer. |
+| No-key demo responses | `services/sql_generation.py` (`generate_sql_demo`) | These keyword rules are only the local fallback, not the Groq prompt. |
+| SQL safety policy | `services/sql_validation.py` | PostgreSQL AST policy and table/function allowlists run before execution. |
+| Query execution limits | `services/query_execution.py` | Read-only transaction, statement timeout, search path, row cap and connection cleanup. |
+| Query orchestration | `services/query_service.py` | Generation, validation, execution, and safe status mapping. |
 | Page wording or display | `app.py` sections 2 and 7–10 | CSS, shared display helpers and page sections live in the same file. `format_sql` changes display formatting only. |
 | Python packages | `requirements.txt` | Keep installed dependencies documented with the project. |
 | API/database credentials | Root `.env` and `.gitignore` | Keep `GROQ_API_KEY` and Supabase database credentials out of source code and version control. Never paste values into documentation or screenshots. |
 
-Run `python create_db.py` after configuring `.env` to create and seed Supabase. It is safe to rerun and is not needed for each app launch.
+Run unit tests separately from live Supabase integration tests (see [`docs/TESTING.md`](TESTING.md) for full details and the test-case register). In `tests/test_query_execution.py`, `PostgreSQLQueryExecutionTests` uses `create_admin_database_engine()` only inside read-only transactions to check executor mechanics, whereas `RestrictedAppRoleExecutionTests` uses `create_database_engine()` (`nl2sql_app`) to verify runtime-role privileges and write denial.
 
 ## 16. Run and check changes
 
@@ -429,17 +461,24 @@ python -m streamlit run app.py
 For a quick syntax check after Python edits:
 
 ```
-python -m py_compile app.py backend.py create_db.py db.py main.py
+python -m compileall -q app.py backend.py db.py services ui tests
 ```
 
-Then check the normal question flow, one blocked/non-SELECT query, a database error, and the no-key demo if the change affects those paths. To check the Groq path, use a valid key and a non-sensitive test question; that sends the question to Groq. There is no automated test suite in the project yet, so record which manual checks were run when making a functional change.
+Then run offline unit tests (45 tests) and live Supabase integration tests (10 tests) separately:
+
+```
+python -m unittest tests.test_database_config tests.test_query_service tests.test_sql_validation tests.test_backend tests.test_public_demo tests.test_security_and_ssrf tests.test_auth_service tests.test_connections_and_isolation tests.test_admin_service -v
+python -m unittest tests.test_query_execution -v
+```
+
+To check the Groq path, use a valid key and a non-sensitive test question; that sends the question to Groq.
 
 ## 17. Suggested project walkthrough
 
 1. Start with the problem: users need answers from employee data without writing SQL.
 2. Show the Streamlit page and enter one of the example questions.
 3. Trace the request: `app.py` selects the Groq path when the key is configured; `backend.py` sends the system prompt and question, then parses the completion as JSON. Without a key, the local demo rules are used.
-4. Explain the two checks after generation: `is_single_select` applies the app's read-only SELECT policy, then `run_query` executes inside a PostgreSQL read-only transaction.
+4. Explain the validation and execution layers: SQLGlot enforces the query policy, then the restricted database role and read-only timed transaction provide independent execution controls.
 5. Show the displayed SQL, explanation and result rows. Explain that generated SQL is not guaranteed correct and should be checked before being used for decisions.
 
 The main learning point is the complete path from a natural-language request to a result table, not just the model call. The schema and prompt guide generation, while Python handles parsing, safety checks, database access and display.
@@ -449,5 +488,7 @@ The main learning point is the complete path from a natural-language request to 
 | Date | Change | Reason / impact |
 |---|---|---|
 | 2026-12-09 | Tightened the example and page spacing, added structured SQL display, and aligned the README and technical guide with the current Groq flow and Week 1 outcomes. Clarified that temperature zero reduces variability but does not ensure correctness. | Makes the page easier to scan and keeps the project notes aligned with the implementation. No query-generation or database behavior was changed in this documentation update. |
+| 2026-12-15 | Completed Phase 0 SaaS baseline hardening and documentation: added `connect_timeout = 10` and independent `APP_DB_USER` validation in `db.py`, updated `salary_history` schema description in `backend.py`, added `test_backend.py` and `RestrictedAppRoleExecutionTests` (`nl2sql_app`), reconstructed `CHANGELOG.md` from Day 1, and added `DEVELOPMENT_PLAN.md`, `SECURITY.md`, and `TESTING.md`. | Establishes a verified, cleanly documented, and separately tested baseline before Phase 1 Public Demo implementation. |
+| 2026-12-15 | Implemented Block 1 SaaS architecture: isolated 3-table SQLite Public Demo (`services/demo_db.py`), Supabase Auth + audit/query logs (`services/auth_service.py`, `migrations/002_saas_auth_and_connections.sql`), encrypted tenant-isolated PostgreSQL connections with SSRF protection (`services/connection_service.py`, `services/security.py`), server-verified Admin Dashboard (`services/admin_service.py`, `ui/admin_dashboard.py`), and modular 3-block Streamlit shell (`app.py`, `ui/`). | Delivers public exploration, multi-user BYO-database workspaces, dedicated 23-table Presentation Demo access, and admin governance while preserving all 23-table `nl2sql_app` safeguards. Verified by `compileall`, 45 offline unit tests PASS, and 10 live Supabase `nl2sql_app` integration tests PASS. |
 
 Add a dated row here when making a project change. Note the files affected, why the change was needed and which checks were run.

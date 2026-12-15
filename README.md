@@ -1,6 +1,6 @@
 # Natural Language to SQL Generator
 
-A small internal tool. A user types a question in plain English, such as "Show the top 5 employees with the highest salary". When `GROQ_API_KEY` is configured, Groq generates a SQL query and explanation; without the key, a local rule-based demo is used. The app checks the SQL, runs it against a Supabase PostgreSQL database and shows the rows it finds.
+A multi-user **Natural Language to SQL (NL2SQL)** SaaS platform built with Python, Streamlit, Groq, SQLGlot, and Supabase. Visitors can explore a safe 3-table **Public Demo** with no login required, registered users sign in via Supabase Auth to connect and query their own PostgreSQL or Supabase databases, a dedicated **Presentation Demo** login showcases the 23-table synthetic company dataset (`1,520,828` rows), and verified **Administrators** monitor users, audit trails, and database health.
 
 Screenshot of the tool:
 ![Natural Language to SQL Generator](docs/screenshot.png)
@@ -13,8 +13,8 @@ Non-technical managers, HR and sales staff, who need answers from employee data 
 
 1. The user types a question or clicks one of four example questions.
 2. `generate_sql` uses Groq when `GROQ_API_KEY` is set, or the local demo rules otherwise, to return SQL and a short explanation.
-3. `is_single_select` checks that the query is one read-only SELECT statement. Anything else is blocked.
-4. `run_query` runs the query on Supabase PostgreSQL in a read-only transaction.
+3. `services.sql_validation` parses the PostgreSQL query and allows only one SELECT over approved tables and functions.
+4. `services.query_execution` runs the validated query on Supabase PostgreSQL in a read-only, time-limited transaction and caps returned rows.
 5. The page shows the SQL, an explanation ("How it works") and the results table.
 
 If a step fails, the page shows a short message in plain language. It never shows a stack trace. Details go to the terminal.
@@ -25,13 +25,13 @@ This is a working sample for demonstration.
 
 | Part | Status |
 |---|---|
-| Interface, theme, error states | Complete |
-| Safety check (`is_single_select`) | Complete |
-| Supabase PostgreSQL database | Connected; sample data seeded by `create_db.py` |
-| Groq SQL generation (`backend.py`) | Implemented; selected when `GROQ_API_KEY` is available |
-| Local SQL-generation demo (`generate_sql_demo`) | Implemented fallback; uses keyword rules when no API key is configured |
+| Block 1: Public Demo (isolated 3-table SQLite sandbox + rate limit) | Implemented and unit-tested (`data/public_demo.db`) |
+| Block 1: Supabase Auth, Audit Logs, Customer DB Connections & Admin Dashboard | Implemented and unit-tested offline; requires [`migrations/002_saas_auth_and_connections.sql`](migrations/002_saas_auth_and_connections.sql) & Auth/Fernet env keys for live multi-user runs |
+| Presentation Demo (`role=demo` -> 23-table Supabase via `nl2sql_app`) | Implemented and verified (`nl2sql_app` role and RLS active) |
+| Block 2 (Multilingual, Multi-query, Clarify, Retry, Summaries) & Block 3 (Charts, Exports, History) | Planned |
+| Groq SQL generation (`backend.py`) & local demo fallbacks | Implemented; selects Groq when `GROQ_API_KEY` is configured |
 
-The database has 23 related tables and 19,165 synthetic rows in the current sample dataset. The data covers employee history and training, purchasing and vendor payments, and customer support, in addition to sales and project data. `orders` and `order_items` normalize the existing sales data; use one representation at a time when calculating revenue to avoid double-counting.
+The Supabase database has 23 related tables and 1,520,828 synthetic rows. Large transaction and history tables contain up to 100,000 rows each; smaller lookup tables remain compact. The dataset covers employee history and training, purchasing and vendor payments, customer support, sales and projects. `orders` and `order_items` normalize the sales data; use one representation at a time when calculating revenue to avoid double-counting. The measured Supabase database size is 220.8 MB.
 
 ## Quick start (Windows, PowerShell)
 
@@ -42,34 +42,51 @@ python -m venv .venv
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 .venv\Scripts\activate
 pip install -r requirements.txt
-python create_db.py
 streamlit run app.py
 ```
 
-Before running `create_db.py`, configure the Supabase connection settings in the root `.env` file. The seed script creates the tables and inserts synthetic sample rows without deleting existing data.
+Before starting the app, review [Phase 1 database security setup](docs/PHASE_1_SECURITY.md). The app requires the restricted `nl2sql_app` role and `APP_DB_USER` / `APP_DB_PASSWORD` settings in the root `.env`; for Supabase pooler connections, the login name includes the project tenant suffix. It never falls back to maintenance/admin credentials.
+
+`create_db.py` and `scale_sample_data.py` are maintenance scripts that use the existing `user`, `password`, `host`, `port`, and `dbname` settings. Run them only when intentionally creating or expanding sample data. `scale_sample_data.py` monitors database size and can be rerun to resume; on Supabase Free, check the current quota before running it.
 
 The app opens at http://localhost:8501. Press Ctrl+C in the terminal to stop it.
 
 On Mac or Linux, replace the activate line with `source .venv/bin/activate` and skip the `Set-ExecutionPolicy` line.
 
-Run `create_db.py` once to create and seed the Supabase tables. It is safe to rerun: existing rows are not deleted. Generated dates are relative to the day the script runs.
+To bootstrap a new sample database, run `create_db.py`, optionally run `scale_sample_data.py`, then review and apply the restricted-role migration before starting the app. Both data scripts preserve existing rows. Generated dates are relative to the day the scripts run.
 
-Keep the Supabase connection settings (`user`, `password`, `host`, `port`, and `dbname`) and your Groq key (`GROQ_API_KEY`) in the root `.env` file. `.env` is excluded by `.gitignore`; never commit or share these credentials. If the Groq key is not available, the app uses its local demo rules instead.
+Keep these settings in the root `.env` locally (or Streamlit `st.secrets` on Streamlit Community Cloud; both are excluded by `.gitignore` and never committed):
+- **23-table Presentation Demo:** `APP_DB_USER`, `APP_DB_PASSWORD`, `host`, `port`, `dbname` (and maintenance `user`/`password` only for setup scripts).
+- **Block 1 Auth, Audit Logs & Credential Encryption:** `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DB_CREDENTIAL_KEY` (a Fernet key), after reviewing and executing [`migrations/002_saas_auth_and_connections.sql`](migrations/002_saas_auth_and_connections.sql).
+- **AI Generation:** Optional `GROQ_API_KEY` (Public Demo falls back locally when unset).
 
 ## Project files
 
 | File | Purpose |
 |---|---|
-| `app.py` | Interface, styling, SQL-generation routing, safety check and database access |
-| `create_db.py` | Creates the Supabase tables and seeds synthetic sample rows |
-| `db.py` | Loads Supabase connection settings and creates the SQLAlchemy engine |
+| `app.py`, `ui/` | 3-Block Streamlit entrypoint and modular UI (`public_demo.py`, `workspace.py`, `admin_dashboard.py`, `shared.py`) |
+| `services/config.py`, `services/security.py` | `.env` / `st.secrets` lookup, `Fernet` encryption, DNS SSRF validator, session rate limiter |
+| `services/demo_db.py` | Isolated 3-table SQLite Public Demo sandbox (`data/public_demo.db`) |
+| `services/supabase_client.py`, `services/auth_service.py` | Supabase Auth, server-side JWT verification/refresh, `auth_audit_logs` & `query_logs` |
+| `services/connection_service.py`, `services/admin_service.py` | Encrypted customer Postgres connections, schema discovery, tenant pools, Admin RBAC backend |
+| `services/sql_generation.py`, `services/sql_validation.py`, `services/query_execution.py`, `services/query_service.py` | Schema-injectable Groq/demo generation, `sqlglot` AST allowlisting, read-only execution |
+| `create_db.py` | Creates tables and seeds sample rows using maintenance credentials |
+| `db.py` | Creates separate restricted-app and maintenance SQLAlchemy engines |
+| `migrations/001_readonly_app_role.sql`, `migrations/002_saas_auth_and_connections.sql` | Reviewed manually; `nl2sql_app` role/RLS (`001`) and SaaS Auth/Connections/Logs schema (`002`) |
+| `docs/PHASE_1_SECURITY.md` | Manual database role and credential setup instructions |
+| `tests/` | Separated offline unit tests (`45` tests) and live Supabase integration tests (`10` tests) |
 | `main.py` | Tests the Supabase database connection |
-| `company.db` | Local SQLite snapshot of the synthetic data; the app uses Supabase at runtime |
+| `company.db` | Legacy synthetic SQLite snapshot (23 tables, 19,165 rows); unused at runtime and must never be used for Public Demo |
+| `scale_sample_data.py` | Expands Supabase fact and history tables to their configured row targets |
 | `.streamlit/config.toml` | Theme: colours and font |
-| `requirements.txt` | Python packages: Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy and psycopg2 |
+| `requirements.txt` | Python packages: Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy, psycopg2, SQLGlot, supabase, cryptography |
 | `backend.py` | Groq chat-completion request, prompt, and response parsing |
+| `CHANGELOG.md` | Chronological project history reconstructed from Day 1 |
+| `docs/DEVELOPMENT_PLAN.md` | 3-Block SaaS roadmap, approved decisions, and deferred DB proposals |
+| `docs/SECURITY.md` | Consolidated security controls and SaaS security invariants |
+| `docs/TESTING.md` | Test strategy, separated unit/integration commands, and test-case register |
 | `docs/TECHNICAL.md` | Technical documentation |
-| `docs/USER_GUIDE.md` | Empty placeholder; the technical usage and learning notes are in this README and `docs/TECHNICAL.md` |
+| `docs/USER_GUIDE.md` | Usage guide for Public Demo, User Workspace, Presentation Demo, and Admin Dashboard |
 
 ## Technology and why
 
@@ -104,7 +121,7 @@ To see the demo error states, run without `GROQ_API_KEY`, then type a question c
 
 ## Groq integration and demo fallback
 
-`app.py` calls Groq through `backend.py` when `GROQ_API_KEY` is set. `python-dotenv` loads the root `.env` file, and the Groq client reads the key from the environment. Without a key, `generate_sql_demo` keeps the app usable with local keyword rules. Both paths return a dictionary containing `"sql"` and `"explanation"`; `run_query` returns a pandas DataFrame.
+`services.sql_generation` calls Groq through `backend.py` when `GROQ_API_KEY` is set. `python-dotenv` loads the root `.env` file, and the Groq client reads the key from the environment. Without a key, `generate_sql_demo` keeps the app usable with local keyword rules. Both paths return a dictionary containing `"sql"` and `"explanation"`; `services.query_execution` returns a pandas DataFrame.
 
 The system message provides the database schema and rules, including a one-SELECT constraint and a JSON response shape. The user message contains the natural-language question. The model's text response is parsed as JSON before its SQL and explanation are used. See `docs/TECHNICAL.md` for the request details and limitations.
 
@@ -118,7 +135,7 @@ The system message provides the database schema and rules, including a one-SELEC
 ## Limitations
 
 - LLM output can be plausible but wrong (a hallucination), including using a valid-looking but incorrect table, column, filter, or interpretation. The prompt and schema do not prove that the generated query answers the question.
-- `is_single_select` is a text check, not a SQL parser. It may reject safe queries and cannot establish that an allowed SELECT is correct or inexpensive. PostgreSQL read-only transactions are an additional write-protection layer, not a correctness check.
+- SQLGlot validates PostgreSQL syntax and enforces a table/function allowlist; it cannot establish that an allowed SELECT is correct. Read-only transactions, the restricted database login, the statement timeout, and the result cap provide independent execution safeguards.
 - When Groq is not configured, `generate_sql_demo` recognises only fixed keyword patterns; other questions use its fallback query.
 - The Groq path sends the user's question to Groq. Do not include sensitive information in questions.
 - The data is sample data. It is not connected to any real employee records.

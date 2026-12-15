@@ -1,0 +1,110 @@
+import unittest
+
+from services.sql_generation import generate_sql_demo
+from services.sql_validation import (
+    SQLValidationError,
+    is_read_only_select,
+    parse_read_only_select,
+)
+
+
+EXAMPLE_QUESTIONS = (
+    "Show the top 5 employees with the highest salary",
+    "Average salary in each department",
+    "Which departments have no employees",
+    "Employees hired in the last two years",
+)
+
+
+class SQLValidationTests(unittest.TestCase):
+    def test_existing_example_queries_are_valid(self):
+        for question in EXAMPLE_QUESTIONS:
+            with self.subTest(question=question):
+                sql = generate_sql_demo(question)["sql"]
+                self.assertIsNotNone(parse_read_only_select(sql))
+
+    def test_rejects_modification_and_transaction_commands(self):
+        statements = (
+            "INSERT INTO employees (name) VALUES ('x')",
+            "UPDATE employees SET salary = 0",
+            "DELETE FROM employees",
+            "DROP TABLE employees",
+            "ALTER TABLE employees ADD COLUMN x integer",
+            "TRUNCATE employees",
+            "BEGIN",
+            "COMMIT",
+            "ROLLBACK",
+            "SET ROLE postgres",
+            "GRANT SELECT ON employees TO public",
+        )
+        for sql in statements:
+            with self.subTest(sql=sql):
+                self.assertFalse(is_read_only_select(sql))
+
+    def test_rejects_explicit_custom_operators(self):
+        self.assertFalse(
+            is_read_only_select("SELECT 1 OPERATOR(public.+) 2")
+        )
+
+    def test_rejects_multiple_statements_including_trailing_empty_statement(self):
+        self.assertFalse(is_read_only_select("SELECT 1; SELECT 2"))
+        self.assertFalse(is_read_only_select("SELECT 1;;"))
+        self.assertTrue(is_read_only_select("SELECT 1;"))
+        self.assertTrue(is_read_only_select("SELECT ';' /* ; */; -- ;"))
+
+    def test_rejects_writes_hidden_in_ctes_and_select_side_effect_forms(self):
+        statements = (
+            "WITH changed AS (DELETE FROM employees RETURNING id) SELECT * FROM changed",
+            "SELECT name INTO copied_employees FROM employees",
+            "SELECT * FROM employees FOR UPDATE",
+        )
+        for sql in statements:
+            with self.subTest(sql=sql):
+                self.assertFalse(is_read_only_select(sql))
+
+    def test_rejects_dangerous_or_unapproved_functions(self):
+        statements = (
+            "SELECT pg_sleep(1)",
+            "SELECT pg_read_file('/etc/passwd')",
+            "SELECT nextval('employees_id_seq')",
+            "SELECT set_config('role', 'postgres', false)",
+            "SELECT public.custom_function()",
+            "SELECT pg_catalog.pg_sleep(1)",
+        )
+        for sql in statements:
+            with self.subTest(sql=sql):
+                self.assertFalse(is_read_only_select(sql))
+
+    def test_rejects_unapproved_relations_but_accepts_ctes_and_public_tables(self):
+        statements = (
+            "SELECT * FROM pg_catalog.pg_authid",
+            "SELECT * FROM information_schema.tables",
+            "SELECT * FROM auth.users",
+        )
+        for sql in statements:
+            with self.subTest(sql=sql):
+                self.assertFalse(is_read_only_select(sql))
+
+        self.assertTrue(
+            is_read_only_select(
+                "WITH recent AS (SELECT id FROM public.employees) "
+                "SELECT id FROM recent"
+            )
+        )
+
+    def test_accepts_bound_parameters_for_executor(self):
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = :department_name"
+            )
+        )
+
+    def test_invalid_sql_raises_a_safe_validation_error(self):
+        with self.assertRaises(SQLValidationError):
+            parse_read_only_select("SELECT FROM")
+        with self.assertRaises(SQLValidationError):
+            parse_read_only_select(" ")
+
+
+if __name__ == "__main__":
+    unittest.main()

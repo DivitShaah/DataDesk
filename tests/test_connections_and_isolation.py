@@ -1,0 +1,218 @@
+import socket
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+from sqlalchemy import create_engine
+
+from services.connection_service import (
+    ConnectionServiceError,
+    delete_user_connection,
+    dispose_tenant_engines,
+    format_schema_for_prompt,
+    get_owned_connection_engine,
+    get_tenant_engine,
+    list_user_connections,
+    save_user_connection,
+)
+from services.query_service import process_custom_postgres_question
+
+
+class _FakeConnTable:
+    def __init__(self, rows: list[dict]):
+        self._rows = rows
+        self._op = None
+        self._payload = None
+        self._filters: list[tuple[str, object]] = []
+
+    def select(self, *_args):
+        self._op = "select"
+        return self
+
+    def insert(self, payload):
+        self._op = "insert"
+        self._payload = dict(payload)
+        return self
+
+    def delete(self):
+        self._op = "delete"
+        return self
+
+    def eq(self, col, val):
+        self._filters.append((col, val))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args):
+        return self
+
+    def execute(self):
+        if self._op == "insert":
+            row = {"id": f"conn-{len(self._rows) + 1}", **self._payload}
+            self._rows.append(row)
+            return SimpleNamespace(data=[row])
+        if self._op == "delete":
+            remaining = [
+                r for r in self._rows if not all(r.get(k) == v for k, v in self._filters)
+            ]
+            self._rows[:] = remaining
+            return SimpleNamespace(data=[])
+        matched = [
+            r for r in self._rows if all(r.get(k) == v for k, v in self._filters)
+        ]
+        return SimpleNamespace(data=matched)
+
+
+class _FakeSvcClient:
+    def __init__(self):
+        self.connections: list[dict] = []
+        self.audits: list[dict] = []
+
+    def table(self, name: str):
+        if name == "user_connections":
+            return _FakeConnTable(self.connections)
+        if name == "auth_audit_logs":
+            return _FakeConnTable(self.audits)
+        raise AssertionError(f"Unexpected table {name}")
+
+
+class ConnectionsAndIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.fernet_key = Fernet.generate_key().decode("utf-8")
+        self.svc = _FakeSvcClient()
+        self.public_resolver = lambda *_a, **_kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))
+        ]
+
+    def tearDown(self):
+        dispose_tenant_engines("user-a")
+        dispose_tenant_engines("user-b")
+
+    def test_save_encrypts_password_and_isolates_between_users(self):
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            summary_a = save_user_connection(
+                user_id="user-a",
+                user_email="a@example.com",
+                name="User A DB",
+                provider="postgresql",
+                host="db.customer-a.example",
+                port=5432,
+                dbname="sales_db",
+                db_user="ro_user",
+                password="super-secret-password-A",
+                sslmode="require",
+                discover_schema=False,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+        stored = self.svc.connections[0]
+        self.assertNotEqual(stored["encrypted_password"], "super-secret-password-A")
+        self.assertNotIn("super-secret-password-A", str(summary_a))
+
+        # User A sees own connection; User B sees none.
+        self.assertEqual(
+            len(list_user_connections("user-a", service_client_factory=lambda: self.svc)),
+            1,
+        )
+        self.assertEqual(
+            len(list_user_connections("user-b", service_client_factory=lambda: self.svc)),
+            0,
+        )
+
+        # User B cannot open User A's connection engine even knowing its UUID.
+        with self.assertRaisesRegex(ConnectionServiceError, "access denied"):
+            get_owned_connection_engine(
+                user_id="user-b",
+                connection_id=summary_a.id,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+    def test_tenant_engines_never_reuse_across_users_and_dispose_on_delete(self):
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            summary_a = save_user_connection(
+                user_id="user-a",
+                user_email="a@example.com",
+                name="Conn A",
+                provider="supabase",
+                host="db.a.example",
+                port=5432,
+                dbname="postgres",
+                db_user="ro_a",
+                password="pw-a",
+                discover_schema=False,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+            _, eng_a = get_owned_connection_engine(
+                user_id="user-a",
+                connection_id=summary_a.id,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+            # Same user+config returns cached engine; distinct tenant/config never shares it.
+            _, eng_a_same = get_owned_connection_engine(
+                user_id="user-a",
+                connection_id=summary_a.id,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+            eng_other = get_tenant_engine(
+                user_id="user-b",
+                connection_id=summary_a.id,
+                host="db.a.example",
+                port=5432,
+                dbname="postgres",
+                db_user="ro_a",
+                encrypted_password=self.svc.connections[0]["encrypted_password"],
+                encryption_key=self.fernet_key,
+            )
+            self.assertIs(eng_a, eng_a_same)
+            self.assertIsNot(eng_a, eng_other)
+
+        delete_user_connection(
+            user_id="user-a",
+            user_email="a@example.com",
+            connection_id=summary_a.id,
+            service_client_factory=lambda: self.svc,
+        )
+        self.assertEqual(len(self.svc.connections), 0)
+
+    def test_custom_postgres_pipeline_validates_against_selected_tables_only(self):
+        schema_dict = {
+            "invoices": [{"column": "id", "type": "integer", "nullable": "NO"}],
+            "secrets": [{"column": "token", "type": "text", "nullable": "NO"}],
+        }
+        prompt_text = format_schema_for_prompt(schema_dict, selected_tables=["invoices"])
+        self.assertIn("invoices", prompt_text)
+        self.assertNotIn("secrets", prompt_text)
+
+        dummy_engine = create_engine("sqlite:///:memory:")
+        try:
+            with patch(
+                "services.query_service.generate_sql_for_target",
+                return_value={"sql": "SELECT token FROM secrets", "explanation": "Read"},
+            ):
+                blocked = process_custom_postgres_question(
+                    "show secret tokens",
+                    lambda: dummy_engine,
+                    schema_text=prompt_text,
+                    allowed_tables={"invoices"},
+                )
+            self.assertEqual(blocked["status"], "blocked")
+        finally:
+            dummy_engine.dispose()
+
+
+if __name__ == "__main__":
+    unittest.main()
