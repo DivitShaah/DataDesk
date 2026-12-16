@@ -603,22 +603,28 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     var activeMode = mode || (chartSpec && chartSpec.chart_type) || "bar";
     var slice = rows.slice(0, 12);
     var vals = slice.map(function(r){ return Number(r[numCol]) || 0; });
-    var maxVal = Math.max.apply(null, vals.concat([1]));
-    var minVal = Math.min.apply(null, vals.concat([0]));
+    var maxVal = Math.max.apply(null, vals);
+    var rawMin = Math.min.apply(null, vals);
+    var minVal = Math.min(rawMin, 0);
+    var zoomed = maxVal > 0 && rawMin > 0 && ((maxVal - rawMin) / maxVal) < 0.15;
+    var barBase = zoomed ? rawMin * 0.96 : 0;
+    var barSpan = (maxVal - barBase) || 1;
+    function fmtNum(n){ return Number(n).toLocaleString(undefined, {maximumFractionDigits: 2}); }
     var bodyHtml = "";
     if(activeMode === "hide"){
       bodyHtml = "";
     } else if(activeMode === "line"){
       var w = 520, h = 140, padX = 20, padY = 18;
-      var span = (maxVal - minVal) || 1;
+      var lineMin = zoomed ? rawMin : minVal;
+      var span = (maxVal - lineMin) || 1;
       var pts = slice.map(function(r, i){
         var x = slice.length === 1 ? w / 2 : padX + (i * (w - padX * 2) / (slice.length - 1));
-        var y = h - padY - (((Number(r[numCol]) || 0) - minVal) / span) * (h - padY * 2);
+        var y = h - padY - (((Number(r[numCol]) || 0) - lineMin) / span) * (h - padY * 2);
         return x.toFixed(1) + "," + y.toFixed(1);
       });
       var dots = pts.map(function(p, i){
         var xy = p.split(",");
-        return '<circle cx="'+xy[0]+'" cy="'+xy[1]+'" r="3.5" fill="#ffffff"><title>'+esc(slice[i][labelCol])+': '+esc(vals[i].toLocaleString())+'</title></circle>';
+        return '<circle cx="'+xy[0]+'" cy="'+xy[1]+'" r="3.5" fill="#ffffff"><title>'+esc(slice[i][labelCol])+': '+esc(fmtNum(vals[i]))+'</title></circle>';
       }).join("");
       bodyHtml = '<svg viewBox="0 0 '+w+' '+h+'" style="width:100%;height:140px;display:block;overflow:visible">' +
         '<line x1="'+padX+'" y1="'+(h-padY)+'" x2="'+(w-padX)+'" y2="'+(h-padY)+'" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>' +
@@ -628,15 +634,16 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     } else {
       bodyHtml = slice.map(function(r){
         var v = Number(r[numCol]) || 0;
-        var pct = Math.max(2, Math.round((v / maxVal) * 100));
+        var pct = Math.max(8, Math.round(((v - barBase) / barSpan) * 100));
         return '<div class="chart-bar-row">' +
           '<span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r[labelCol])+'</span>' +
           '<div style="height:10px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><div style="width:'+pct+'%;height:100%;background:linear-gradient(90deg,#ffffff,#9a9a9a)"></div></div>' +
-          '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(v.toLocaleString())+'</span></div>';
+          '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(fmtNum(v))+'</span></div>';
       }).join("");
     }
+    var zoomNote = (zoomed && activeMode !== "hide") ? ' · Zoomed axis' : '';
     return '<div class="chart-wrap">' +
-      '<div class="row-between" style="margin-bottom:'+(activeMode==="hide"?"0":"8px")+'"><span class="section-label" style="margin:0">Auto Chart · '+esc(numCol)+' by '+esc(labelCol)+'</span>' +
+      '<div class="row-between" style="margin-bottom:'+(activeMode==="hide"?"0":"8px")+'"><span class="section-label" style="margin:0">Auto Chart · '+esc(numCol)+' by '+esc(labelCol)+zoomNote+'</span>' +
       '<div style="display:flex;gap:6px">' +
       '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="bar"'+(activeMode==="bar"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Bar</button>' +
       '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="line"'+(activeMode==="line"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Line</button>' +
@@ -768,7 +775,11 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       (hData.demo_examples || []).forEach(function(ex){
         var btn = document.createElement("button");
         btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
-        btn.addEventListener("click", function(){ runDemo(ex); });
+        btn.addEventListener("click", function(){
+          var qEl = document.getElementById("demo-question");
+          qEl.value = ex;
+          qEl.focus();
+        });
         dEx.appendChild(btn);
       });
     }
@@ -802,6 +813,8 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     if(me.ok && me.data.user){
       state.user = me.data.user;
       saveUserHint(me.data.user);
+      window.location.replace("/workspace");
+      return;
     } else if(me.status === 401 || me.status === 403){
       state.user = null;
       setTokens("", "");

@@ -109,12 +109,11 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 <div class="hero-photo"><video autoplay muted loop playsinline preload="auto" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
 <div class="page">
   <header class="header">
-    <a class="logo" href="/" aria-label="NL2SQL.ai">
+    <a class="logo" href="/workspace" aria-label="NL2SQL.ai">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><g transform="rotate(-30 12 12)"><circle cx="7.3" cy="3.2" r="1.45"/><rect x="5.5" y="4.7" width="3.6" height="14.6" rx="1.8"/><rect x="14.9" y="4.7" width="3.6" height="14.6" rx="1.8"/><circle cx="16.7" cy="20.8" r="1.45"/></g></svg>
       <span>NL2SQL<span class="logo-suffix">.ai</span></span>
     </a>
     <nav id="site-nav" aria-label="Workspace Navigation">
-      <a href="/#demo">Public Demo</a>
       <button type="button" class="nav-pill active" id="nav-ws-btn">Workspace</button>
       <button type="button" class="nav-pill hidden" id="nav-admin-btn">Admin</button>
     </nav>
@@ -128,20 +127,38 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     <!-- PRESENTATION DEMO WORKSPACE (role = demo) -->
     <section id="ws-presentation-demo" class="hidden">
       <h1 class="page-title">Company <em>23-Table</em> Workspace</h1>
-      <div class="panel">
-        <div class="row-between" style="margin-bottom:12px">
-          <span class="muted">Connected read-only via <code>nl2sql_app</code> (1,520,828 synthetic rows)</span>
-        </div>
-        <label class="field-label" for="pres-question">Ask across HR, Sales, Orders, Projects &amp; Procurement</label>
-        <textarea id="pres-question" placeholder="Ask in English, Hindi, Marathi, or Hinglish..."></textarea>
-        <div class="chips" id="pres-examples"></div>
-        <button type="button" id="pres-run-btn" class="btn btn-solid">Generate SQL</button>
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-pres-tab="query">Query Database</button>
+        <button type="button" class="tab-btn" data-pres-tab="history">Query History</button>
       </div>
-      <div id="pres-output"></div>
-      <details>
-        <summary>23 Permitted Company Tables</summary>
-        <div id="pres-tables-list" class="chips" style="margin-top:10px"></div>
-      </details>
+      <div id="pres-tab-query">
+        <div class="panel">
+          <div class="row-between" style="margin-bottom:12px">
+            <span class="muted">Connected read-only via <code>nl2sql_app</code> (1,520,828 synthetic rows)</span>
+          </div>
+          <label class="field-label" for="pres-question">Ask across HR, Sales, Orders, Projects &amp; Procurement</label>
+          <textarea id="pres-question" placeholder="Ask in English, Hindi, Marathi, or Hinglish..."></textarea>
+          <div class="chips" id="pres-examples"></div>
+          <button type="button" id="pres-run-btn" class="btn btn-solid">Generate SQL</button>
+        </div>
+        <div id="pres-output"></div>
+        <details>
+          <summary>23 Permitted Company Tables</summary>
+          <div id="pres-tables-list" class="chips" style="margin-top:10px"></div>
+        </details>
+      </div>
+      <div id="pres-tab-history" class="hidden">
+        <div class="panel">
+          <div class="row-between" style="margin-bottom:10px">
+            <strong>Your Query History</strong>
+            <div style="display:flex;gap:8px">
+              <button type="button" id="pres-history-export-btn" class="btn btn-ghost btn-sm">Export History CSV</button>
+              <button type="button" id="pres-history-refresh-btn" class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+          </div>
+          <div id="pres-history-body"></div>
+        </div>
+      </div>
     </section>
 
     <!-- CUSTOMER WORKSPACE (role = user / admin) -->
@@ -161,6 +178,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
           </div>
           <label class="field-label" for="cust-question">Your question</label>
           <textarea id="cust-question" placeholder="Ask a question about your permitted tables..."></textarea>
+          <div class="chips" id="cust-examples"></div>
           <div style="margin-top:12px"><button type="button" id="cust-run-btn" class="btn btn-solid">Generate SQL</button></div>
         </div>
         <div id="cust-output"></div>
@@ -308,22 +326,28 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     var activeMode = mode || (chartSpec && chartSpec.chart_type) || "bar";
     var slice = rows.slice(0, 12);
     var vals = slice.map(function(r){ return Number(r[numCol]) || 0; });
-    var maxVal = Math.max.apply(null, vals.concat([1]));
-    var minVal = Math.min.apply(null, vals.concat([0]));
+    var maxVal = Math.max.apply(null, vals);
+    var rawMin = Math.min.apply(null, vals);
+    var minVal = Math.min(rawMin, 0);
+    var zoomed = maxVal > 0 && rawMin > 0 && ((maxVal - rawMin) / maxVal) < 0.15;
+    var barBase = zoomed ? rawMin * 0.96 : 0;
+    var barSpan = (maxVal - barBase) || 1;
+    function fmtNum(n){ return Number(n).toLocaleString(undefined, {maximumFractionDigits: 2}); }
     var bodyHtml = "";
     if(activeMode === "hide"){
       bodyHtml = "";
     } else if(activeMode === "line"){
       var w = 520, h = 140, padX = 20, padY = 18;
-      var span = (maxVal - minVal) || 1;
+      var lineMin = zoomed ? rawMin : minVal;
+      var span = (maxVal - lineMin) || 1;
       var pts = slice.map(function(r, i){
         var x = slice.length === 1 ? w / 2 : padX + (i * (w - padX * 2) / (slice.length - 1));
-        var y = h - padY - (((Number(r[numCol]) || 0) - minVal) / span) * (h - padY * 2);
+        var y = h - padY - (((Number(r[numCol]) || 0) - lineMin) / span) * (h - padY * 2);
         return x.toFixed(1) + "," + y.toFixed(1);
       });
       var dots = pts.map(function(p, i){
         var xy = p.split(",");
-        return '<circle cx="'+xy[0]+'" cy="'+xy[1]+'" r="3.5" fill="#ffffff"><title>'+esc(slice[i][labelCol])+': '+esc(vals[i].toLocaleString())+'</title></circle>';
+        return '<circle cx="'+xy[0]+'" cy="'+xy[1]+'" r="3.5" fill="#ffffff"><title>'+esc(slice[i][labelCol])+': '+esc(fmtNum(vals[i]))+'</title></circle>';
       }).join("");
       bodyHtml = '<svg viewBox="0 0 '+w+' '+h+'" style="width:100%;height:140px;display:block;overflow:visible">' +
         '<line x1="'+padX+'" y1="'+(h-padY)+'" x2="'+(w-padX)+'" y2="'+(h-padY)+'" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>' +
@@ -333,15 +357,16 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     } else {
       bodyHtml = slice.map(function(r){
         var v = Number(r[numCol]) || 0;
-        var pct = Math.max(2, Math.round((v / maxVal) * 100));
+        var pct = Math.max(8, Math.round(((v - barBase) / barSpan) * 100));
         return '<div class="chart-bar-row">' +
           '<span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r[labelCol])+'</span>' +
           '<div style="height:10px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><div style="width:'+pct+'%;height:100%;background:linear-gradient(90deg,#ffffff,#9a9a9a)"></div></div>' +
-          '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(v.toLocaleString())+'</span></div>';
+          '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(fmtNum(v))+'</span></div>';
       }).join("");
     }
+    var zoomNote = (zoomed && activeMode !== "hide") ? ' · Zoomed axis' : '';
     return '<div class="chart-wrap">' +
-      '<div class="row-between" style="margin-bottom:'+(activeMode==="hide"?"0":"8px")+'"><span class="section-label" style="margin:0">Auto Chart · '+esc(numCol)+' by '+esc(labelCol)+'</span>' +
+      '<div class="row-between" style="margin-bottom:'+(activeMode==="hide"?"0":"8px")+'"><span class="section-label" style="margin:0">Auto Chart · '+esc(numCol)+' by '+esc(labelCol)+zoomNote+'</span>' +
       '<div style="display:flex;gap:6px">' +
       '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="bar"'+(activeMode==="bar"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Bar</button>' +
       '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="line"'+(activeMode==="line"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Line</button>' +
@@ -462,19 +487,56 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     updateSelectedSourceMeta();
   }
 
+  function renderCustomerSuggestions(tables, schemaMap){
+    var box = document.getElementById("cust-examples");
+    if(!box) return;
+    box.innerHTML = "";
+    if(!tables || !tables.length) return;
+    var firstTbl = tables[0];
+    var cols = (schemaMap && schemaMap[firstTbl]) || [];
+    var numColObj = cols.find(function(c){
+      var dt = String(c.data_type || "").toLowerCase();
+      var cn = String(c.column_name || "");
+      return /int|num|dec|float|real|double/.test(dt) && !/id$/i.test(cn);
+    });
+    var prompts = [
+      "Show first 10 rows from " + firstTbl,
+      "Count total rows in " + firstTbl
+    ];
+    if(numColObj){
+      prompts.push("Top 5 rows from " + firstTbl + " ordered by " + numColObj.column_name + " descending");
+    } else if(tables.length > 1){
+      prompts.push("Count total rows in " + tables[1]);
+    }
+    prompts.forEach(function(txt){
+      var btn = document.createElement("button");
+      btn.type = "button"; btn.className = "chip"; btn.textContent = txt;
+      btn.addEventListener("click", function(){
+        var qEl = document.getElementById("cust-question");
+        qEl.value = txt;
+        qEl.focus();
+      });
+      box.appendChild(btn);
+    });
+  }
+
   function updateSelectedSourceMeta(){
     var val = document.getElementById("cust-conn-select").value;
     var meta = document.getElementById("cust-conn-meta");
     if(val.indexOf("pg:") === 0){
       var id = val.slice(3);
       var c = (state.connections || []).find(function(x){return x.id === id;});
-      meta.textContent = c ? "Connected as " + c.db_user + " · Permitted tables: " + (c.selected_tables.length || Object.keys(c.cached_schema).length) + " · SSL: " + c.sslmode : "Select a data source";
+      var cTables = c ? (c.selected_tables.length ? c.selected_tables : Object.keys(c.cached_schema || {})) : [];
+      meta.textContent = c ? "Connected as " + c.db_user + " · Permitted tables: " + cTables.length + " · SSL: " + c.sslmode : "Select a data source";
+      renderCustomerSuggestions(cTables, c ? c.cached_schema : {});
     } else if(val.indexOf("ds:") === 0){
       var did = val.slice(3);
       var d = (state.datasets || []).find(function(x){return x.id === did;});
       meta.textContent = d ? "Private " + d.source_type.toUpperCase() + " dataset · Tables: " + (d.tables || []).join(", ") : "Select a data source";
+      renderCustomerSuggestions(d ? d.tables : [], d ? d.cached_schema : {});
     } else {
       meta.textContent = "Add a PostgreSQL/Supabase connection or upload a CSV/Excel/SQLite file in Data Sources.";
+      renderCustomerSuggestions([], {});
     }
   }
 
@@ -536,9 +598,9 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     });
   }
 
-  async function loadHistory(){
+  async function loadHistoryFor(bodyId, questionInputId, queryTabSelector){
     var res = await api("/api/workspace/history");
-    var el = document.getElementById("history-body");
+    var el = document.getElementById(bodyId);
     if(!res.ok){ el.innerHTML = '<div class="error-box">Could not load query history.</div>'; return; }
     var rows = res.data.history || [];
     state.historyRows = rows;
@@ -551,11 +613,15 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       btn.addEventListener("click", function(){
         var r = rows[Number(btn.dataset.hidx)];
         if(!r) return;
-        document.getElementById("cust-question").value = r.question_preview || "";
-        document.querySelector('[data-cust-tab="query"]').click();
+        var qEl = document.getElementById(questionInputId);
+        qEl.value = r.question_preview || "";
+        document.querySelector(queryTabSelector).click();
+        qEl.focus();
       });
     });
   }
+  function loadHistory(){ return loadHistoryFor("history-body", "cust-question", '[data-cust-tab="query"]'); }
+  function loadPresHistory(){ return loadHistoryFor("pres-history-body", "pres-question", '[data-pres-tab="query"]'); }
 
   async function runCustomerQuery(questionText){
     var selVal = document.getElementById("cust-conn-select").value;
@@ -634,7 +700,11 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       (hData.company_examples || []).forEach(function(ex){
         var btn = document.createElement("button");
         btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
-        btn.addEventListener("click", function(){ runPresentation(ex); });
+        btn.addEventListener("click", function(){
+          var qEl = document.getElementById("pres-question");
+          qEl.value = ex;
+          qEl.focus();
+        });
         pEx.appendChild(btn);
       });
     }
@@ -704,6 +774,20 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     var rows = state.historyRows || [];
     if(!rows.length) return;
     downloadCsv(["created_at","workspace_type","status","row_count","question_preview","generated_sql"], rows, "nl2sql_history.csv");
+  });
+  document.getElementById("pres-history-refresh-btn").addEventListener("click", loadPresHistory);
+  document.getElementById("pres-history-export-btn").addEventListener("click", function(){
+    var rows = state.historyRows || [];
+    if(!rows.length) return;
+    downloadCsv(["created_at","workspace_type","status","row_count","question_preview","generated_sql"], rows, "nl2sql_history.csv");
+  });
+  document.querySelectorAll("[data-pres-tab]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      document.querySelectorAll("[data-pres-tab]").forEach(function(x){x.classList.toggle("active", x===btn);});
+      document.getElementById("pres-tab-query").classList.toggle("hidden", btn.dataset.presTab !== "query");
+      document.getElementById("pres-tab-history").classList.toggle("hidden", btn.dataset.presTab !== "history");
+      if(btn.dataset.presTab === "history") loadPresHistory();
+    });
   });
   document.getElementById("admin-refresh-btn").addEventListener("click", loadAdminOverview);
   document.getElementById("header-signout-btn").addEventListener("click", async function(){

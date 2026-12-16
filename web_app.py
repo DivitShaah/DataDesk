@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 from dotenv import load_dotenv
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
@@ -363,6 +364,7 @@ async def api_demo_query(request: Request) -> JSONResponse:
     outcome = process_demo_question(question, _get_demo_engine)
     serialized = _serialize_outcome(outcome, row_cap=DEMO_MAX_ROWS)
 
+    bg_task = None
     if serialized["status"] not in ("empty", "clarify") and is_supabase_admin_configured():
         total_rows = (
             sum(r["row_count"] for r in serialized["results"])
@@ -370,7 +372,8 @@ async def api_demo_query(request: Request) -> JSONResponse:
             else serialized["row_count"]
         )
         log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
-        record_query_log(
+        bg_task = BackgroundTask(
+            record_query_log,
             workspace_type="public_demo",
             status=log_status,
             question=question,
@@ -378,7 +381,7 @@ async def api_demo_query(request: Request) -> JSONResponse:
             row_count=total_rows,
             error_code=log_status if log_status != "ok" else "",
         )
-    return JSONResponse(serialized)
+    return JSONResponse(serialized, background=bg_task)
 
 
 async def api_auth_signup(request: Request) -> JSONResponse:
@@ -508,6 +511,7 @@ async def api_presentation_query(request: Request) -> JSONResponse:
         fallback_generator=generate_sql_demo,
     )
     serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
             sum(r["row_count"] for r in serialized["results"])
@@ -515,7 +519,8 @@ async def api_presentation_query(request: Request) -> JSONResponse:
             else serialized["row_count"]
         )
         log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
-        record_query_log(
+        bg_task = BackgroundTask(
+            record_query_log,
             workspace_type="presentation_demo",
             status=log_status,
             question=question,
@@ -524,7 +529,7 @@ async def api_presentation_query(request: Request) -> JSONResponse:
             error_code=log_status if log_status != "ok" else "",
             user_id=user.user_id,
         )
-    return JSONResponse(serialized)
+    return JSONResponse(serialized, background=bg_task)
 
 
 async def api_connections_list(request: Request) -> JSONResponse:
@@ -705,6 +710,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
         max_rows=MAX_RETURNED_ROWS,
     )
     serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
             sum(r["row_count"] for r in serialized["results"])
@@ -712,7 +718,8 @@ async def api_connections_query(request: Request) -> JSONResponse:
             else serialized["row_count"]
         )
         log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
-        record_query_log(
+        bg_task = BackgroundTask(
+            record_query_log,
             workspace_type="customer_postgres",
             status=log_status,
             question=question,
@@ -722,7 +729,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
             user_id=user.user_id,
             connection_id=summary.id,
         )
-    return JSONResponse(serialized)
+    return JSONResponse(serialized, background=bg_task)
 
 
 async def api_datasets_list(request: Request) -> JSONResponse:
@@ -790,6 +797,7 @@ async def api_datasets_query(request: Request) -> JSONResponse:
         max_rows=MAX_RETURNED_ROWS,
     )
     serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
             sum(r["row_count"] for r in serialized["results"])
@@ -797,7 +805,8 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             else serialized["row_count"]
         )
         log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
-        record_query_log(
+        bg_task = BackgroundTask(
+            record_query_log,
             workspace_type="customer_postgres",
             status=log_status,
             question=question,
@@ -807,7 +816,7 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             user_id=user.user_id,
             connection_id=None,
         )
-    return JSONResponse(serialized)
+    return JSONResponse(serialized, background=bg_task)
 
 
 async def api_admin_overview(request: Request) -> JSONResponse:

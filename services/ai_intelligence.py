@@ -285,8 +285,6 @@ def summarize_aggregates(
 
             client = Groq()
 
-        from backend import MODEL
-
         lang_label = language_display_name(language)
         prompt = (
             f"Write strictly 2 short sentences in {lang_label} summarizing these query result "
@@ -295,7 +293,7 @@ def summarize_aggregates(
             f"Aggregate stats (no raw rows): {stats}"
         )
         completion = client.chat.completions.create(
-            model=MODEL,
+            model="llama-3.1-8b-instant",
             temperature=0,
             messages=[
                 {
