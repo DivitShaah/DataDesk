@@ -368,7 +368,10 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       return c !== labelCol && toNum(rows[0][c]) !== null && !/(^id$|_id$)/i.test(c);
     });
     if(!labelCol || !numCol) return "";
-    var activeMode = mode || (chartSpec && chartSpec.chart_type) || "bar";
+    var activeMode = mode || "hide";
+    if(activeMode === "hide"){
+      return '<div style="margin-top:12px"><button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="'+esc((chartSpec && chartSpec.chart_type) || "bar")+'">Show Chart ('+esc(numCol)+' by '+esc(labelCol)+')</button></div>';
+    }
     var slice = rows.slice(0, 12);
     var vals = slice.map(function(r){ return toNum(r[numCol]) || 0; });
     var maxVal = Math.max.apply(null, vals);
