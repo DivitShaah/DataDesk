@@ -241,6 +241,29 @@ class WebAppTests(unittest.TestCase):
             set_cookie_headers = [v.decode("latin-1") for k, v in login_res.raw_headers if k == b"set-cookie"]
             self.assertTrue(any("nl2sql_access_token=acc-123" in c and "HttpOnly" in c for c in set_cookie_headers))
 
+            https_login = _run(
+                web_app.api_auth_login(
+                    _make_request(
+                        "POST",
+                        "/api/auth/login",
+                        headers={"x-forwarded-proto": "https"},
+                        json_body={"email": "user@example.com", "password": "secret"},
+                    )
+                )
+            )
+            https_cookies = [v.decode("latin-1") for k, v in https_login.raw_headers if k == b"set-cookie"]
+            self.assertTrue(any("Secure" in c for c in https_cookies))
+
+    def test_security_headers_middleware_applies_headers(self):
+        async def _ok(_req):
+            return web_app.JSONResponse({"ok": True})
+
+        mw = web_app.SecurityHeadersMiddleware(web_app.app)
+        resp = _run(mw.dispatch(_make_request("GET", "/"), _ok))
+        self.assertEqual(resp.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(resp.headers["x-frame-options"], "DENY")
+        self.assertEqual(resp.headers["referrer-policy"], "strict-origin-when-cross-origin")
+
 
 if __name__ == "__main__":
     unittest.main()

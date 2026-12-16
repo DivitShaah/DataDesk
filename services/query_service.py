@@ -1,5 +1,6 @@
 """Coordinate SQL generation, validation, and database execution."""
 import logging
+import re
 from collections.abc import Callable
 
 import pandas as pd
@@ -7,9 +8,17 @@ from sqlalchemy.engine import Engine
 
 from services.ai_intelligence import (
     MAX_SQL_RETRIES,
+    detect_language,
     is_retryable_sql_error,
     sanitize_db_error_for_retry,
     summarize_aggregates,
+)
+
+_DESTRUCTIVE_INTENT_RE = re.compile(
+    r"\b(?:delete\s+(?:from|an?|the|all|rows?|records?|employees?|customers?|departments?)|"
+    r"drop\s+(?:table|database|schema|view)|truncate\s+table|"
+    r"insert\s+into|alter\s+table|update\s+\w+\s+set)\b",
+    re.IGNORECASE,
 )
 from services.demo_db import (
     DEMO_ALLOWED_FUNCTIONS,
@@ -117,6 +126,8 @@ def process_intelligent_question(
         return {"status": "empty"}
     if not allowed_tables:
         return {"status": "no_tables"}
+    if _DESTRUCTIVE_INTENT_RE.search(question):
+        return {"status": "blocked", "language": detect_language(question)}
 
     sql_dialect = "sqlite" if dialect.lower() == "sqlite" else "postgres"
 

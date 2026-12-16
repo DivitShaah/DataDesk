@@ -13,7 +13,7 @@ Tests are strictly separated into **Offline Unit Tests** and **Live Supabase Int
 
 ## 2. Test Setup & Commands
 
-### Offline Unit Tests (67 tests)
+### Offline Unit Tests (69 tests)
 Requires `.venv` dependencies only (no network, Supabase, or Groq credentials required):
 
 ```powershell
@@ -41,7 +41,7 @@ Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `u
 
 | Suite | Executed Command | PASS | FAIL | SKIPPED | NOT RUN | Duration |
 |---|---|---|---|---|---|---|
-| **Offline Unit Tests** | `unittest tests.test_database_config ... tests.test_datasets tests.test_web_app -v` | 67 | 0 | 0 | 0 | 8.600s |
+| **Offline Unit Tests** | `unittest tests.test_database_config ... tests.test_datasets tests.test_web_app -v` | 69 | 0 | 0 | 0 | 8.600s |
 | **Live Supabase Integration — `PostgreSQLQueryExecutionTests`** *(admin-engine executor mechanics)* | `unittest tests.test_query_execution -v` | 6 | 0 | 0 | 0 | 21.112s *(combined run)* |
 | **Live Supabase Integration — `RestrictedAppRoleExecutionTests`** *(restricted `nl2sql_app` runtime-role security)* | `unittest tests.test_query_execution -v` | 4 | 0 | 0 | 0 | 21.112s *(combined run)* |
 | **Compilation (`compileall`)** | `compileall -q app.py web_app.py backend.py db.py services ui tests` | All | 0 | 0 | 0 | <1s |
@@ -127,6 +127,8 @@ Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `u
 | `UT-EXP-01` | Block 3 Export & Chart | Formula escaping (`=`, `+`, `-`, `@`), CSV/Excel bytes, `bar`/`line` chart spec | `openpyxl` | Run 5 unit tests in `test_exports.py` | All 5 assertions pass | Passed | PASS | 2026-12-16 | `test_exports.py` |
 | `UT-DS-01` | Tenant Dataset Uploads | CSV/Excel multi-sheet import, read-only SQLite query, invalid header reject, cross-user isolation | Temp per-user dir | Run 3 unit tests in `test_datasets.py` | User B isolated; writes blocked | Passed | PASS | 2026-12-16 | `test_datasets.py` |
 | `UT-VAL-10` | SQL multi-line format | Break major SQL clauses (`FROM`, `WHERE`, `ORDER BY`, `LIMIT`) onto new lines | `format_sql_for_display` | Format single-line SELECT | Multi-line formatted SQL returned | Passed | PASS | 2026-12-16 | `test_sql_validation.py` |
+| `UT-AI-06` | Pre-AI write-intent block | Block destructive prompts (`"delete an employee"`) before calling Groq | `_DESTRUCTIVE_INTENT_RE` | Run `process_intelligent_question("delete an employee")` | Returns `status='blocked'`; AI not called | Passed | PASS | 2026-12-16 | `test_ai_intelligence.py` |
+| `UT-WEB-09` | Security headers & HTTPS cookies | Middleware sets `nosniff`, `DENY`, `Referrer-Policy`; `x-forwarded-proto: https` sets `Secure` cookie | `add_security_headers`, `api_auth_login` | Call middleware and HTTPS-proxied login | Headers & `Secure` flag present | Passed | PASS | 2026-12-16 | `test_web_app.py` |
 
 ### D. Live Supabase Integration Tests (`10` tests)
 

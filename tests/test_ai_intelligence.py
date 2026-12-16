@@ -186,6 +186,19 @@ class AIIntelligenceTests(unittest.TestCase):
             )
         self.assertEqual(blocked["status"], "blocked")
 
+    def test_destructive_write_intent_is_blocked_before_ai(self):
+        with patch("services.query_service.generate_ai_plan") as gen_mock:
+            res = process_intelligent_question(
+                "delete an employee",
+                lambda: self.engine,
+                schema_text=DEMO_SCHEMA_TEXT,
+                allowed_tables=DEMO_ALLOWED_TABLES,
+                allowed_functions=DEMO_ALLOWED_FUNCTIONS,
+                dialect="SQLite",
+            )
+            self.assertEqual(res["status"], "blocked")
+            gen_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

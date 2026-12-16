@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 from dotenv import load_dotenv
 from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -88,6 +89,8 @@ sync_groq_env_from_secrets()
 
 logger = logging.getLogger(__name__)
 _DEMO_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=60)
+_AUTH_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=25, window_seconds=60)
+_EXPORT_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
 
 COMPANY_EXAMPLES = [
     "Show the top 5 employees with the highest salary",
@@ -194,14 +197,29 @@ def _extract_bearer_tokens(request: Request) -> tuple[str, str]:
     return access_token, refresh_token
 
 
-def _set_session_cookies(response: JSONResponse, user: AuthenticatedUser) -> JSONResponse:
+def _is_https_request(request: Request | None) -> bool:
+    if request is None:
+        return False
+    return (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").strip().lower() == "https"
+    )
+
+
+def _set_session_cookies(
+    response: JSONResponse,
+    user: AuthenticatedUser,
+    request: Request | None = None,
+) -> JSONResponse:
     max_age = 60 * 60 * 24 * 7
+    secure_cookie = _is_https_request(request)
     if user.access_token:
         response.set_cookie(
             "nl2sql_access_token",
             user.access_token,
             max_age=max_age,
             httponly=True,
+            secure=secure_cookie,
             samesite="lax",
             path="/",
         )
@@ -211,6 +229,7 @@ def _set_session_cookies(response: JSONResponse, user: AuthenticatedUser) -> JSO
             user.refresh_token,
             max_age=max_age,
             httponly=True,
+            secure=secure_cookie,
             samesite="lax",
             path="/",
         )
@@ -311,6 +330,10 @@ async def api_health(_request: Request) -> JSONResponse:
 
 
 async def api_export_excel(request: Request) -> Response:
+    client_host = request.client.host if request.client else "guest"
+    allowed, retry_after = _EXPORT_RATE_LIMITER.check_and_consume(client_host)
+    if not allowed:
+        return JSONResponse({"error": "Export rate limit reached.", "retry_after": retry_after}, status_code=429)
     body = await request.json()
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
@@ -358,6 +381,10 @@ async def api_demo_query(request: Request) -> JSONResponse:
 
 
 async def api_auth_signup(request: Request) -> JSONResponse:
+    client_host = request.client.host if request.client else "guest"
+    allowed, retry_after = _AUTH_RATE_LIMITER.check_and_consume(client_host)
+    if not allowed:
+        return JSONResponse({"error": "Too many requests. Wait and try again.", "retry_after": retry_after}, status_code=429)
     body = await request.json()
     try:
         redirect_url = str(request.base_url).rstrip("/") + "/login"
@@ -375,16 +402,20 @@ async def api_auth_signup(request: Request) -> JSONResponse:
                 "user": _user_payload(user) if user is not None else None,
             }
         )
-        return _set_session_cookies(resp, user) if user is not None else resp
+        return _set_session_cookies(resp, user, request) if user is not None else resp
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def api_auth_login(request: Request) -> JSONResponse:
+    client_host = request.client.host if request.client else "guest"
+    allowed, retry_after = _AUTH_RATE_LIMITER.check_and_consume(client_host)
+    if not allowed:
+        return JSONResponse({"error": "Too many login attempts. Wait and try again.", "retry_after": retry_after}, status_code=429)
     body = await request.json()
     try:
         user = login(str(body.get("email") or ""), str(body.get("password") or ""))
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
@@ -399,6 +430,10 @@ async def api_auth_logout(request: Request) -> JSONResponse:
 
 
 async def api_auth_reset(request: Request) -> JSONResponse:
+    client_host = request.client.host if request.client else "guest"
+    allowed, retry_after = _AUTH_RATE_LIMITER.check_and_consume(client_host)
+    if not allowed:
+        return JSONResponse({"error": "Too many requests. Wait and try again.", "retry_after": retry_after}, status_code=429)
     body = await request.json()
     try:
         request_password_reset(str(body.get("email") or ""))
@@ -412,7 +447,7 @@ async def api_auth_reset(request: Request) -> JSONResponse:
 async def api_auth_me(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
@@ -423,7 +458,7 @@ async def api_auth_session(request: Request) -> JSONResponse:
     refresh_token = str(body.get("refresh_token") or "").strip()
     try:
         user = verify_session(access_token, refresh_token=refresh_token)
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
@@ -443,7 +478,7 @@ async def api_auth_oauth_exchange(request: Request) -> JSONResponse:
     code = str(body.get("code") or "").strip()
     try:
         user = exchange_oauth_code(code)
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
@@ -855,7 +890,18 @@ routes = [
     Route("/api/admin/users/{user_id}/role", api_admin_user_role, methods=["POST"]),
 ]
 
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        return response
+
+
 app = Starlette(routes=routes, exception_handlers={404: page_not_found})
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 if __name__ == "__main__":
