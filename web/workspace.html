@@ -87,6 +87,18 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .check-item input{width:auto}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
+.schema-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
+.schema-toolbar input{max-width:300px;padding:8px 11px;font-size:13px}
+.schema-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:12px}
+.schema-card{background:rgba(8,8,11,.88);border:1px solid var(--border-soft);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.schema-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:7px;border-bottom:1px solid var(--border-soft)}
+.schema-tbl-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;font-weight:600;color:#fff;overflow-wrap:anywhere}
+.schema-col-count{font-size:11.5px;color:#9a9aa2;background:rgba(255,255,255,.06);padding:2px 8px;border-radius:999px;white-space:nowrap}
+.schema-col-list{display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto;padding-right:2px}
+.schema-col-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:6px;background:transparent;border:none;text-align:left;cursor:pointer;transition:background .15s}
+.schema-col-row:hover{background:rgba(255,255,255,.07)}
+.schema-col-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:#e4e4e7;overflow-wrap:anywhere}
+.schema-col-type{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:#8e8e96;white-space:nowrap}
 .ws-loader{position:fixed;inset:0;z-index:200;background:#000;display:grid;place-items:center;font-size:14px;color:#c8c8cc}
 .spinner{width:18px;height:18px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle;margin-right:10px}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -185,6 +197,14 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
           <div class="chips" id="cust-examples"></div>
           <div style="margin-top:12px"><button type="button" id="cust-run-btn" class="btn btn-solid">Generate SQL</button></div>
         </div>
+        <details id="cust-schema-details" class="hidden" style="margin-bottom:16px">
+          <summary id="cust-schema-summary">Tables &amp; Columns (0)</summary>
+          <div class="schema-toolbar">
+            <input type="text" id="cust-schema-filter" placeholder="Filter tables or columns..." aria-label="Filter tables or columns">
+            <span class="muted" style="font-size:12px">Click any column to insert into your question</span>
+          </div>
+          <div class="schema-grid" id="cust-schema-grid"></div>
+        </details>
         <div id="cust-output"></div>
       </div>
 
@@ -552,6 +572,74 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     });
   }
 
+  var activeSchemaState = { tables: [], schemaMap: {} };
+
+  function renderCustomerSchemaGrid(){
+    var grid = document.getElementById("cust-schema-grid");
+    var filterEl = document.getElementById("cust-schema-filter");
+    if(!grid) return;
+    var q = (filterEl ? filterEl.value : "").trim().toLowerCase();
+    grid.innerHTML = "";
+    var tables = activeSchemaState.tables || [];
+    var schemaMap = activeSchemaState.schemaMap || {};
+    var shown = 0;
+
+    tables.forEach(function(tbl){
+      var cols = schemaMap[tbl] || [];
+      var tblMatch = !q || tbl.toLowerCase().indexOf(q) >= 0;
+      var matchedCols = tblMatch ? cols : cols.filter(function(c){
+        return String(c.column_name || "").toLowerCase().indexOf(q) >= 0;
+      });
+      if(!tblMatch && !matchedCols.length) return;
+      shown++;
+
+      var card = document.createElement("div");
+      card.className = "schema-card";
+      var head = '<div class="schema-card-head"><span class="schema-tbl-name">'+esc(tbl)+'</span><span class="schema-col-count">'+cols.length+' cols</span></div>';
+      card.innerHTML = head;
+      var list = document.createElement("div");
+      list.className = "schema-col-list";
+      matchedCols.forEach(function(c){
+        var colBtn = document.createElement("button");
+        colBtn.type = "button";
+        colBtn.className = "schema-col-row";
+        colBtn.title = "Insert " + c.column_name;
+        colBtn.innerHTML = '<span class="schema-col-name">'+esc(c.column_name)+'</span><span class="schema-col-type">'+esc(c.data_type || "text")+'</span>';
+        colBtn.addEventListener("click", function(){
+          var qEl = document.getElementById("cust-question");
+          var cur = qEl.value.trim();
+          qEl.value = cur ? (cur + " " + c.column_name) : c.column_name;
+          qEl.focus();
+        });
+        list.appendChild(colBtn);
+      });
+      card.appendChild(list);
+      grid.appendChild(card);
+    });
+
+    if(!shown){
+      grid.innerHTML = '<p class="muted" style="grid-column:1/-1">No matching tables or columns.</p>';
+    }
+  }
+
+  function renderCustomerSchema(tables, schemaMap){
+    var details = document.getElementById("cust-schema-details");
+    var summary = document.getElementById("cust-schema-summary");
+    if(!details || !summary) return;
+    activeSchemaState = { tables: tables || [], schemaMap: schemaMap || {} };
+    if(!tables || !tables.length){
+      details.classList.add("hidden");
+      return;
+    }
+    var totalCols = tables.reduce(function(acc, t){ return acc + ((schemaMap && schemaMap[t]) ? schemaMap[t].length : 0); }, 0);
+    summary.textContent = "Tables & Columns (" + tables.length + " tables · " + totalCols + " columns)";
+    details.classList.remove("hidden");
+    renderCustomerSchemaGrid();
+  }
+
+  var schemaFilterEl = document.getElementById("cust-schema-filter");
+  if(schemaFilterEl){ schemaFilterEl.addEventListener("input", renderCustomerSchemaGrid); }
+
   function updateSelectedSourceMeta(){
     var val = document.getElementById("cust-conn-select").value;
     var meta = document.getElementById("cust-conn-meta");
@@ -561,14 +649,17 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       var cTables = c ? (c.selected_tables.length ? c.selected_tables : Object.keys(c.cached_schema || {})) : [];
       meta.textContent = c ? "Connected as " + c.db_user + " · Permitted tables: " + cTables.length + " · SSL: " + c.sslmode : "Select a data source";
       renderCustomerSuggestions(cTables, c ? c.cached_schema : {});
+      renderCustomerSchema(cTables, c ? c.cached_schema : {});
     } else if(val.indexOf("ds:") === 0){
       var did = val.slice(3);
       var d = (state.datasets || []).find(function(x){return x.id === did;});
       meta.textContent = d ? "Private " + d.source_type.toUpperCase() + " dataset · Tables: " + (d.tables || []).join(", ") : "Select a data source";
       renderCustomerSuggestions(d ? d.tables : [], d ? d.cached_schema : {});
+      renderCustomerSchema(d ? d.tables : [], d ? d.cached_schema : {});
     } else {
       meta.textContent = "Add a PostgreSQL/Supabase connection or upload a CSV/Excel/SQLite file in Data Sources.";
       renderCustomerSuggestions([], {});
+      renderCustomerSchema([], {});
     }
   }
 

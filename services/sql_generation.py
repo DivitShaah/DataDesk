@@ -178,12 +178,16 @@ def generate_ai_plan(
     if has_llm_api_key():
         from backend import analyze_and_generate_queries
 
-        return analyze_and_generate_queries(
-            question,
-            schema_text,
-            dialect=dialect,
-            language=language,
-        )
+        try:
+            return analyze_and_generate_queries(
+                question,
+                schema_text,
+                dialect=dialect,
+                language=language,
+            )
+        except Exception:
+            if fallback_generator is None:
+                raise
 
     if fallback_generator is None:
         raise RuntimeError(
