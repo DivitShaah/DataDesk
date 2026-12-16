@@ -94,7 +94,9 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .schema-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:7px;border-bottom:1px solid var(--border-soft)}
 .schema-tbl-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;font-weight:600;color:#fff;overflow-wrap:anywhere}
 .schema-col-count{font-size:11.5px;color:#9a9aa2;background:rgba(255,255,255,.06);padding:2px 8px;border-radius:999px;white-space:nowrap}
-.schema-col-list{display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto;padding-right:2px}
+.schema-col-list{display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto;padding-right:4px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.2) transparent}
+.schema-col-list::-webkit-scrollbar{width:5px}
+.schema-col-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.2);border-radius:999px}
 .schema-col-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:6px;background:transparent;border:none;text-align:left;cursor:pointer;transition:background .15s}
 .schema-col-row:hover{background:rgba(255,255,255,.07)}
 .schema-col-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:#e4e4e7;overflow-wrap:anywhere}
@@ -547,8 +549,8 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     var firstTbl = tables[0];
     var cols = (schemaMap && schemaMap[firstTbl]) || [];
     var numColObj = cols.find(function(c){
-      var dt = String(c.data_type || "").toLowerCase();
-      var cn = String(c.column_name || "");
+      var dt = String(c.data_type || c.type || "").toLowerCase();
+      var cn = String(c.column_name || c.column || c.name || "");
       return /int|num|dec|float|real|double/.test(dt) && !/id$/i.test(cn);
     });
     var prompts = [
@@ -556,7 +558,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       "Count total rows in " + firstTbl
     ];
     if(numColObj){
-      prompts.push("Top 5 rows from " + firstTbl + " ordered by " + numColObj.column_name + " descending");
+      prompts.push("Top 5 rows from " + firstTbl + " ordered by " + (numColObj.column_name || numColObj.column || numColObj.name) + " descending");
     } else if(tables.length > 1){
       prompts.push("Count total rows in " + tables[1]);
     }
@@ -588,7 +590,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       var cols = schemaMap[tbl] || [];
       var tblMatch = !q || tbl.toLowerCase().indexOf(q) >= 0;
       var matchedCols = tblMatch ? cols : cols.filter(function(c){
-        return String(c.column_name || "").toLowerCase().indexOf(q) >= 0;
+        return String(c.column_name || c.column || c.name || "").toLowerCase().indexOf(q) >= 0;
       });
       if(!tblMatch && !matchedCols.length) return;
       shown++;
@@ -600,15 +602,17 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       var list = document.createElement("div");
       list.className = "schema-col-list";
       matchedCols.forEach(function(c){
+        var colName = c.column_name || c.column || c.name || "";
+        var colType = c.data_type || c.type || "text";
         var colBtn = document.createElement("button");
         colBtn.type = "button";
         colBtn.className = "schema-col-row";
-        colBtn.title = "Insert " + c.column_name;
-        colBtn.innerHTML = '<span class="schema-col-name">'+esc(c.column_name)+'</span><span class="schema-col-type">'+esc(c.data_type || "text")+'</span>';
+        colBtn.title = "Insert " + colName;
+        colBtn.innerHTML = '<span class="schema-col-name">'+esc(colName)+'</span><span class="schema-col-type">'+esc(colType)+'</span>';
         colBtn.addEventListener("click", function(){
           var qEl = document.getElementById("cust-question");
           var cur = qEl.value.trim();
-          qEl.value = cur ? (cur + " " + c.column_name) : c.column_name;
+          qEl.value = cur ? (cur + " " + colName) : colName;
           qEl.focus();
         });
         list.appendChild(colBtn);
