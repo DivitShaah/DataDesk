@@ -814,6 +814,9 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       bindChartModes();
       containerEl.appendChild(card);
     });
+    if(items.length && containerEl.scrollIntoView){
+      containerEl.scrollIntoView({behavior: "smooth", block: "start"});
+    }
   }
 
   function updateAuthUI(){

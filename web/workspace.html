@@ -514,6 +514,9 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       bindChartModes();
       containerEl.appendChild(card);
     });
+    if(items.length && containerEl.scrollIntoView){
+      containerEl.scrollIntoView({behavior: "smooth", block: "start"});
+    }
   }
 
   function showPanel(panel){
