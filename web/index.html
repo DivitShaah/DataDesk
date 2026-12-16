@@ -151,7 +151,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .hiw-ask-btn.active{background:#f4f4f6;color:#111113;border-color:#f4f4f6;transform:scale(.97)}
 .hiw-steps-track{position:relative;margin-bottom:8px}
 .hiw-track-bg{position:absolute;left:15px;right:15px;top:15px;height:1px;background:var(--border-soft)}
-.hiw-track-fill{position:absolute;left:15px;top:15px;height:1px;width:0;background:#6ee7b7;transition:width .55s ease}
+.hiw-track-fill{position:absolute;left:15px;top:15px;height:1px;width:0;background:#6ee7b7;transition:width .7s ease}
 .hiw-steps{position:relative;display:flex;justify-content:space-between}
 .hiw-st{width:30px;height:30px;border:1px solid var(--border);border-radius:6px;background:#0a0a0d;color:var(--muted);text-align:center;font:500 12.5px/28px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;transition:background-color .25s,color .25s,border-color .25s}
 .hiw-st.done{background:#f4f4f6;color:#111113;border-color:#f4f4f6}
@@ -164,7 +164,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .hiw-bars{display:flex;flex-direction:column;gap:8px;margin-top:16px}
 .hiw-bar-row{display:grid;grid-template-columns:160px 1fr;align-items:center;gap:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:#d4d4d8}
 .hiw-bar-track{height:8px;background:rgba(255,255,255,.07);border-radius:4px;overflow:hidden}
-.hiw-bar-fill{height:100%;width:0;background:linear-gradient(90deg,#ffffff,#8e8e98);transition:width .85s cubic-bezier(.16,1,.3,1)}
+.hiw-bar-fill{height:100%;width:0;background:linear-gradient(90deg,#ffffff,#8e8e98);transition:width 1.1s cubic-bezier(.16,1,.3,1)}
 @media (max-width:720px){
   .hiw-row{flex-direction:column;gap:6px}
   .hiw-row strong{flex:none}
@@ -323,7 +323,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         <div class="hiw-right">
           <div class="hiw-card" role="img" aria-label="Animated demo: a Hinglish question is typed, five checks run, and the answer 155,000 appears">
             <div class="hiw-top">
-              <span>Demo</span>
+              <span>NL2SQL.ai &middot; Live Pipeline</span>
               <span class="hiw-lang" id="hiw-lang">Hinglish detected</span>
             </div>
             <div class="hiw-input"><span id="hiw-typed"></span><span class="hiw-caret"></span></div>
@@ -345,18 +345,20 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
             <pre class="hiw-sql" id="hiw-sql"></pre>
 
             <div class="hiw-result" id="hiw-res">
-              <div class="muted" style="font-size:13px">Sales mein sabse zyada salary</div>
+              <div class="muted" style="font-size:13px">Top salary in Sales (AST-verified)</div>
               <div class="hiw-num" id="hiw-num">0</div>
-              <div class="muted" id="hiw-name" style="font-size:14.5px;opacity:0;transition:opacity .3s">Vikram Singh · Sales Director</div>
+              <div class="muted" id="hiw-name" style="font-size:14.5px;opacity:0;transition:opacity .4s">Vikram Singh · Sales Director</div>
               <div class="hiw-bars">
+                <div class="muted" style="font-size:12px;margin-bottom:2px">Avg. salary by department</div>
                 <div class="hiw-bar-row"><span>Engineering 124,250</span><div class="hiw-bar-track"><div class="hiw-bar-fill" id="hiw-b1" data-w="100%"></div></div></div>
                 <div class="hiw-bar-row"><span>Finance 109,500</span><div class="hiw-bar-track"><div class="hiw-bar-fill" id="hiw-b2" data-w="88%"></div></div></div>
                 <div class="hiw-bar-row"><span>Sales 105,333</span><div class="hiw-bar-track"><div class="hiw-bar-fill" id="hiw-b3" data-w="84%"></div></div></div>
               </div>
             </div>
           </div>
-          <div style="margin-top:12px;text-align:right">
-            <button type="button" id="hiw-replay" class="btn btn-ghost btn-sm">Replay animation</button>
+          <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px">
+            <button type="button" id="hiw-pause" class="btn btn-ghost btn-sm">Pause</button>
+            <button type="button" id="hiw-replay" class="btn btn-ghost btn-sm">Replay</button>
           </div>
         </div>
       </div>
@@ -399,8 +401,8 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
           <p>Every generated query is parsed by SQLGlot into an abstract syntax tree (AST) and restricted to a single read-only <code>SELECT</code> statement over approved tables and functions. PostgreSQL queries run inside <code>SET TRANSACTION READ ONLY</code> with a 5-second statement timeout and a strict 1,000-row cap.</p>
         </details>
         <details class="faq-item">
-          <summary>Can I connect my own PostgreSQL or Supabase database?</summary>
-          <p>Yes. Create a free account via <strong>Start for Free</strong>, open <strong>My Connections</strong> in your Workspace, test connectivity, and save your read-only credentials. Passwords are encrypted server-side with Fernet, private/local IPs are blocked against SSRF, and you control which tables NL2SQL can query.</p>
+          <summary>Can I connect my own database or upload files?</summary>
+          <p>Yes. Create a free account via <strong>Start for Free</strong> and open <strong>Data Sources</strong> in your Workspace. You can connect PostgreSQL or Supabase (with Fernet-encrypted credentials and SSRF protection) or upload private <strong>CSV, Excel (.xlsx), or SQLite (.db)</strong> files.</p>
         </details>
         <details class="faq-item">
           <summary>Which languages are supported?</summary>
@@ -827,6 +829,8 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     var barEls = [1,2,3].map(function(n){ return document.getElementById("hiw-b" + n); });
     if(!typedEl || !sqlEl) return;
 
+    var pauseBtn = document.getElementById("hiw-pause");
+    var paused = false;
     var timers = [];
     function clearTimers(){ timers.forEach(clearTimeout); timers = []; }
     function later(ms, fn){ timers.push(setTimeout(fn, ms)); }
@@ -862,48 +866,62 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       nameEl.style.opacity = "0";
       barEls.forEach(function(b){ b.style.width = "0"; });
 
-      var t = 220;
+      var t = 320;
       for(var i = 1; i <= promptStr.length; i++){
         (function(len){ later(t, function(){ typedEl.textContent = promptStr.slice(0, len); }); })(i);
-        t += 45;
+        t += 68;
       }
-      later(t + 180, function(){ langEl.classList.add("on"); });
-      later(t + 520, function(){ askEl.classList.add("active"); });
-      later(t + 880, function(){ askEl.classList.remove("active"); });
+      later(t + 300, function(){ langEl.classList.add("on"); });
+      later(t + 720, function(){ askEl.classList.add("active"); });
+      later(t + 1150, function(){ askEl.classList.remove("active"); });
 
-      var stepAt = t + 1020;
+      var stepAt = t + 1320;
       stepEls.forEach(function(el, idx){
-        later(stepAt + idx * 520, function(){
+        later(stepAt + idx * 750, function(){
           if(idx > 0){ stepEls[idx - 1].className = "hiw-st done"; }
           el.className = "hiw-st cur";
           fillEl.style.width = idx === 0 ? "0" : "calc(" + (idx * 25) + "% - 8px)";
         });
       });
-      var sqlStart = stepAt + 1100;
+      var sqlStart = stepAt + 1500;
       for(var j = 1; j <= sqlStr.length; j += 2){
         (function(len){ later(sqlStart, function(){ sqlEl.textContent = sqlStr.slice(0, len); }); })(Math.min(j, sqlStr.length));
-        sqlStart += 28;
+        sqlStart += 44;
       }
-      var runDone = Math.max(stepAt + 5 * 520, sqlStart + 180);
+      var runDone = Math.max(stepAt + 5 * 750, sqlStart + 260);
       later(runDone, function(){
         stepEls[4].className = "hiw-st done";
         fillEl.style.width = "calc(100% - 30px)";
         resEl.classList.add("on");
-        var steps = 28;
+        var steps = 32;
         for(var k = 1; k <= steps; k++){
           (function(idx){
-            later(idx * 36, function(){
+            later(idx * 48, function(){
               var val = Math.round(155000 * (idx / steps));
               numEl.textContent = val.toLocaleString();
             });
           })(k);
         }
-        later(560, function(){ nameEl.style.opacity = "1"; });
-        later(760, function(){ barEls.forEach(function(b){ b.style.width = b.dataset.w; }); });
+        later(760, function(){ nameEl.style.opacity = "1"; });
+        later(1040, function(){ barEls.forEach(function(b){ b.style.width = b.dataset.w; }); });
+        later(4800, function(){ if(!paused) play(); });
       });
     }
 
-    if(replayBtn) replayBtn.addEventListener("click", play);
+    if(pauseBtn){
+      pauseBtn.addEventListener("click", function(){
+        paused = !paused;
+        pauseBtn.textContent = paused ? "Resume" : "Pause";
+        if(paused){ clearTimers(); } else { play(); }
+      });
+    }
+    if(replayBtn){
+      replayBtn.addEventListener("click", function(){
+        paused = false;
+        if(pauseBtn) pauseBtn.textContent = "Pause";
+        play();
+      });
+    }
     var section = document.getElementById("how-it-works");
     if(section && "IntersectionObserver" in window){
       var obs = new IntersectionObserver(function(entries){
