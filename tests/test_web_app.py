@@ -263,6 +263,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(resp.headers["x-content-type-options"], "nosniff")
         self.assertEqual(resp.headers["x-frame-options"], "DENY")
         self.assertEqual(resp.headers["referrer-policy"], "strict-origin-when-cross-origin")
+        self.assertIn("frame-ancestors 'none'", resp.headers["content-security-policy"])
 
 
 if __name__ == "__main__":
