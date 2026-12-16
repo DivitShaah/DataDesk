@@ -137,7 +137,7 @@ All notable project milestones from Day 1 of the internship project through the 
 ---
 
 ## 2026-12-16 — Block 3 Results & Exports, Split-Screen Auth, Dataset Uploads, OAuth & Unslop Polish
-*Verified via `compileall`, 66 offline unit tests, live Supabase `/auth/v1/settings` OAuth verification, and live Supabase `test_query_execution` regression.*
+*Verified via `compileall`, 67 offline unit tests, live Supabase `/auth/v1/settings` OAuth verification, and live Supabase `test_query_execution` regression.*
 
 - **Status:** Implemented; Tested
 - **What was done:**
@@ -145,14 +145,13 @@ All notable project milestones from Day 1 of the internship project through the 
   2. **Tenant-Isolated User Dataset Uploads ([`services/dataset_service.py`](services/dataset_service.py), [`web_app.py`](web_app.py), [`web/workspace.html`](web/workspace.html)):** Registered users can upload CSV, multi-sheet Excel (`.xlsx`), and SQLite (`.db`/`.sqlite`) files into private per-user storage (`data/user_datasets/<user_id>/`), queried strictly read-only (`mode=ro` + `PRAGMA query_only = ON` + SQLGlot AST allowlist).
   3. **Dedicated Auth, OAuth & Persistent Sessions ([`web/login.html`](web/login.html), [`services/auth_service.py`](services/auth_service.py)):** Added split-screen `/login` with a custom transparent 3D AI mascot ([`web/assets/mascot.png`](web/assets/mascot.png)), Google & Apple OAuth endpoints (`GET /api/auth/oauth/{provider}`, `POST /api/auth/oauth/exchange`, live `/auth/v1/settings` check; Google enabled & verified live), email confirmation `email_redirect_to` + hash/PKCE callback handling, and `HttpOnly; SameSite=Lax` session cookies so sessions persist across refreshes and homepage navigation.
   4. **Custom 404, Multi-Line SQL Formatting & Unslop Polish ([`web/404.html`](web/404.html), [`services/sql_validation.py`](services/sql_validation.py)):** Added themed global 404 handler (`page_not_found`), `format_sql_for_display()` for multi-line clause formatting, and ran an `unslop` polish pass removing noise overlays, colored button glows, and decorative hero badges across all four pages.
-  5. **Automated Tests:** Added [`tests/test_exports.py`](tests/test_exports.py), [`tests/test_datasets.py`](tests/test_datasets.py), and expanded [`tests/test_web_app.py`](tests/test_web_app.py) and [`tests/test_sql_validation.py`](tests/test_sql_validation.py) (`66` offline unit tests total).
+  5. **Animated How-It-Works Showcase & Landing Flow ([`web/index.html`](web/index.html)):** Upgraded `#how-it-works` into a 2-column animated pipeline walkthrough (`Read → Access → Write SQL → AST Check → Run`, Hinglish typing, count-up figure, and animated department bars), removed the redundant `#preview` card, and ordered the page flow as Hero → Animated How It Works → Live Public Demo → FAQs → Footer.
+  6. **Automated Tests:** Added [`tests/test_exports.py`](tests/test_exports.py), [`tests/test_datasets.py`](tests/test_datasets.py), and expanded [`tests/test_web_app.py`](tests/test_web_app.py) and [`tests/test_sql_validation.py`](tests/test_sql_validation.py) (`67` offline unit tests total).
 - **Why:** Complete Block 3 deliverables, let users query local CSV/Excel/SQLite files alongside PostgreSQL/Supabase, support Google OAuth & persistent sessions, and ship a refined, cohesive web interface.
 - **Outcome:** Block 1, Block 2, and Block 3 complete and verified live at `http://127.0.0.1:8000`.
 
 ---
 
-## Planned & Deferred Items
+## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.
-- **Deferred (Optional Enhancement):** Local CSV / SQLite upload in customer User Workspace (deferred behind PostgreSQL/Supabase connections).
-- **Planned (Block 3 — Results & UX):** Optional automatic Altair charts, CSV/Excel export, Copy SQL button, truncation notices, and tenant-scoped Query History UI.

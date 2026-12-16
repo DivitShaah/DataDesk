@@ -131,6 +131,46 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .check-item input{width:auto}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 
+/* Animated How It Works showcase (NL2SQL.ai dark theme) */
+.hiw-grid{display:flex;flex-wrap:wrap;gap:48px;align-items:flex-start}
+.hiw-left{flex:1 1 380px;min-width:0}
+.hiw-sub{margin:12px 0 28px;color:var(--muted);max-width:440px;font-size:15px;line-height:1.55}
+.hiw-row{display:flex;gap:20px;padding:18px 0;border-top:1px solid var(--border-soft)}
+.hiw-row strong{font-weight:500;flex:0 0 190px;font-size:15px;color:#f3f3f5}
+.hiw-row span{color:var(--muted);font-size:14px;line-height:1.5}
+.hiw-right{flex:1 1 460px;min-width:0;max-width:580px}
+.hiw-card{background:rgba(12,12,15,.92);border:1px solid var(--border);border-radius:12px;padding:24px;box-shadow:0 20px 56px rgba(0,0,0,.55)}
+.hiw-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--muted)}
+.hiw-lang{opacity:0;color:#6ee7b7;transition:opacity .3s ease}
+.hiw-lang.on{opacity:1}
+.hiw-input{min-height:68px;padding:12px 14px;background:rgba(6,6,8,.92);border:1px solid var(--border-soft);border-radius:8px;font-size:17px;line-height:1.45;color:#ffffff}
+.hiw-caret{display:inline-block;width:2px;height:1.05em;background:#ffffff;vertical-align:text-bottom;margin-left:2px;animation:hiw-blink 1s steps(1) infinite}
+@keyframes hiw-blink{50%{opacity:0}}
+.hiw-ask-row{display:flex;justify-content:flex-end;margin:12px 0 20px}
+.hiw-ask-btn{padding:6px 16px;border-radius:6px;font-size:13px;font-weight:500;border:1px solid var(--border);background:rgba(255,255,255,.06);color:#d4d4d8;transition:background-color .2s,color .2s,transform .15s}
+.hiw-ask-btn.active{background:#f4f4f6;color:#111113;border-color:#f4f4f6;transform:scale(.97)}
+.hiw-steps-track{position:relative;margin-bottom:8px}
+.hiw-track-bg{position:absolute;left:15px;right:15px;top:15px;height:1px;background:var(--border-soft)}
+.hiw-track-fill{position:absolute;left:15px;top:15px;height:1px;width:0;background:#6ee7b7;transition:width .55s ease}
+.hiw-steps{position:relative;display:flex;justify-content:space-between}
+.hiw-st{width:30px;height:30px;border:1px solid var(--border);border-radius:6px;background:#0a0a0d;color:var(--muted);text-align:center;font:500 12.5px/28px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;transition:background-color .25s,color .25s,border-color .25s}
+.hiw-st.done{background:#f4f4f6;color:#111113;border-color:#f4f4f6}
+.hiw-st.cur{border-color:#6ee7b7;color:#6ee7b7}
+.hiw-labels{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:16px}
+.hiw-sql{margin:0 0 20px;min-height:84px;padding:12px 14px;background:rgba(5,5,7,.95);border:1px solid var(--border-soft);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.58;color:#e4e4e7;white-space:pre-wrap}
+.hiw-result{opacity:.25;transition:opacity .35s ease}
+.hiw-result.on{opacity:1}
+.hiw-num{font-size:clamp(54px,7vw,80px);line-height:1;font-weight:500;letter-spacing:-.04em;color:#ffffff;font-variant-numeric:tabular-nums;margin:4px 0}
+.hiw-bars{display:flex;flex-direction:column;gap:8px;margin-top:16px}
+.hiw-bar-row{display:grid;grid-template-columns:160px 1fr;align-items:center;gap:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:#d4d4d8}
+.hiw-bar-track{height:8px;background:rgba(255,255,255,.07);border-radius:4px;overflow:hidden}
+.hiw-bar-fill{height:100%;width:0;background:linear-gradient(90deg,#ffffff,#8e8e98);transition:width .85s cubic-bezier(.16,1,.3,1)}
+@media (max-width:720px){
+  .hiw-row{flex-direction:column;gap:6px}
+  .hiw-row strong{flex:none}
+  .hiw-bar-row{grid-template-columns:130px 1fr}
+}
+
 /* FAQs + Real SaaS Footer + Legal/Contact Modal */
 .faq-list{display:flex;flex-direction:column;gap:10px}
 .faq-item{border:1px solid var(--border-soft);border-radius:10px;padding:14px 18px;background:var(--surface);backdrop-filter:blur(14px);transition:border-color .2s}
@@ -224,8 +264,8 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       <span>NL2SQL<span class="logo-suffix">.ai</span></span>
     </a>
     <nav id="site-nav" aria-label="Primary">
-      <a class="appear appear--scale" href="#demo" style="--d:.16s">Public Demo</a>
-      <a class="appear appear--soft" href="#how-it-works" style="--d:.28s">How It Works</a>
+      <a class="appear appear--scale" href="#how-it-works" style="--d:.16s">How It Works</a>
+      <a class="appear appear--soft" href="#demo" style="--d:.28s">Public Demo</a>
       <a class="appear appear--scale" id="nav-workspace-link" href="/login" style="--d:.40s">Workspace</a>
       <a class="appear appear--soft hidden" id="nav-admin" href="/workspace#admin" style="--d:.52s">Admin</a>
     </nav>
@@ -246,7 +286,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       <p class="lede appear appear--soft" style="--d:.48s">Ask in different languages. Get AST-validated, read-only SQL across your databases.</p>
       <div class="hero-actions">
         <a class="btn btn-solid appear appear--soft" href="/login?mode=signup" style="--d:.60s">Start for Free</a>
-        <a class="btn btn-ghost appear appear--soft" href="#demo" style="--d:.68s">See it in action</a>
+        <a class="btn btn-ghost appear appear--soft" href="#how-it-works" style="--d:.68s">See it in action</a>
       </div>
     </div>
   </main>
@@ -267,34 +307,62 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 <div class="sections-wrap">
   <div class="container">
 
-    <!-- IMMEDIATE PRODUCT PREVIEW BELOW HERO -->
-    <section id="preview" class="section-block" style="padding-top:16px">
-      <div class="panel" style="padding:24px">
-        <div class="row-between" style="margin-bottom:16px">
-          <strong style="font-size:16px;font-weight:500;letter-spacing:-.02em">See NL2SQL in action</strong>
-          <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:#9a9aa2">Live sandbox</span>
+    <!-- SECTION 1: ANIMATED HOW IT WORKS -->
+    <section id="how-it-works" class="section-block" style="padding-top:24px">
+      <div class="hiw-grid">
+        <div class="hiw-left">
+          <h2 class="section-title">See the <em>working</em>, not just the answer</h2>
+          <p class="hiw-sub">Every answer shows the SQL behind it, an explanation in your language, and the AST checks that passed.</p>
+          <div class="hiw-row"><strong>Several questions at once</strong><span>Ask multiple things in one prompt and get separate validated answers.</span></div>
+          <div class="hiw-row"><strong>Clarifying questions</strong><span>If a prompt is vague, NL2SQL.ai asks what you mean with quick options.</span></div>
+          <div class="hiw-row"><strong>Aggregate-only summaries</strong><span>Two-sentence totals-only summary. Raw PII rows never reach the AI.</span></div>
+          <div class="hiw-row"><strong>Charts, CSV &amp; Excel</strong><span>Auto bar or line charts when they fit, plus Copy SQL, CSV, and .xlsx export.</span></div>
+          <div class="hiw-row"><strong>Safe SQL correction</strong><span>Bounded retry (up to 2 attempts) with mandatory SQLGlot AST revalidation.</span></div>
         </div>
-        <div style="background:rgba(8,10,9,.92);border:1px solid var(--border-soft);border-radius:8px;padding:16px">
-          <div class="section-label" style="margin-top:0;font-size:12px;letter-spacing:0">Ask your database</div>
-          <div style="background:rgba(255,255,255,.04);border:1px solid var(--border-soft);border-radius:8px;padding:12px 16px;font-size:15px;color:#f3f3f3;margin-bottom:16px">Show the top 5 employees by salary</div>
-          <div class="row-between" style="margin-bottom:8px">
-            <span class="section-label" style="margin:0;font-size:12px;letter-spacing:0">Generated SQL</span>
-            <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:#6ee7b7">Validated SELECT</span>
+
+        <div class="hiw-right">
+          <div class="hiw-card" role="img" aria-label="Animated demo: a Hinglish question is typed, five checks run, and the answer 155,000 appears">
+            <div class="hiw-top">
+              <span>Demo</span>
+              <span class="hiw-lang" id="hiw-lang">Hinglish detected</span>
+            </div>
+            <div class="hiw-input"><span id="hiw-typed"></span><span class="hiw-caret"></span></div>
+            <div class="hiw-ask-row"><span class="hiw-ask-btn" id="hiw-ask">Ask</span></div>
+
+            <div class="hiw-steps-track">
+              <div class="hiw-track-bg"></div>
+              <div class="hiw-track-fill" id="hiw-fill"></div>
+              <div class="hiw-steps">
+                <div class="hiw-st" id="hiw-s1">1</div>
+                <div class="hiw-st" id="hiw-s2">2</div>
+                <div class="hiw-st" id="hiw-s3">3</div>
+                <div class="hiw-st" id="hiw-s4">4</div>
+                <div class="hiw-st" id="hiw-s5">5</div>
+              </div>
+            </div>
+            <div class="hiw-labels"><span>Read</span><span>Access</span><span>Write SQL</span><span>AST Check</span><span>Run</span></div>
+
+            <pre class="hiw-sql" id="hiw-sql"></pre>
+
+            <div class="hiw-result" id="hiw-res">
+              <div class="muted" style="font-size:13px">Sales mein sabse zyada salary</div>
+              <div class="hiw-num" id="hiw-num">0</div>
+              <div class="muted" id="hiw-name" style="font-size:14.5px;opacity:0;transition:opacity .3s">Vikram Singh · Sales Director</div>
+              <div class="hiw-bars">
+                <div class="hiw-bar-row"><span>Engineering 124,250</span><div class="hiw-bar-track"><div class="hiw-bar-fill" id="hiw-b1" data-w="100%"></div></div></div>
+                <div class="hiw-bar-row"><span>Finance 109,500</span><div class="hiw-bar-track"><div class="hiw-bar-fill" id="hiw-b2" data-w="88%"></div></div></div>
+                <div class="hiw-bar-row"><span>Sales 105,333</span><div class="hiw-bar-track"><div class="hiw-bar-fill" id="hiw-b3" data-w="84%"></div></div></div>
+              </div>
+            </div>
           </div>
-          <pre class="sql-box" style="margin:0">SELECT name, salary
-FROM employees
-ORDER BY salary DESC
-LIMIT 5;</pre>
-          <div class="row-between" style="margin-top:16px">
-            <span class="muted" style="font-size:12.5px">Example output · 5 rows</span>
-            <button type="button" id="preview-run-btn" style="background:transparent;border:none;color:#ffffff;font-size:13px;font-weight:500;cursor:pointer;padding:4px 0">View live results →</button>
+          <div style="margin-top:12px;text-align:right">
+            <button type="button" id="hiw-replay" class="btn btn-ghost btn-sm">Replay animation</button>
           </div>
         </div>
-        <p class="muted" style="font-size:12.5px;margin-top:12px">Illustrative preview — click &ldquo;View live results&rdquo; or type your own question in the sandbox below.</p>
       </div>
     </section>
 
-    <!-- SECTION 1: PUBLIC DEMO -->
+    <!-- SECTION 2: PUBLIC DEMO -->
     <section id="demo" class="section-block">
       <div class="section-head">
         <h2 class="section-title">Live <em>Public Demo</em></h2>
@@ -317,27 +385,6 @@ LIMIT 5;</pre>
         <summary>Inspect Sample Schema (3 Tables)</summary>
         <div class="schema-grid" id="demo-schema-grid"></div>
       </details>
-    </section>
-
-    <!-- SECTION 2: HOW IT WORKS -->
-    <section id="how-it-works" class="section-block">
-      <div class="section-head">
-        <h2 class="section-title">How <em>NL2SQL.ai</em> works</h2>
-      </div>
-      <div class="grid-3">
-        <div class="panel" style="margin-bottom:0">
-          <div class="section-label" style="margin-top:0">01 · Multilingual &amp; Clarify</div>
-          <p class="muted">Detects English, Hindi, Marathi, or Hinglish, splits compound prompts into up to 4 sub-queries, and asks clarifying questions when metrics are ambiguous.</p>
-        </div>
-        <div class="panel" style="margin-bottom:0">
-          <div class="section-label" style="margin-top:0">02 · SQLGlot AST Gate</div>
-          <p class="muted">Every query (including bounded self-correction retries) is parsed into an AST and restricted to one read-only <code>SELECT</code> over approved tables and functions.</p>
-        </div>
-        <div class="panel" style="margin-bottom:0">
-          <div class="section-label" style="margin-top:0">03 · Isolated Execution</div>
-          <p class="muted">Customer PostgreSQL credentials are encrypted with Fernet, checked against SSRF/private IPs, pooled per tenant, and summarized via local aggregates only.</p>
-        </div>
-      </div>
     </section>
 
     <!-- SECTION 3: FAQS -->
@@ -705,10 +752,6 @@ LIMIT 5;</pre>
     updateAuthUI();
   }
 
-  document.getElementById("preview-run-btn").addEventListener("click", async function(){
-    document.getElementById("demo").scrollIntoView({behavior:"smooth"});
-    await runDemo("Show the top 5 employees with the highest salary");
-  });
   document.getElementById("demo-run-btn").addEventListener("click", function(){ runDemo(); });
   document.getElementById("header-signout-btn").addEventListener("click", async function(){
     await api("/api/auth/logout", {method:"POST"});
@@ -767,6 +810,114 @@ LIMIT 5;</pre>
       return;
     }
   }
+  // Animated How It Works showcase controller
+  (function initHowItWorks(){
+    var promptStr = "Sales mein sabse zyada salary kiski hai?";
+    var sqlStr = "SELECT e.name, e.role, e.salary\nFROM employees e\nJOIN departments d ON d.id = e.department_id\nWHERE d.name = 'Sales'\nORDER BY e.salary DESC\nLIMIT 1;";
+    var typedEl = document.getElementById("hiw-typed");
+    var langEl = document.getElementById("hiw-lang");
+    var askEl = document.getElementById("hiw-ask");
+    var fillEl = document.getElementById("hiw-fill");
+    var sqlEl = document.getElementById("hiw-sql");
+    var resEl = document.getElementById("hiw-res");
+    var numEl = document.getElementById("hiw-num");
+    var nameEl = document.getElementById("hiw-name");
+    var replayBtn = document.getElementById("hiw-replay");
+    var stepEls = [1,2,3,4,5].map(function(n){ return document.getElementById("hiw-s" + n); });
+    var barEls = [1,2,3].map(function(n){ return document.getElementById("hiw-b" + n); });
+    if(!typedEl || !sqlEl) return;
+
+    var timers = [];
+    function clearTimers(){ timers.forEach(clearTimeout); timers = []; }
+    function later(ms, fn){ timers.push(setTimeout(fn, ms)); }
+
+    function setStaticFinal(){
+      clearTimers();
+      typedEl.textContent = promptStr;
+      langEl.classList.add("on");
+      askEl.classList.remove("active");
+      fillEl.style.width = "calc(100% - 30px)";
+      stepEls.forEach(function(el){ el.className = "hiw-st done"; });
+      sqlEl.textContent = sqlStr;
+      resEl.classList.add("on");
+      numEl.textContent = "155,000";
+      nameEl.style.opacity = "1";
+      barEls.forEach(function(b){ b.style.width = b.dataset.w; });
+    }
+
+    function play(){
+      if(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches){
+        setStaticFinal();
+        return;
+      }
+      clearTimers();
+      typedEl.textContent = "";
+      langEl.classList.remove("on");
+      askEl.classList.remove("active");
+      fillEl.style.width = "0";
+      stepEls.forEach(function(el){ el.className = "hiw-st"; });
+      sqlEl.textContent = "";
+      resEl.classList.remove("on");
+      numEl.textContent = "0";
+      nameEl.style.opacity = "0";
+      barEls.forEach(function(b){ b.style.width = "0"; });
+
+      var t = 220;
+      for(var i = 1; i <= promptStr.length; i++){
+        (function(len){ later(t, function(){ typedEl.textContent = promptStr.slice(0, len); }); })(i);
+        t += 45;
+      }
+      later(t + 180, function(){ langEl.classList.add("on"); });
+      later(t + 520, function(){ askEl.classList.add("active"); });
+      later(t + 880, function(){ askEl.classList.remove("active"); });
+
+      var stepAt = t + 1020;
+      stepEls.forEach(function(el, idx){
+        later(stepAt + idx * 520, function(){
+          if(idx > 0){ stepEls[idx - 1].className = "hiw-st done"; }
+          el.className = "hiw-st cur";
+          fillEl.style.width = idx === 0 ? "0" : "calc(" + (idx * 25) + "% - 8px)";
+        });
+      });
+      var sqlStart = stepAt + 1100;
+      for(var j = 1; j <= sqlStr.length; j += 2){
+        (function(len){ later(sqlStart, function(){ sqlEl.textContent = sqlStr.slice(0, len); }); })(Math.min(j, sqlStr.length));
+        sqlStart += 28;
+      }
+      var runDone = Math.max(stepAt + 5 * 520, sqlStart + 180);
+      later(runDone, function(){
+        stepEls[4].className = "hiw-st done";
+        fillEl.style.width = "calc(100% - 30px)";
+        resEl.classList.add("on");
+        var steps = 28;
+        for(var k = 1; k <= steps; k++){
+          (function(idx){
+            later(idx * 36, function(){
+              var val = Math.round(155000 * (idx / steps));
+              numEl.textContent = val.toLocaleString();
+            });
+          })(k);
+        }
+        later(560, function(){ nameEl.style.opacity = "1"; });
+        later(760, function(){ barEls.forEach(function(b){ b.style.width = b.dataset.w; }); });
+      });
+    }
+
+    if(replayBtn) replayBtn.addEventListener("click", play);
+    var section = document.getElementById("how-it-works");
+    if(section && "IntersectionObserver" in window){
+      var obs = new IntersectionObserver(function(entries){
+        if(entries[0] && entries[0].isIntersecting){
+          obs.disconnect();
+          play();
+        }
+      }, {threshold: 0.25});
+      obs.observe(section);
+    } else {
+      play();
+    }
+  })();
+
   init();
 })();
 </script>
