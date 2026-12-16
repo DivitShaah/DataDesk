@@ -10,11 +10,11 @@ This document tracks the evolution of **Natural Language to SQL Generator (NL2SQ
    - **Presentation Demo Account (`role = 'demo'`):** Dedicated authenticated workspace pre-connected read-only (`nl2sql_app`) to the 23-table, 1.52M-row synthetic company Supabase dataset.
    - **Customer PostgreSQL / Supabase Workspace (`role = 'user' / 'admin'`):** Add/test/save PostgreSQL or Supabase connections with SSRF protection, `Fernet` encrypted credentials (`DB_CREDENTIAL_KEY`), `information_schema` discovery, table selection, dynamic AST validation, and `(user_id, connection_id)` pool isolation. *(Optional CSV/SQLite upload deferred until after PostgreSQL workspace verification.)*
    - **Admin Dashboard (`role = 'admin'`):** Server-side authorized dashboard for user metrics, role/status management, auth/admin audit logs, masked connection status, and sanitized query logs.
-2. **Block 2 – AI Intelligence Enhancements** *(Planned)*
-   - Multilingual support (English, Hindi, Marathi, Hinglish) with matching-language explanations.
-   - Multiple independent questions per prompt.
-   - Interactive AI-powered clarifying questions for ambiguous prompts.
-   - Controlled SQL error classification, bounded correction retry, and mandatory AST revalidation.
+2. **Block 2 – AI Intelligence Enhancements** *(Implemented & Unit-Tested)*
+   - Multilingual support (English, Hindi, Marathi, Hinglish) with matching-language explanations and summaries.
+   - Multiple independent questions per prompt (`MAX_SUB_QUERIES = 4`).
+   - Interactive AI-powered clarifying questions for ambiguous prompts with selectable UI options.
+   - Controlled SQL error classification, bounded correction retry (`MAX_SQL_RETRIES = 2`), and mandatory AST revalidation.
    - Concise two-sentence AI result summaries computed strictly from local aggregates (never raw PII rows).
 3. **Block 3 – Results, Charts, Exports & Query History** *(Planned)*
    - Optional automatic Altair charts (bar, line, etc.) inferred from query output shapes.
@@ -30,7 +30,7 @@ This document tracks the evolution of **Natural Language to SQL Generator (NL2SQ
 |---|---|---|---|
 | **Phase 0** | Existing Project Audit, Baseline Hardening & Documentation | **Implemented & Verified** | Existing codebase, `nl2sql_app` setup |
 | **Block 1** | Public Demo, Supabase Auth & Audit Logs, Customer DB Connections, Presentation Demo, Admin Dashboard | **Implemented (Code + Offline Tests Verified)** | Manual review/run of `migrations/002_saas_auth_and_connections.sql` + Supabase Auth/Fernet `.env` keys |
-| **Block 2** | Multilingual (EN/HI/MR/Hinglish), Multi-Query, Clarify, Retry, Aggregate Summaries | **Planned** | Block 1 complete; live Auth E2E verified |
+| **Block 2** | Multilingual (EN/HI/MR/Hinglish), Multi-Query, Clarify, Retry, Aggregate Summaries | **Implemented & Unit-Tested** | Block 1 complete (`services/ai_intelligence.py` + Groq/fallback) |
 | **Block 3** | Auto Charts, CSV/Excel Export, Copy SQL, Query History UI | **Planned** | Block 2 complete; `openpyxl` package approval |
 
 ---

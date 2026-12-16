@@ -3,6 +3,7 @@ import unittest
 from services.sql_generation import generate_sql_demo
 from services.sql_validation import (
     SQLValidationError,
+    format_sql_for_display,
     is_read_only_select,
     parse_read_only_select,
 )
@@ -104,6 +105,16 @@ class SQLValidationTests(unittest.TestCase):
             parse_read_only_select("SELECT FROM")
         with self.assertRaises(SQLValidationError):
             parse_read_only_select(" ")
+
+
+    def test_format_sql_for_display_breaks_major_clauses(self):
+        formatted = format_sql_for_display(
+            "SELECT id, name, salary FROM employees WHERE department = 'Sales' ORDER BY salary DESC LIMIT 5;"
+        )
+        self.assertEqual(
+            formatted,
+            "SELECT id, name, salary\nFROM employees\nWHERE department = 'Sales'\nORDER BY salary DESC\nLIMIT 5;",
+        )
 
 
 if __name__ == "__main__":

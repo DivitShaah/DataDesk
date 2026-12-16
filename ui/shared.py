@@ -273,30 +273,106 @@ def show_table(df: Any) -> None:
         st.dataframe(df, use_container_width=True, hide_index=True)
 
 
-def render_outcome(outcome: dict[str, Any] | None, *, row_cap: int = 1000) -> None:
-    """Render SQL, plain-English explanation, result table, or inline error."""
-    if not outcome:
+def _render_single_result_block(
+    item: dict[str, Any],
+    *,
+    row_cap: int,
+    heading_prefix: str | None = None,
+) -> None:
+    if heading_prefix:
+        section_heading(heading_prefix)
+
+    status = item.get("status", "ok")
+    if status != "ok":
+        show_error(
+            "Sub-query could not be completed."
+            if status != "blocked"
+            else "Sub-query blocked by read-only policy.",
+            "Try rephrasing this part of your question.",
+        )
         return
+
+    retries_used = int(item.get("retries_used") or 0)
+    if retries_used > 0:
+        st.caption(
+            f"SQL was auto-corrected and revalidated after {retries_used} "
+            f"retr{'y' if retries_used == 1 else 'ies'}."
+        )
+
+    summary = str(item.get("summary") or "").strip()
+    if summary:
+        section_heading("AI Summary")
+        st.info(summary)
+
+    section_heading("SQL")
+    st.code(format_sql(str(item["sql"])), language="sql")
+
+    explanation = str(item.get("explanation") or "").strip()
+    if explanation:
+        section_heading("How it works")
+        st.write(explanation)
+
+    section_heading("Results")
+    df = item["df"]
+    rows = len(df)
+    st.caption(f"{rows} row{'' if rows == 1 else 's'} returned")
+    if rows >= row_cap:
+        st.info(f"Results are capped at the safety limit of {row_cap} rows.")
+    show_table(df)
+
+
+def render_outcome(
+    outcome: dict[str, Any] | None,
+    *,
+    row_cap: int = 1000,
+    clarify_key_prefix: str = "clarify",
+) -> str | None:
+    """Render SQL, explanations, multi-query results, or clarification choices.
+
+    Returns a selected clarification option string if the user clicked one.
+    """
+    if not outcome:
+        return None
 
     status = outcome.get("status")
-    if status == "ok":
+    if status == "clarify":
         st.divider()
-        section_heading("SQL")
-        st.code(format_sql(str(outcome["sql"])), language="sql")
+        section_heading("Clarification Needed")
+        st.info(str(outcome.get("clarifying_question") or "Please clarify your request."))
+        options = list(outcome.get("options") or [])
+        if options:
+            st.caption("Choose an option below to run it directly, or refine your question above:")
+            cols = st.columns(min(len(options), 3))
+            for idx, option in enumerate(options):
+                with cols[idx % len(cols)]:
+                    if st.button(str(option), key=f"{clarify_key_prefix}_{idx}", use_container_width=True):
+                        return str(option)
+        return None
 
-        st.divider()
-        section_heading("How it works")
-        st.write(outcome["explanation"])
+    if status in ("ok", "partial"):
+        lang = str(outcome.get("language") or "en")
+        if lang != "en":
+            from services.ai_intelligence import language_display_name
 
+            st.caption(f"Detected language: **{language_display_name(lang)}**")
+
+        results = list(outcome.get("results") or [])
+        if len(results) > 1:
+            st.divider()
+            st.caption(f"Processed {len(results)} independent questions")
+            for idx, item in enumerate(results, start=1):
+                st.divider()
+                _render_single_result_block(
+                    item,
+                    row_cap=row_cap,
+                    heading_prefix=f"Question {idx}: {item.get('sub_question', '')}",
+                )
+            return None
+
+        target = results[0] if results else outcome
         st.divider()
-        section_heading("Results")
-        df = outcome["df"]
-        rows = len(df)
-        st.caption(f"{rows} row{'' if rows == 1 else 's'} returned")
-        if rows >= row_cap:
-            st.info(f"Results are capped at the safety limit of {row_cap} rows.")
-        show_table(df)
-        return
+        _render_single_result_block(target, row_cap=row_cap)
+        return None
 
     error_messages = {
         "empty": (
@@ -329,3 +405,4 @@ def render_outcome(outcome: dict[str, Any] | None, *, row_cap: int = 1000) -> No
         ("Request could not be completed.", "Please try again."),
     )
     show_error(title, hint)
+    return None

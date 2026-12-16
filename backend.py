@@ -206,3 +206,181 @@ def generate_sql_for_schema(question, schema_text, *, dialect="PostgreSQL"):
 def generate_sql(question):
     """Takes the question text. Returns a dict with "sql" and "explanation"."""
     return generate_sql_for_schema(question, SCHEMA_TEXT, dialect="PostgreSQL")
+
+
+def build_intelligent_system_prompt(
+    schema_text: str,
+    *,
+    dialect: str = "PostgreSQL",
+    language: str = "en",
+) -> str:
+    """Build a multilingual, multi-query, clarification-aware NL2SQL system prompt."""
+    from services.ai_intelligence import MAX_SUB_QUERIES, language_display_name
+
+    lang_name = language_display_name(language)
+    dialect_note = (
+        "Use SQLite SELECT syntax only (e.g. DATE('now', '-2 years'), strftime). Never use PostgreSQL-only syntax."
+        if dialect.lower() == "sqlite"
+        else "Use PostgreSQL SELECT syntax only (e.g. CURRENT_DATE - INTERVAL '2 years')."
+    )
+
+    return f"""You turn natural-language questions (in English, Hindi, Marathi, or Hinglish) into safe read-only {dialect} queries.
+
+{schema_text}
+
+Rules:
+1. Input language is {lang_name}. Understand English, Hindi, Marathi, and Hinglish naturally. Write "explanation" and any "clarifying_question" in {lang_name}.
+2. ONLY ask for clarification if the question is genuinely ambiguous (for example "top performers" without saying salary, sales, or rating). If the question is clear, generate SQL directly.
+3. If the prompt contains multiple independent questions, split them into separate items (maximum {MAX_SUB_QUERIES}).
+4. Every SQL query MUST be exactly one read-only SELECT statement over the listed tables and columns only. Never invent columns or emit INSERT/UPDATE/DELETE/DDL.
+5. {dialect_note}
+6. Give result columns readable aliases and write concise 2-sentence non-technical explanations.
+
+Reply with ONE JSON object and nothing else:
+- If clarification is genuinely required:
+  {{"needs_clarification": true, "language": "{language}", "clarifying_question": "...", "options": ["option 1", "option 2", "option 3"]}}
+- Otherwise:
+  {{"needs_clarification": false, "language": "{language}", "queries": [{{"sub_question": "...", "sql": "...", "explanation": "..."}}]}}
+"""
+
+
+def parse_intelligent_reply(
+    text: str,
+    *,
+    original_question: str,
+    default_language: str = "en",
+) -> dict:
+    """Parse Block 2 intelligent JSON output into a normalized clarify or queries plan."""
+    from services.ai_intelligence import MAX_SUB_QUERIES
+
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match is None:
+        raise ValueError("The model reply did not contain JSON.")
+    data = json.loads(match.group(0))
+
+    if data.get("answerable") is False:
+        raise ValueError("The question cannot be answered from the available tables.")
+
+    lang = str(data.get("language") or default_language).strip().lower()
+    if lang not in ("en", "hi", "mr", "hinglish"):
+        lang = default_language
+
+    if data.get("needs_clarification") is True:
+        c_question = str(data.get("clarifying_question") or "").strip()
+        raw_opts = data.get("options") or []
+        options = [str(opt).strip() for opt in raw_opts if str(opt).strip()][:4]
+        if not c_question:
+            raise ValueError("Clarification response lacked a clarifying_question.")
+        return {
+            "mode": "clarify",
+            "language": lang,
+            "clarifying_question": c_question,
+            "options": options,
+        }
+
+    if isinstance(data.get("queries"), list) and data["queries"]:
+        items = []
+        for entry in data["queries"][:MAX_SUB_QUERIES]:
+            sql = entry.get("sql")
+            if not isinstance(sql, str) or not sql.strip():
+                raise ValueError("One of the generated sub-queries had empty SQL.")
+            items.append(
+                {
+                    "sub_question": str(entry.get("sub_question") or original_question).strip(),
+                    "sql": sql.strip(),
+                    "explanation": str(entry.get("explanation") or "").strip(),
+                }
+            )
+        return {"mode": "queries", "language": lang, "items": items}
+
+    # Backward-compatible fallback if model returned single {"sql": ..., "explanation": ...}
+    sql = data.get("sql")
+    explanation = data.get("explanation", "")
+    if not isinstance(sql, str) or not sql.strip():
+        raise ValueError("The model returned no usable SQL.")
+    return {
+        "mode": "queries",
+        "language": lang,
+        "items": [
+            {
+                "sub_question": original_question.strip(),
+                "sql": sql.strip(),
+                "explanation": str(explanation).strip(),
+            }
+        ],
+    }
+
+
+def analyze_and_generate_queries(
+    question: str,
+    schema_text: str,
+    *,
+    dialect: str = "PostgreSQL",
+    language: str = "en",
+) -> dict:
+    """Analyze a multilingual/multi-question prompt and return clarify or SQL plan."""
+    from groq import Groq
+    from services.config import sync_groq_env_from_secrets
+
+    sync_groq_env_from_secrets()
+    client = Groq()
+    system_prompt = build_intelligent_system_prompt(
+        schema_text,
+        dialect=dialect,
+        language=language,
+    )
+    completion = client.chat.completions.create(
+        model=MODEL,
+        temperature=0,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": question},
+        ],
+    )
+    return parse_intelligent_reply(
+        completion.choices[0].message.content or "",
+        original_question=question,
+        default_language=language,
+    )
+
+
+def correct_sql_with_error(
+    question: str,
+    failed_sql: str,
+    error_hint: str,
+    schema_text: str,
+    *,
+    dialect: str = "PostgreSQL",
+    language: str = "en",
+) -> dict:
+    """Ask Groq to repair a failed read-only SQL query using a sanitized DB error hint."""
+    from groq import Groq
+    from services.ai_intelligence import language_display_name
+    from services.config import sync_groq_env_from_secrets
+
+    sync_groq_env_from_secrets()
+    client = Groq()
+    lang_name = language_display_name(language)
+    system_prompt = (
+        f"You fix failed read-only {dialect} SELECT queries.\n\n"
+        f"{schema_text}\n\n"
+        "Rules:\n"
+        "- Return exactly ONE valid read-only SELECT statement using ONLY the schema above.\n"
+        f"- Write the explanation in {lang_name}.\n"
+        'Reply with JSON only: {"answerable": true, "sql": "...", "explanation": "..."}'
+    )
+    user_msg = (
+        f"Original question: {question}\n"
+        f"Failed SQL: {failed_sql}\n"
+        f"Database error: {error_hint}\n"
+        "Provide a corrected read-only SELECT query."
+    )
+    completion = client.chat.completions.create(
+        model=MODEL,
+        temperature=0,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_msg},
+        ],
+    )
+    return parse_reply(completion.choices[0].message.content or "")

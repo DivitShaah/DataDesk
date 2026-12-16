@@ -30,8 +30,14 @@ from services.connection_service import (
     test_postgres_connection,
     update_selected_tables,
 )
+from backend import SCHEMA_TEXT
 from services.query_execution import MAX_RETURNED_ROWS
-from services.query_service import process_custom_postgres_question, process_question
+from services.query_service import (
+    process_custom_postgres_question,
+    process_intelligent_question,
+)
+from services.sql_generation import generate_sql_demo
+from services.sql_validation import ALLOWED_TABLES
 from services.supabase_client import SupabaseConfigError
 from ui.shared import render_outcome, section_heading, show_error
 
@@ -140,24 +146,55 @@ def _render_presentation_demo_workspace(
     with st.container(key="generate"):
         if st.button("Generate SQL", key="pres_generate_btn", type="primary"):
             with st.spinner("Generating query"):
-                outcome = process_question(
+                outcome = process_intelligent_question(
                     st.session_state["pres_question"],
                     company_engine_factory,
+                    schema_text=SCHEMA_TEXT,
+                    allowed_tables=ALLOWED_TABLES,
+                    dialect="PostgreSQL",
+                    max_rows=MAX_RETURNED_ROWS,
+                    fallback_generator=generate_sql_demo,
                 )
             st.session_state["pres_outcome"] = outcome
-            if outcome.get("status") != "empty":
-                df = outcome.get("df")
+            if outcome.get("status") not in ("empty", "clarify"):
+                results = outcome.get("results") or []
+                total_rows = (
+                    sum(len(r["df"]) for r in results if r.get("df") is not None)
+                    if results
+                    else (len(outcome["df"]) if outcome.get("df") is not None else 0)
+                )
+                log_status = (
+                    "ok"
+                    if outcome.get("status") == "partial"
+                    else str(outcome.get("status", "api_error"))
+                )
                 record_query_log(
                     workspace_type="presentation_demo",
-                    status=str(outcome.get("status", "api_error")),
+                    status=log_status,
                     question=str(st.session_state["pres_question"]),
                     generated_sql=str(outcome.get("sql", "")),
-                    row_count=len(df) if df is not None else 0,
-                    error_code=str(outcome.get("status", "")) if outcome.get("status") != "ok" else "",
+                    row_count=total_rows,
+                    error_code=log_status if log_status != "ok" else "",
                     user_id=verified_user.user_id,
                 )
 
-    render_outcome(st.session_state["pres_outcome"], row_cap=MAX_RETURNED_ROWS)
+    chosen_pres_clarify = render_outcome(
+        st.session_state["pres_outcome"],
+        row_cap=MAX_RETURNED_ROWS,
+        clarify_key_prefix="pres_clarify",
+    )
+    if chosen_pres_clarify:
+        st.session_state["pres_question"] = chosen_pres_clarify
+        st.session_state["pres_outcome"] = process_intelligent_question(
+            chosen_pres_clarify,
+            company_engine_factory,
+            schema_text=SCHEMA_TEXT,
+            allowed_tables=ALLOWED_TABLES,
+            dialect="PostgreSQL",
+            max_rows=MAX_RETURNED_ROWS,
+            fallback_generator=generate_sql_demo,
+        )
+        st.rerun()
 
     st.divider()
     with st.expander("Database tables (23 Tables)", expanded=False):
@@ -343,20 +380,56 @@ def _render_customer_query_workspace(verified_user: AuthenticatedUser) -> None:
                         max_rows=MAX_RETURNED_ROWS,
                     )
                 st.session_state["cust_outcome"] = outcome
-                if outcome.get("status") != "empty":
-                    df = outcome.get("df")
+                if outcome.get("status") not in ("empty", "clarify"):
+                    results = outcome.get("results") or []
+                    total_rows = (
+                        sum(len(r["df"]) for r in results if r.get("df") is not None)
+                        if results
+                        else (len(outcome["df"]) if outcome.get("df") is not None else 0)
+                    )
+                    log_status = (
+                        "ok"
+                        if outcome.get("status") == "partial"
+                        else str(outcome.get("status", "api_error"))
+                    )
                     record_query_log(
                         workspace_type="customer_postgres",
-                        status=str(outcome.get("status", "api_error")),
+                        status=log_status,
                         question=str(st.session_state["cust_question"]),
                         generated_sql=str(outcome.get("sql", "")),
-                        row_count=len(df) if df is not None else 0,
-                        error_code=str(outcome.get("status", "")) if outcome.get("status") != "ok" else "",
+                        row_count=total_rows,
+                        error_code=log_status if log_status != "ok" else "",
                         user_id=verified_user.user_id,
                         connection_id=active_conn.id,
                     )
 
-        render_outcome(st.session_state["cust_outcome"], row_cap=MAX_RETURNED_ROWS)
+        chosen_cust_clarify = render_outcome(
+            st.session_state["cust_outcome"],
+            row_cap=MAX_RETURNED_ROWS,
+            clarify_key_prefix="cust_clarify",
+        )
+        if chosen_cust_clarify:
+            st.session_state["cust_question"] = chosen_cust_clarify
+            schema_prompt = format_schema_for_prompt(
+                active_conn.cached_schema,
+                permitted_tables,
+            )
+
+            def _tenant_engine_factory_rerun():
+                _, engine = get_owned_connection_engine(
+                    user_id=verified_user.user_id,
+                    connection_id=active_conn.id,
+                )
+                return engine
+
+            st.session_state["cust_outcome"] = process_custom_postgres_question(
+                chosen_cust_clarify,
+                _tenant_engine_factory_rerun,
+                schema_text=schema_prompt,
+                allowed_tables=frozenset(permitted_tables),
+                max_rows=MAX_RETURNED_ROWS,
+            )
+            st.rerun()
 
         st.divider()
         with st.expander("Permitted Schema Reference", expanded=False):

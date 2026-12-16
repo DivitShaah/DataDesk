@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NL2SQL.ai — Sign in</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cg transform='rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
+<style>
+html,body{background:#000000 !important;color:#ffffff;height:100%}
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#000000;--text:#ffffff;--muted:#a4a4a8;--border:rgba(255,255,255,.16);--border-soft:rgba(255,255,255,.10);
+  --card-bg:rgba(12,12,15,.82);
+}
+body{font-family:"Inter",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;overflow-x:hidden}
+a{color:inherit;text-decoration:none}
+button,input{font-family:inherit;color:inherit}
+
+.grain{position:fixed;inset:0;z-index:100;pointer-events:none;opacity:0}
+.stage{position:relative;min-height:100vh;min-height:100dvh;display:grid;grid-template-columns:1.22fr .95fr;background:#000}
+
+/* Left visual + editorial pitch */
+.left{position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:28px 40px 44px;min-height:100vh}
+.left video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:1;z-index:0}
+.left::after{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(0,0,0,.35) 0%,rgba(0,0,0,.15) 42%,rgba(0,0,0,.78) 100%);pointer-events:none}
+.left-top,.left-bottom{position:relative;z-index:2}
+.left-top{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.logo{display:inline-flex;align-items:center;gap:9px;font-size:16px;font-weight:600;letter-spacing:-.03em;color:#fff}
+.logo svg{width:22px;height:22px}
+.logo-suffix{font-weight:400}
+.back-link{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;color:#d8d8dc;padding:7px 13px;border-radius:7px;border:1px solid rgba(255,255,255,.16);background:rgba(12,12,14,.45);backdrop-filter:blur(12px);transition:border-color .2s,background .2s,color .2s}
+.back-link:hover{border-color:rgba(255,255,255,.36);background:rgba(255,255,255,.09);color:#fff}
+
+.pitch{max-width:560px}
+.pitch-badge{display:inline-flex;align-items:center;gap:8px;margin-bottom:18px;padding:7px 14px;border-radius:5px;background:linear-gradient(90deg,#6e6e6e 0%,#262626 55%,#0c0c0c 100%);color:#f2f2f2;font-size:12.5px;letter-spacing:-.01em}
+.pitch h2{font-size:clamp(36px,4vw,54px);font-weight:500;letter-spacing:-.045em;line-height:1.06;color:#fff;text-shadow:0 4px 24px rgba(0,0,0,.65)}
+.pitch h2 em{font-family:"Instrument Serif","Times New Roman",Times,serif;font-style:italic;font-weight:400;font-size:1.08em;color:#e0e0e0}
+.pitch p{margin-top:16px;font-size:16px;line-height:1.55;color:#c8c8cc;max-width:440px;text-shadow:0 2px 16px rgba(0,0,0,.85)}
+
+/* Custom NL2SQL.ai 3D AI Mascot positioned asymmetrically in left panel */
+.left-center{position:relative;z-index:2;display:flex;align-items:center;justify-content:flex-end;flex:1;min-height:240px;padding:0 2% 0 0}
+.mascot-stage{position:relative;width:clamp(290px,31vw,410px);aspect-ratio:655/807;display:flex;align-items:center;justify-content:center}
+.mascot-img{width:100%;height:100%;object-fit:contain;display:block;filter:drop-shadow(0 24px 40px rgba(0,0,0,.7));user-select:none;-webkit-user-drag:none}
+
+/* Right floating dark auth card */
+.right{position:relative;z-index:2;display:flex;align-items:center;justify-content:center;padding:24px 32px;background:#040406;border-left:1px solid var(--border-soft)}
+.auth-card{width:100%;max-width:448px;background:rgba(12,12,15,.90);border:1px solid var(--border-soft);border-radius:16px;padding:32px;box-shadow:0 20px 56px rgba(0,0,0,.6)}
+
+.card-title{font-size:32px;font-weight:500;letter-spacing:-.035em;line-height:1.15;color:#fff}
+.card-title em{font-family:"Instrument Serif","Times New Roman",Times,serif;font-style:italic;font-weight:400;font-size:1.08em;color:#d6d6dc}
+.card-sub{margin-top:6px;font-size:14.5px;color:var(--muted);line-height:1.5}
+
+.mode-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:20px 0;padding:4px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--border-soft)}
+.mode-tab{background:transparent;border:none;border-radius:8px;padding:8px 12px;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;transition:background-color .18s,color .18s}
+.mode-tab.active{background:rgba(255,255,255,.12);color:#fff}
+
+.field{margin-bottom:16px}
+.field-label{display:block;font-size:13px;font-weight:500;color:#d8d8dc;margin-bottom:8px;letter-spacing:0}
+.input-wrap{position:relative}
+.input{width:100%;height:44px;background:rgba(6,6,8,.92);border:1px solid var(--border);border-radius:8px;padding:0 12px;font-size:14.5px;color:#fff;outline:none;transition:border-color .18s,box-shadow .18s}
+.input--pw{padding-right:44px}
+.input::placeholder{color:#6e6e74}
+.input:focus{border-color:rgba(255,255,255,.55);box-shadow:0 0 0 3px rgba(255,255,255,.08)}
+.reveal{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:32px;height:32px;border:none;background:transparent;color:#9a9aa0;cursor:pointer;display:grid;place-items:center;border-radius:6px}
+.reveal:hover{color:#fff;background:rgba(255,255,255,.06)}
+.reveal svg{width:16px;height:16px}
+
+.options-row{display:flex;align-items:center;justify-content:space-between;margin:6px 0 18px;font-size:13px}
+.text-link{color:#d8d8dc;font-weight:500;cursor:pointer;background:none;border:none;padding:0}
+.text-link:hover{color:#fff;text-decoration:underline;text-underline-offset:3px}
+
+.btn-submit{position:relative;width:100%;height:44px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:14.5px;font-weight:500;letter-spacing:0;cursor:pointer;background:#f4f4f6;color:#111113;border:1px solid #f4f4f6;transition:background-color .18s,border-color .18s,transform .15s}
+.btn-submit:hover:not(:disabled){background:#ffffff;border-color:#ffffff}
+.btn-submit:active:not(:disabled){transform:translateY(1px)}
+.btn-submit:disabled{opacity:.6;cursor:not-allowed}
+.btn-submit svg{width:15px;height:15px}
+
+.oauth-divider{display:flex;align-items:center;gap:12px;margin:18px 0 14px;color:#787880;font-size:11.5px;font-weight:600;letter-spacing:.06em}
+.oauth-divider::before,.oauth-divider::after{content:"";flex:1;height:1px;background:var(--border-soft)}
+.oauth-stack{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.btn-oauth{height:42px;border-radius:8px;border:1px solid var(--border);background:rgba(255,255,255,.04);color:#f4f4f6;font-size:13.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;transition:background-color .18s,border-color .18s}
+.btn-oauth:hover:not(:disabled){background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.32)}
+.btn-oauth:disabled{opacity:.55;cursor:not-allowed}
+.btn-oauth svg{width:16px;height:16px;flex-shrink:0}
+
+.feedback{margin-bottom:14px}
+.error-box{background:rgba(190,55,45,.15);border:1px solid rgba(255,115,105,.45);border-radius:9px;padding:11px 13px;color:#ffd5d1;font-size:13.5px;line-height:1.45}
+.ok-box{background:rgba(60,180,120,.15);border:1px solid rgba(90,220,150,.4);border-radius:9px;padding:11px 13px;color:#d6ffe7;font-size:13.5px;line-height:1.45}
+
+.card-foot{margin-top:20px;text-align:center;font-size:13.5px;color:var(--muted)}
+.card-foot button{color:#fff;font-weight:600;text-decoration:underline;text-underline-offset:3px;background:none;border:none;cursor:pointer;margin-left:4px}
+.hidden{display:none!important}
+
+/* Entrance animation */
+.anim{animation:rise .7s cubic-bezier(.16,1,.3,1) both;animation-delay:var(--d,0s)}
+@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.anim{animation:none!important}}
+
+@media (max-width:900px){
+  html,body{height:auto;overflow-y:auto}
+  .stage{grid-template-columns:1fr}
+  .left{min-height:280px;padding:20px 20px 28px}
+  .left-center{display:none}
+  .pitch h2{font-size:30px}
+  .pitch p{font-size:14.5px}
+  .right{border-left:none;border-top:1px solid var(--border-soft);padding:24px 16px 40px}
+  .auth-card{padding:26px 20px;border-radius:18px}
+  .input{font-size:16px}
+}
+</style>
+</head>
+<body style="background:#000;color:#fff">
+<div class="grain"></div>
+<div class="stage">
+  <!-- LEFT: Ambient video + editorial pitch -->
+  <section class="left" aria-label="NL2SQL.ai Overview">
+    <video autoplay muted loop playsinline preload="auto" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video>
+    <div class="left-top anim" style="--d:.04s">
+      <a class="logo" href="/" aria-label="NL2SQL.ai">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><g transform="rotate(-30 12 12)"><circle cx="7.3" cy="3.2" r="1.45"/><rect x="5.5" y="4.7" width="3.6" height="14.6" rx="1.8"/><rect x="14.9" y="4.7" width="3.6" height="14.6" rx="1.8"/><circle cx="16.7" cy="20.8" r="1.45"/></g></svg>
+        <span>NL2SQL<span class="logo-suffix">.ai</span></span>
+      </a>
+      <a class="back-link" href="/">← Back to Home</a>
+    </div>
+
+    <div class="left-center anim" style="--d:.16s" aria-hidden="true">
+      <div class="mascot-stage" id="mascot-stage">
+        <img class="mascot-img" src="/assets/mascot.png?v=3" alt="">
+      </div>
+    </div>
+
+    <div class="left-bottom">
+      <div class="pitch">
+        <h2 class="anim" style="--d:.16s">Ask in plain English.<br>Ship <em>verified SQL</em> fast</h2>
+        <p class="anim" style="--d:.24s">Connect PostgreSQL or Supabase databases with encrypted credentials, AST-validated read-only queries, and multi-lingual intelligence.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: Floating dark auth card -->
+  <section class="right">
+    <div class="auth-card anim" style="--d:.10s">
+      <h1 class="card-title" id="auth-heading">Sign in to <em>NL2SQL.ai</em></h1>
+      <p class="card-sub" id="auth-sub">Open your database workspace</p>
+
+      <div class="mode-tabs" role="tablist">
+        <button type="button" class="mode-tab active" data-mode="login">Sign In</button>
+        <button type="button" class="mode-tab" data-mode="signup">Start Free</button>
+        <button type="button" class="mode-tab" data-mode="reset">Reset Key</button>
+      </div>
+
+      <div id="auth-feedback" class="feedback"></div>
+
+      <!-- LOGIN FORM -->
+      <form id="form-login">
+        <div class="field">
+          <label class="field-label" for="login-email">Email address</label>
+          <input class="input" id="login-email" type="email" autocomplete="email" required placeholder="you@company.com">
+        </div>
+        <div class="field">
+          <label class="field-label" for="login-password">Password</label>
+          <div class="input-wrap">
+            <input class="input input--pw" id="login-password" type="password" autocomplete="current-password" required placeholder="Enter your password">
+            <button type="button" class="reveal" data-target="login-password" aria-label="Show password">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="options-row">
+          <span class="muted" style="font-size:12.5px;color:#8e8e94">Server-verified session</span>
+          <button type="button" class="text-link" id="to-reset-link">Forgot password?</button>
+        </div>
+        <button type="submit" class="btn-submit" id="login-submit">
+          <span>Sign In</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        </button>
+      </form>
+
+      <!-- SIGN UP FORM -->
+      <form id="form-signup" class="hidden">
+        <div class="field">
+          <label class="field-label" for="signup-name">Full name</label>
+          <input class="input" id="signup-name" type="text" autocomplete="name" placeholder="Alex Rivera">
+        </div>
+        <div class="field">
+          <label class="field-label" for="signup-email">Work email</label>
+          <input class="input" id="signup-email" type="email" autocomplete="email" required placeholder="you@company.com">
+        </div>
+        <div class="field">
+          <label class="field-label" for="signup-password">Password (minimum 8 characters)</label>
+          <div class="input-wrap">
+            <input class="input input--pw" id="signup-password" type="password" autocomplete="new-password" required minlength="8" placeholder="Create a strong password">
+            <button type="button" class="reveal" data-target="signup-password" aria-label="Show password">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:18px">
+          <label class="field-label" for="signup-confirm">Confirm password</label>
+          <input class="input" id="signup-confirm" type="password" autocomplete="new-password" required minlength="8" placeholder="Repeat password">
+        </div>
+        <button type="submit" class="btn-submit" id="signup-submit">
+          <span>Create Account</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        </button>
+      </form>
+
+      <!-- RESET PASSWORD FORM -->
+      <form id="form-reset" class="hidden">
+        <div class="field" style="margin-bottom:18px">
+          <label class="field-label" for="reset-email">Registered email</label>
+          <input class="input" id="reset-email" type="email" autocomplete="email" required placeholder="you@company.com">
+        </div>
+        <button type="submit" class="btn-submit" id="reset-submit">
+          <span>Send Reset Link</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        </button>
+      </form>
+
+      <div id="oauth-section">
+        <div class="oauth-divider"><span>OR</span></div>
+        <div class="oauth-stack">
+          <button type="button" class="btn-oauth" id="oauth-google-btn">
+            <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+            <span>Google</span>
+          </button>
+          <button type="button" class="btn-oauth" id="oauth-apple-btn">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/></svg>
+            <span>Apple</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card-foot" id="card-foot">
+        Don&#8217;t have an account? <button type="button" id="foot-switch-btn">Start Free</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(function(){
+  function esc(v){
+    return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  }
+  function setTokens(access, refresh){
+    if(access) localStorage.setItem("nl2sql_access_token", access); else localStorage.removeItem("nl2sql_access_token");
+    if(refresh) localStorage.setItem("nl2sql_refresh_token", refresh); else localStorage.removeItem("nl2sql_refresh_token");
+  }
+
+  // Handle Supabase OAuth / email-confirmation callbacks (?code=... or #access_token=...)
+  var params = new URLSearchParams(window.location.search);
+  var authCode = params.get("code");
+  if(authCode){
+    fetch("/api/auth/oauth/exchange", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({code: authCode})
+    }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
+      .then(function(res){
+        if(res.ok && res.d && res.d.user){
+          setTokens(res.d.user.access_token, res.d.user.refresh_token || "");
+          window.location.href = "/workspace";
+        } else {
+          var fb = document.getElementById("auth-feedback");
+          if(fb) fb.innerHTML = '<div class="error-box">'+esc((res.d && res.d.error) || "Could not complete sign-in.")+'</div>';
+        }
+      }).catch(function(){});
+  } else if(window.location.hash && window.location.hash.length > 1){
+    var hp = new URLSearchParams(window.location.hash.slice(1));
+    var hashToken = hp.get("access_token");
+    var hashRefresh = hp.get("refresh_token") || "";
+    var hashErr = hp.get("error_description") || hp.get("error");
+    if(hashToken){
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      fetch("/api/auth/session", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({access_token: hashToken, refresh_token: hashRefresh})
+      }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+        if(d && d.user){
+          setTokens(d.user.access_token, d.user.refresh_token || "");
+          window.location.href = "/workspace";
+        }
+      }).catch(function(){});
+    } else if(hashErr){
+      setTimeout(function(){
+        var fb = document.getElementById("auth-feedback");
+        if(fb) fb.innerHTML = '<div class="error-box">'+esc(hashErr.replace(/\+/g, " "))+'</div>';
+      }, 0);
+    }
+  } else {
+    // Check existing session (header token or HttpOnly cookie) -> stay logged in across refreshes
+    var existingToken = localStorage.getItem("nl2sql_access_token") || "";
+    var hdrs = existingToken ? {"Authorization": "Bearer " + existingToken, "X-Refresh-Token": localStorage.getItem("nl2sql_refresh_token") || ""} : {};
+    fetch("/api/auth/me", {headers: hdrs})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(d){
+        if(d && d.user){
+          setTokens(d.user.access_token, d.user.refresh_token || "");
+          window.location.href = "/workspace";
+        }
+      }).catch(function(){});
+  }
+
+  var modeMeta = {
+    login: { h: 'Sign in to <em>NL2SQL.ai</em>', s: 'Open your database workspace', f: 'Don&#8217;t have an account? <button type="button" id="foot-switch-btn">Start Free</button>', next: 'signup' },
+    signup: { h: 'Create <em>account</em>', s: 'Start free and connect PostgreSQL or Supabase', f: 'Already have an account? <button type="button" id="foot-switch-btn">Sign In</button>', next: 'login' },
+    reset: { h: 'Reset <em>password</em>', s: 'Enter your email to receive a recovery link', f: 'Remembered your password? <button type="button" id="foot-switch-btn">Sign In</button>', next: 'login' }
+  };
+
+  function setMode(mode){
+    if(!modeMeta[mode]) mode = "login";
+    document.querySelectorAll(".mode-tab").forEach(function(b){ b.classList.toggle("active", b.dataset.mode === mode); });
+    ["login","signup","reset"].forEach(function(m){ document.getElementById("form-"+m).classList.toggle("hidden", m !== mode); });
+    document.getElementById("auth-heading").innerHTML = modeMeta[mode].h;
+    document.getElementById("auth-sub").textContent = modeMeta[mode].s;
+    document.getElementById("card-foot").innerHTML = modeMeta[mode].f;
+    document.getElementById("auth-feedback").innerHTML = "";
+    var sw = document.getElementById("foot-switch-btn");
+    if(sw) sw.addEventListener("click", function(){ setMode(modeMeta[mode].next); });
+  }
+
+  document.querySelectorAll(".mode-tab").forEach(function(b){
+    b.addEventListener("click", function(){ setMode(b.dataset.mode); });
+  });
+  document.getElementById("to-reset-link").addEventListener("click", function(){ setMode("reset"); });
+
+  document.querySelectorAll(".reveal").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var input = document.getElementById(btn.dataset.target);
+      var show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    });
+  });
+
+  document.getElementById("form-login").addEventListener("submit", async function(e){
+    e.preventDefault();
+    var fb = document.getElementById("auth-feedback"); fb.innerHTML = "";
+    var btn = document.getElementById("login-submit"); btn.disabled = true;
+    try{
+      var res = await fetch("/api/auth/login", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          email: document.getElementById("login-email").value,
+          password: document.getElementById("login-password").value
+        })
+      });
+      var data = await res.json().catch(function(){return {};});
+      if(!res.ok || !data.user){
+        fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign in failed.")+'</div>';
+      } else {
+        setTokens(data.user.access_token, data.user.refresh_token || "");
+        window.location.href = "/workspace";
+      }
+    } finally { btn.disabled = false; }
+  });
+
+  document.getElementById("form-signup").addEventListener("submit", async function(e){
+    e.preventDefault();
+    var fb = document.getElementById("auth-feedback"); fb.innerHTML = "";
+    var pw = document.getElementById("signup-password").value;
+    if(pw !== document.getElementById("signup-confirm").value){
+      fb.innerHTML = '<div class="error-box">Passwords do not match.</div>'; return;
+    }
+    var btn = document.getElementById("signup-submit"); btn.disabled = true;
+    try{
+      var res = await fetch("/api/auth/signup", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          full_name: document.getElementById("signup-name").value,
+          email: document.getElementById("signup-email").value,
+          password: pw
+        })
+      });
+      var data = await res.json().catch(function(){return {};});
+      if(!res.ok){
+        fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign up failed.")+'</div>';
+      } else if(data.user){
+        setTokens(data.user.access_token, data.user.refresh_token || "");
+        window.location.href = "/workspace";
+      } else {
+        fb.innerHTML = '<div class="ok-box">Account created. Check your inbox to verify your email before logging in.</div>';
+      }
+    } finally { btn.disabled = false; }
+  });
+
+  document.getElementById("form-reset").addEventListener("submit", async function(e){
+    e.preventDefault();
+    var fb = document.getElementById("auth-feedback"); fb.innerHTML = "";
+    var btn = document.getElementById("reset-submit"); btn.disabled = true;
+    try{
+      var res = await fetch("/api/auth/reset-password", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ email: document.getElementById("reset-email").value })
+      });
+      var data = await res.json().catch(function(){return {};});
+      fb.innerHTML = res.ok
+        ? '<div class="ok-box">'+esc(data.message || "Reset link sent.")+'</div>'
+        : '<div class="error-box">'+esc(data.error || "Reset failed.")+'</div>';
+    } finally { btn.disabled = false; }
+  });
+
+  async function startOAuth(provider){
+    var fb = document.getElementById("auth-feedback"); fb.innerHTML = "";
+    var res = await fetch("/api/auth/oauth/" + provider);
+    var data = await res.json().catch(function(){return {};});
+    if(!res.ok || !data.url){
+      fb.innerHTML = '<div class="error-box">'+esc(data.error || ("Could not start " + provider + " sign-in."))+'</div>';
+      return;
+    }
+    window.location.href = data.url;
+  }
+  document.getElementById("oauth-google-btn").addEventListener("click", function(){ startOAuth("google"); });
+  document.getElementById("oauth-apple-btn").addEventListener("click", function(){ startOAuth("apple"); });
+
+  setMode(params.get("mode") || "login");
+})();
+</script>
+</body>
+</html>

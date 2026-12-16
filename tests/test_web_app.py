@@ -1,0 +1,246 @@
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from starlette.requests import Request
+
+import web_app
+from services.admin_service import AdminAuthorizationError
+from services.auth_service import AuthenticatedUser
+
+
+def _run(coro):
+    """Drive an async Starlette handler synchronously without OS event-loop IOCP."""
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration as exc:
+        return exc.value
+
+
+def _make_request(
+    method: str,
+    path: str,
+    *,
+    json_body: dict | None = None,
+    headers: dict[str, str] | None = None,
+    path_params: dict[str, str] | None = None,
+) -> Request:
+    raw_headers = [
+        (k.lower().encode("latin-1"), v.encode("latin-1"))
+        for k, v in (headers or {}).items()
+    ]
+    body_bytes = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "headers": raw_headers,
+        "path_params": path_params or {},
+        "client": ("127.0.0.1", 12345),
+    }
+    return Request(scope, receive=receive)
+
+
+class WebAppTests(unittest.TestCase):
+    def test_landing_page_preserves_exact_vesper_structure_and_assets(self):
+        res = _run(web_app.page_landing(_make_request("GET", "/")))
+        self.assertEqual(res.status_code, 200)
+        html = res.body.decode("utf-8")
+        self.assertIn("background: #000000 !important", html)
+        self.assertIn("Instrument Serif", html)
+        self.assertIn(
+            "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4",
+            html,
+        )
+        self.assertIn('class="grain"', html)
+        self.assertIn('class="hero-photo"', html)
+        self.assertIn('class="stats"', html)
+        self.assertIn("Live <em>Public Demo</em>", html)
+        self.assertIn("/login?mode=signup", html)
+
+    def test_app_page_and_health_endpoint(self):
+        login_res = _run(web_app.page_login(_make_request("GET", "/login")))
+        self.assertEqual(login_res.status_code, 200)
+        self.assertIn("Sign in to <em>NL2SQL.ai</em>", login_res.body.decode("utf-8"))
+
+        ws_res = _run(web_app.page_workspace(_make_request("GET", "/workspace")))
+        self.assertEqual(ws_res.status_code, 200)
+        ws_html = ws_res.body.decode("utf-8")
+        self.assertIn("Database <em>Workspace</em>", ws_html)
+        self.assertIn("Admin <em>Control</em>", ws_html)
+
+        hist_unauth = _run(web_app.api_workspace_history(_make_request("GET", "/api/workspace/history")))
+        self.assertEqual(hist_unauth.status_code, 401)
+
+        health_res = _run(web_app.api_health(_make_request("GET", "/api/health")))
+        self.assertEqual(health_res.status_code, 200)
+        payload = json.loads(health_res.body.decode("utf-8"))
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(len(payload["demo_schema"]), 3)
+        self.assertEqual(len(payload["company_tables"]), 23)
+
+    def test_public_demo_query_multi_question_clarify_and_block(self):
+        with (
+            patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False),
+            patch("web_app.is_supabase_admin_configured", return_value=False),
+        ):
+            ok_res = _run(
+                web_app.api_demo_query(
+                    _make_request(
+                        "POST",
+                        "/api/demo/query",
+                        json_body={
+                            "question": "Show the top 5 employees with the highest salary and average salary in each department"
+                        },
+                    )
+                )
+            )
+            self.assertEqual(ok_res.status_code, 200)
+            ok_data = json.loads(ok_res.body.decode("utf-8"))
+            self.assertEqual(ok_data["status"], "ok")
+            self.assertEqual(len(ok_data["results"]), 2)
+
+            clarify_res = _run(
+                web_app.api_demo_query(
+                    _make_request(
+                        "POST",
+                        "/api/demo/query",
+                        json_body={"question": "show top performers"},
+                    )
+                )
+            )
+            self.assertEqual(json.loads(clarify_res.body.decode("utf-8"))["status"], "clarify")
+
+            blocked_res = _run(
+                web_app.api_demo_query(
+                    _make_request(
+                        "POST",
+                        "/api/demo/query",
+                        json_body={"question": "delete an employee"},
+                    )
+                )
+            )
+            self.assertEqual(json.loads(blocked_res.body.decode("utf-8"))["status"], "blocked")
+
+    def test_auth_me_requires_bearer_token_and_presentation_enforces_demo_role(self):
+        unauth = _run(web_app.api_auth_me(_make_request("GET", "/api/auth/me")))
+        self.assertEqual(unauth.status_code, 401)
+
+        normal_user = AuthenticatedUser(
+            user_id="u-1",
+            email="user@example.com",
+            full_name="Normal",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="",
+        )
+        with patch("web_app.verify_session", return_value=normal_user):
+            forbidden = _run(
+                web_app.api_presentation_query(
+                    _make_request(
+                        "POST",
+                        "/api/workspace/presentation/query",
+                        headers={"Authorization": "Bearer tok"},
+                        json_body={"question": "top 5 salaries"},
+                    )
+                )
+            )
+        self.assertEqual(forbidden.status_code, 403)
+
+    def test_admin_endpoint_enforces_server_side_rbac(self):
+        with patch(
+            "web_app.get_admin_overview",
+            side_effect=AdminAuthorizationError("Administrator privileges are required."),
+        ):
+            res = _run(
+                web_app.api_admin_overview(
+                    _make_request(
+                        "GET",
+                        "/api/admin/overview",
+                        headers={"Authorization": "Bearer not-admin"},
+                    )
+                )
+            )
+        self.assertEqual(res.status_code, 403)
+
+    def test_not_found_returns_themed_404_page_and_json_for_api(self):
+        html_res = _run(web_app.page_not_found(_make_request("GET", "/does-not-exist"), Exception("404")))
+        self.assertEqual(html_res.status_code, 404)
+        html_body = html_res.body.decode("utf-8")
+        self.assertIn("404", html_body)
+        self.assertIn("NL2SQL", html_body)
+        self.assertIn("hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4", html_body)
+
+        api_res = _run(web_app.page_not_found(_make_request("GET", "/api/does-not-exist"), Exception("404")))
+        self.assertEqual(api_res.status_code, 404)
+        self.assertEqual(json.loads(api_res.body.decode("utf-8"))["error"], "Not found.")
+
+    def test_export_excel_endpoint_returns_valid_xlsx(self):
+        res = _run(
+            web_app.api_export_excel(
+                _make_request(
+                    "POST",
+                    "/api/export/excel",
+                    json_body={
+                        "columns": ["name", "salary"],
+                        "rows": [{"name": "Alice", "salary": 120000}],
+                        "sql": "SELECT name, salary FROM employees LIMIT 1;",
+                        "filename": "top_salaries",
+                    },
+                )
+            )
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("spreadsheetml.sheet", res.headers["content-type"])
+        self.assertIn('filename="top_salaries.xlsx"', res.headers["content-disposition"])
+        self.assertTrue(res.body.startswith(b"PK"))
+
+    def test_oauth_provider_validation_and_session_cookie_persistence(self):
+        req_bad = _make_request("GET", "/api/auth/oauth/github")
+        req_bad.path_params["provider"] = "github"
+        bad = _run(web_app.api_auth_oauth_start(req_bad))
+        self.assertEqual(bad.status_code, 400)
+
+        with patch("web_app.get_oauth_url", return_value="https://example.supabase.co/auth/v1/authorize?provider=google"):
+            req_ok = _make_request("GET", "/api/auth/oauth/google")
+            req_ok.path_params["provider"] = "google"
+            ok = _run(web_app.api_auth_oauth_start(req_ok))
+            self.assertEqual(ok.status_code, 200)
+            self.assertIn("provider=google", json.loads(ok.body.decode("utf-8"))["url"])
+
+        user = AuthenticatedUser(
+            user_id="u-1",
+            email="user@example.com",
+            full_name="Test",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="acc-123",
+            refresh_token="ref-456",
+        )
+        with patch("web_app.login", return_value=user):
+            login_res = _run(
+                web_app.api_auth_login(
+                    _make_request("POST", "/api/auth/login", json_body={"email": "user@example.com", "password": "secret"})
+                )
+            )
+            self.assertEqual(login_res.status_code, 200)
+            set_cookie_headers = [v.decode("latin-1") for k, v in login_res.raw_headers if k == b"set-cookie"]
+            self.assertTrue(any("nl2sql_access_token=acc-123" in c and "HttpOnly" in c for c in set_cookie_headers))
+
+
+if __name__ == "__main__":
+    unittest.main()

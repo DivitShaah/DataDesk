@@ -1,4 +1,7 @@
 """PostgreSQL AST validation for generated read-only queries."""
+
+import re
+
 from sqlglot import ErrorLevel, exp, parse, tokenize
 from sqlglot.errors import ParseError, TokenError
 from sqlglot.tokens import TokenType
@@ -214,3 +217,30 @@ def is_read_only_select(
     except SQLValidationError:
         return False
     return True
+
+
+_CLAUSE_BREAK_RE = re.compile(
+    r"\s+(?=(?:FROM|LEFT\s+OUTER\s+JOIN|RIGHT\s+OUTER\s+JOIN|FULL\s+OUTER\s+JOIN|"
+    r"LEFT\s+JOIN|RIGHT\s+JOIN|FULL\s+JOIN|INNER\s+JOIN|CROSS\s+JOIN|JOIN|"
+    r"WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|OFFSET|UNION(?:\s+ALL)?)\b)",
+    re.IGNORECASE,
+)
+
+
+def format_sql_for_display(sql: str) -> str:
+    """Format a SQL query so each major clause starts on its own line."""
+    raw = (sql or "").strip()
+    if not raw:
+        return ""
+    # Collapse internal runs of whitespace outside single-quoted literals.
+    parts = re.split(r"('(?:''|[^'])*')", raw)
+    normalized_parts = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            normalized_parts.append(part)
+        else:
+            collapsed = re.sub(r"\s+", " ", part)
+            normalized_parts.append(_CLAUSE_BREAK_RE.sub("\n", collapsed))
+    formatted = "".join(normalized_parts).strip()
+    lines = [line.strip() for line in formatted.splitlines() if line.strip()]
+    return "\n".join(lines)

@@ -1,0 +1,864 @@
+"""Starlette + Uvicorn web server delivering the custom HTML/CSS/JS frontend and NL2SQL API."""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import decimal
+import logging
+import uuid
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from dotenv import load_dotenv
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.routing import Route
+
+from backend import SCHEMA_TEXT
+from db import create_database_engine
+from services.admin_service import (
+    AdminAuthorizationError,
+    admin_set_user_active,
+    admin_set_user_role,
+    get_admin_overview,
+)
+from services.auth_service import (
+    AuthenticationError,
+    AuthenticatedUser,
+    exchange_oauth_code,
+    get_oauth_url,
+    login,
+    logout,
+    record_query_log,
+    request_password_reset,
+    sign_up,
+    verify_session,
+)
+from services.config import (
+    get_setting,
+    is_supabase_admin_configured,
+    is_supabase_auth_configured,
+    sync_groq_env_from_secrets,
+)
+from services.connection_service import (
+    ConnectionServiceError,
+    delete_user_connection,
+    format_schema_for_prompt,
+    get_owned_connection_engine,
+    list_user_connections,
+    refresh_connection_schema,
+    save_user_connection,
+    test_postgres_connection,
+    update_selected_tables,
+)
+from services.dataset_service import (
+    DatasetServiceError,
+    delete_user_dataset,
+    execute_readonly_sqlite_query,
+    get_owned_dataset_context,
+    list_user_datasets,
+    upload_user_dataset,
+)
+from services.demo_db import DEMO_EXAMPLES, DEMO_MAX_ROWS, DEMO_SCHEMA, create_public_demo_engine
+from services.export_service import (
+    dataframe_to_excel_bytes,
+    recommend_chart_spec,
+    sanitize_filename,
+)
+from services.query_execution import MAX_RETURNED_ROWS
+from services.query_service import (
+    process_custom_postgres_question,
+    process_demo_question,
+    process_intelligent_question,
+)
+from services.security import SlidingWindowRateLimiter
+from services.sql_generation import generate_sql_demo
+from services.sql_validation import ALLOWED_TABLES, format_sql_for_display
+from services.supabase_client import SupabaseConfigError
+
+BASE_DIR = Path(__file__).resolve().parent
+WEB_DIR = BASE_DIR / "web"
+
+load_dotenv(BASE_DIR / ".env")
+sync_groq_env_from_secrets()
+
+logger = logging.getLogger(__name__)
+_DEMO_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=60)
+
+COMPANY_EXAMPLES = [
+    "Show the top 5 employees with the highest salary",
+    "Average salary in each department",
+    "Which departments have no employees",
+    "Employees hired in the last two years",
+]
+
+COMPANY_SCHEMA_SUMMARY = {
+    name: sorted(list(ALLOWED_TABLES))
+    for name in ("tables",)
+}
+
+
+@lru_cache(maxsize=1)
+def _get_demo_engine():
+    return create_public_demo_engine()
+
+
+@lru_cache(maxsize=1)
+def _get_company_engine():
+    return create_database_engine()
+
+
+def _json_safe_value(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, float) and pd.isna(val):
+        return None
+    if hasattr(pd, "isna") and val is pd.NA:
+        return None
+    if isinstance(val, (datetime.datetime, datetime.date, datetime.time)):
+        return val.isoformat()
+    if isinstance(val, decimal.Decimal):
+        return float(val)
+    if isinstance(val, uuid.UUID):
+        return str(val)
+    if isinstance(val, (bytes, bytearray)):
+        return val.decode("utf-8", errors="replace")
+    return val
+
+
+def _serialize_dataframe(df: pd.DataFrame | None) -> dict[str, Any]:
+    if df is None:
+        return {"columns": [], "rows": [], "row_count": 0}
+    columns = [str(c) for c in df.columns]
+    rows = [
+        {col: _json_safe_value(val) for col, val in zip(columns, row)}
+        for row in df.itertuples(index=False, name=None)
+    ]
+    return {"columns": columns, "rows": rows, "row_count": len(rows)}
+
+
+def _serialize_outcome(outcome: dict[str, Any], *, row_cap: int) -> dict[str, Any]:
+    results = []
+    for item in outcome.get("results") or []:
+        df = item.get("df")
+        table_payload = _serialize_dataframe(df)
+        results.append(
+            {
+                "sub_question": item.get("sub_question", ""),
+                "status": item.get("status", "ok"),
+                "sql": format_sql_for_display(item.get("sql", "")),
+                "explanation": item.get("explanation", ""),
+                "summary": item.get("summary", ""),
+                "retries_used": int(item.get("retries_used") or 0),
+                "truncated": table_payload["row_count"] >= row_cap,
+                "row_cap": row_cap,
+                "chart_spec": recommend_chart_spec(table_payload["columns"], table_payload["rows"]),
+                **table_payload,
+            }
+        )
+
+    top_df = outcome.get("df")
+    top_table = _serialize_dataframe(top_df)
+    return {
+        "status": outcome.get("status", "api_error"),
+        "language": outcome.get("language", "en"),
+        "clarifying_question": outcome.get("clarifying_question", ""),
+        "options": list(outcome.get("options") or []),
+        "retry_after": outcome.get("retry_after"),
+        "sql": format_sql_for_display(outcome.get("sql", "")),
+        "explanation": outcome.get("explanation", ""),
+        "summary": outcome.get("summary", ""),
+        "retries_used": int(outcome.get("retries_used") or 0),
+        "truncated": top_table["row_count"] >= row_cap,
+        "row_cap": row_cap,
+        "chart_spec": recommend_chart_spec(top_table["columns"], top_table["rows"]),
+        "results": results,
+        **top_table,
+    }
+
+
+def _extract_bearer_tokens(request: Request) -> tuple[str, str]:
+    auth_header = request.headers.get("authorization", "")
+    access_token = ""
+    if auth_header.lower().startswith("bearer "):
+        access_token = auth_header[7:].strip()
+    if not access_token:
+        access_token = (request.cookies.get("nl2sql_access_token") or "").strip()
+    refresh_token = request.headers.get("x-refresh-token", "").strip()
+    if not refresh_token:
+        refresh_token = (request.cookies.get("nl2sql_refresh_token") or "").strip()
+    return access_token, refresh_token
+
+
+def _set_session_cookies(response: JSONResponse, user: AuthenticatedUser) -> JSONResponse:
+    max_age = 60 * 60 * 24 * 7
+    if user.access_token:
+        response.set_cookie(
+            "nl2sql_access_token",
+            user.access_token,
+            max_age=max_age,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    if user.refresh_token:
+        response.set_cookie(
+            "nl2sql_refresh_token",
+            user.refresh_token,
+            max_age=max_age,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return response
+
+
+def _clear_session_cookies(response: JSONResponse) -> JSONResponse:
+    response.delete_cookie("nl2sql_access_token", path="/")
+    response.delete_cookie("nl2sql_refresh_token", path="/")
+    return response
+
+
+def _require_verified_user(request: Request) -> AuthenticatedUser:
+    access_token, refresh_token = _extract_bearer_tokens(request)
+    if not access_token:
+        raise AuthenticationError("Authentication required. Please sign in.")
+    return verify_session(access_token, refresh_token=refresh_token)
+
+
+def _user_payload(user: AuthenticatedUser) -> dict[str, Any]:
+    return {
+        "user_id": user.user_id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+        "email_verified": user.email_verified,
+        "access_token": user.access_token,
+        "refresh_token": user.refresh_token,
+    }
+
+
+async def page_landing(_request: Request) -> HTMLResponse:
+    return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
+
+
+async def page_login(_request: Request) -> HTMLResponse:
+    return HTMLResponse((WEB_DIR / "login.html").read_text(encoding="utf-8"))
+
+
+async def page_workspace(_request: Request) -> HTMLResponse:
+    return HTMLResponse((WEB_DIR / "workspace.html").read_text(encoding="utf-8"))
+
+
+async def page_app(_request: Request) -> HTMLResponse:
+    return HTMLResponse((WEB_DIR / "workspace.html").read_text(encoding="utf-8"))
+
+
+async def asset_mascot(_request: Request) -> FileResponse:
+    return FileResponse(
+        WEB_DIR / "assets" / "mascot.png",
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+async def page_not_found(request: Request, _exc: Exception) -> HTMLResponse | JSONResponse:
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"error": "Not found."}, status_code=404)
+    return HTMLResponse((WEB_DIR / "404.html").read_text(encoding="utf-8"), status_code=404)
+
+
+async def api_workspace_history(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    if not is_supabase_admin_configured():
+        return JSONResponse({"history": []})
+
+    from services.supabase_client import create_service_client
+
+    svc = create_service_client()
+    resp = (
+        svc.table("query_logs")
+        .select("id, workspace_type, status, row_count, question_preview, generated_sql, created_at")
+        .eq("user_id", user.user_id)
+        .order("created_at", desc=True)
+        .limit(30)
+        .execute()
+    )
+    rows = getattr(resp, "data", None) or []
+    return JSONResponse({"history": rows})
+
+
+async def api_health(_request: Request) -> JSONResponse:
+    return JSONResponse(
+        {
+            "status": "ok",
+            "auth_configured": is_supabase_auth_configured() and is_supabase_admin_configured(),
+            "encryption_configured": bool(get_setting("DB_CREDENTIAL_KEY")),
+            "demo_examples": DEMO_EXAMPLES,
+            "demo_schema": DEMO_SCHEMA,
+            "company_examples": COMPANY_EXAMPLES,
+            "company_tables": sorted(ALLOWED_TABLES),
+        }
+    )
+
+
+async def api_export_excel(request: Request) -> Response:
+    body = await request.json()
+    columns = [str(c) for c in (body.get("columns") or [])][:50]
+    raw_rows = body.get("rows") or []
+    rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
+    sql_text = str(body.get("sql") or "")[:4000]
+    filename = sanitize_filename(str(body.get("filename") or "nl2sql_result")) + ".xlsx"
+    xlsx_bytes = dataframe_to_excel_bytes(columns, rows, sql_text=sql_text)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+async def api_demo_query(request: Request) -> JSONResponse:
+    body = await request.json()
+    question = str(body.get("question") or "")
+    client_host = request.client.host if request.client else "guest"
+    allowed, retry_after = _DEMO_RATE_LIMITER.check_and_consume(client_host)
+    if not allowed:
+        return JSONResponse(
+            {"status": "rate_limited", "retry_after": retry_after},
+            status_code=429,
+        )
+
+    outcome = process_demo_question(question, _get_demo_engine)
+    serialized = _serialize_outcome(outcome, row_cap=DEMO_MAX_ROWS)
+
+    if serialized["status"] not in ("empty", "clarify") and is_supabase_admin_configured():
+        total_rows = (
+            sum(r["row_count"] for r in serialized["results"])
+            if serialized["results"]
+            else serialized["row_count"]
+        )
+        log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
+        record_query_log(
+            workspace_type="public_demo",
+            status=log_status,
+            question=question,
+            generated_sql=serialized.get("sql", ""),
+            row_count=total_rows,
+            error_code=log_status if log_status != "ok" else "",
+        )
+    return JSONResponse(serialized)
+
+
+async def api_auth_signup(request: Request) -> JSONResponse:
+    body = await request.json()
+    try:
+        redirect_url = str(request.base_url).rstrip("/") + "/login"
+        res = sign_up(
+            str(body.get("email") or ""),
+            str(body.get("password") or ""),
+            full_name=str(body.get("full_name") or ""),
+            email_redirect_to=redirect_url,
+        )
+        user = res.get("user")
+        resp = JSONResponse(
+            {
+                "requires_email_verification": bool(res.get("requires_email_verification")),
+                "email": res.get("email"),
+                "user": _user_payload(user) if user is not None else None,
+            }
+        )
+        return _set_session_cookies(resp, user) if user is not None else resp
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_login(request: Request) -> JSONResponse:
+    body = await request.json()
+    try:
+        user = login(str(body.get("email") or ""), str(body.get("password") or ""))
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+
+async def api_auth_logout(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+        logout(user)
+    except AuthenticationError:
+        pass
+    return _clear_session_cookies(JSONResponse({"status": "ok"}))
+
+
+async def api_auth_reset(request: Request) -> JSONResponse:
+    body = await request.json()
+    try:
+        request_password_reset(str(body.get("email") or ""))
+        return JSONResponse(
+            {"message": "If an account exists for that email, a password reset link was sent."}
+        )
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_me(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+
+async def api_auth_session(request: Request) -> JSONResponse:
+    body = await request.json()
+    access_token = str(body.get("access_token") or "").strip()
+    refresh_token = str(body.get("refresh_token") or "").strip()
+    try:
+        user = verify_session(access_token, refresh_token=refresh_token)
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+
+async def api_auth_oauth_start(request: Request) -> JSONResponse:
+    provider = request.path_params["provider"]
+    redirect_to = str(request.base_url).rstrip("/") + "/login"
+    try:
+        url = get_oauth_url(provider, redirect_to=redirect_to)
+        return JSONResponse({"url": url})
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_oauth_exchange(request: Request) -> JSONResponse:
+    body = await request.json()
+    code = str(body.get("code") or "").strip()
+    try:
+        user = exchange_oauth_code(code)
+        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+
+async def api_presentation_query(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    if user.role != "demo":
+        return JSONResponse(
+            {"error": "Presentation Demo workspace requires a demo account."},
+            status_code=403,
+        )
+
+    body = await request.json()
+    question = str(body.get("question") or "")
+    outcome = process_intelligent_question(
+        question,
+        _get_company_engine,
+        schema_text=SCHEMA_TEXT,
+        allowed_tables=ALLOWED_TABLES,
+        dialect="PostgreSQL",
+        max_rows=MAX_RETURNED_ROWS,
+        fallback_generator=generate_sql_demo,
+    )
+    serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    if serialized["status"] not in ("empty", "clarify"):
+        total_rows = (
+            sum(r["row_count"] for r in serialized["results"])
+            if serialized["results"]
+            else serialized["row_count"]
+        )
+        log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
+        record_query_log(
+            workspace_type="presentation_demo",
+            status=log_status,
+            question=question,
+            generated_sql=serialized.get("sql", ""),
+            row_count=total_rows,
+            error_code=log_status if log_status != "ok" else "",
+            user_id=user.user_id,
+        )
+    return JSONResponse(serialized)
+
+
+async def api_connections_list(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    conns = list_user_connections(user.user_id)
+    return JSONResponse(
+        {
+            "connections": [
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "provider": c.provider,
+                    "host": c.host,
+                    "port": c.port,
+                    "dbname": c.dbname,
+                    "db_user": c.db_user,
+                    "sslmode": c.sslmode,
+                    "selected_tables": c.selected_tables,
+                    "cached_schema": c.cached_schema,
+                    "last_status": c.last_status,
+                    "last_tested_at": c.last_tested_at,
+                }
+                for c in conns
+            ]
+        }
+    )
+
+
+async def api_connections_test(request: Request) -> JSONResponse:
+    try:
+        _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    body = await request.json()
+    try:
+        test_postgres_connection(
+            host=str(body.get("host") or ""),
+            port=int(body.get("port") or 5432),
+            dbname=str(body.get("dbname") or ""),
+            db_user=str(body.get("db_user") or ""),
+            password=str(body.get("password") or ""),
+            sslmode=str(body.get("sslmode") or "require"),
+        )
+        return JSONResponse({"status": "ok", "message": "Connection test passed (SELECT 1)."})
+    except (ConnectionServiceError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_connections_create(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    body = await request.json()
+    try:
+        summary = save_user_connection(
+            user_id=user.user_id,
+            user_email=user.email,
+            name=str(body.get("name") or ""),
+            provider=str(body.get("provider") or "postgresql"),
+            host=str(body.get("host") or ""),
+            port=int(body.get("port") or 5432),
+            dbname=str(body.get("dbname") or ""),
+            db_user=str(body.get("db_user") or ""),
+            password=str(body.get("password") or ""),
+            sslmode=str(body.get("sslmode") or "require"),
+            discover_schema=True,
+        )
+        return JSONResponse(
+            {
+                "connection": {
+                    "id": summary.id,
+                    "name": summary.name,
+                    "provider": summary.provider,
+                    "host": summary.host,
+                    "port": summary.port,
+                    "dbname": summary.dbname,
+                    "db_user": summary.db_user,
+                    "sslmode": summary.sslmode,
+                    "selected_tables": summary.selected_tables,
+                    "cached_schema": summary.cached_schema,
+                    "last_status": summary.last_status,
+                }
+            },
+            status_code=201,
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_connections_update_tables(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    conn_id = request.path_params["conn_id"]
+    body = await request.json()
+    tables = list(body.get("selected_tables") or [])
+    update_selected_tables(
+        user_id=user.user_id,
+        connection_id=conn_id,
+        selected_tables=tables,
+    )
+    return JSONResponse({"status": "ok"})
+
+
+async def api_connections_refresh(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    conn_id = request.path_params["conn_id"]
+    try:
+        summary = refresh_connection_schema(
+            user_id=user.user_id,
+            user_email=user.email,
+            connection_id=conn_id,
+        )
+        return JSONResponse(
+            {
+                "selected_tables": summary.selected_tables,
+                "cached_schema": summary.cached_schema,
+                "last_status": summary.last_status,
+            }
+        )
+    except ConnectionServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_connections_delete(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    conn_id = request.path_params["conn_id"]
+    delete_user_connection(
+        user_id=user.user_id,
+        user_email=user.email,
+        connection_id=conn_id,
+    )
+    return JSONResponse({"status": "ok"})
+
+
+async def api_connections_query(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+
+    conn_id = request.path_params["conn_id"]
+    body = await request.json()
+    question = str(body.get("question") or "")
+
+    try:
+        summary, engine = get_owned_connection_engine(
+            user_id=user.user_id,
+            connection_id=conn_id,
+        )
+    except ConnectionServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    permitted = summary.selected_tables or list(summary.cached_schema.keys())
+    schema_prompt = format_schema_for_prompt(summary.cached_schema, permitted)
+    outcome = process_custom_postgres_question(
+        question,
+        lambda: engine,
+        schema_text=schema_prompt,
+        allowed_tables=frozenset(permitted),
+        max_rows=MAX_RETURNED_ROWS,
+    )
+    serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    if serialized["status"] not in ("empty", "clarify"):
+        total_rows = (
+            sum(r["row_count"] for r in serialized["results"])
+            if serialized["results"]
+            else serialized["row_count"]
+        )
+        log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
+        record_query_log(
+            workspace_type="customer_postgres",
+            status=log_status,
+            question=question,
+            generated_sql=serialized.get("sql", ""),
+            row_count=total_rows,
+            error_code=log_status if log_status != "ok" else "",
+            user_id=user.user_id,
+            connection_id=summary.id,
+        )
+    return JSONResponse(serialized)
+
+
+async def api_datasets_list(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    return JSONResponse({"datasets": list_user_datasets(user.user_id)})
+
+
+async def api_datasets_upload(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    body = await request.json()
+    filename = str(body.get("filename") or "")
+    dataset_name = str(body.get("name") or "")
+    raw_b64 = str(body.get("content_base64") or "")
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(raw_b64, validate=True)
+        record = upload_user_dataset(user.user_id, filename, raw_bytes, dataset_name=dataset_name)
+        return JSONResponse({"dataset": record})
+    except DatasetServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception:
+        return JSONResponse({"error": "Invalid uploaded file payload."}, status_code=400)
+
+
+async def api_datasets_delete(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    deleted = delete_user_dataset(user.user_id, request.path_params["dataset_id"])
+    return JSONResponse({"deleted": deleted}, status_code=200 if deleted else 404)
+
+
+async def api_datasets_query(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    dataset_id = request.path_params["dataset_id"]
+    body = await request.json()
+    question = str(body.get("question") or "")
+    try:
+        engine_factory, schema_prompt, allowed_tables = get_owned_dataset_context(user.user_id, dataset_id)
+    except DatasetServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    allowed_frozenset = frozenset(allowed_tables)
+    outcome = process_intelligent_question(
+        question,
+        engine_factory=engine_factory,
+        schema_text=schema_prompt,
+        allowed_tables=allowed_frozenset,
+        dialect="sqlite",
+        fallback_generator=lambda q: generate_sql_demo(q, schema_tables=allowed_frozenset),
+        executor_fn=lambda eng, sql, params, max_rows=MAX_RETURNED_ROWS: execute_readonly_sqlite_query(
+            eng, sql, params, allowed_tables=allowed_frozenset, max_rows=max_rows
+        ),
+        max_rows=MAX_RETURNED_ROWS,
+    )
+    serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    if serialized["status"] not in ("empty", "clarify"):
+        total_rows = (
+            sum(r["row_count"] for r in serialized["results"])
+            if serialized["results"]
+            else serialized["row_count"]
+        )
+        log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
+        record_query_log(
+            workspace_type="customer_postgres",
+            status=log_status,
+            question=question,
+            generated_sql=serialized.get("sql", ""),
+            row_count=total_rows,
+            error_code=log_status if log_status != "ok" else "",
+            user_id=user.user_id,
+            connection_id=None,
+        )
+    return JSONResponse(serialized)
+
+
+async def api_admin_overview(request: Request) -> JSONResponse:
+    access_token, _ = _extract_bearer_tokens(request)
+    try:
+        overview = get_admin_overview(access_token)
+        return JSONResponse(
+            {
+                "metrics": overview["metrics"],
+                "users": overview["users"],
+                "connections": overview["connections"],
+                "audit_logs": overview["audit_logs"],
+                "query_logs": overview["query_logs"],
+            }
+        )
+    except AdminAuthorizationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except Exception as exc:
+        logger.exception("Admin overview error")
+        return JSONResponse({"error": "Could not load admin overview."}, status_code=500)
+
+
+async def api_admin_user_active(request: Request) -> JSONResponse:
+    access_token, _ = _extract_bearer_tokens(request)
+    target_id = request.path_params["user_id"]
+    body = await request.json()
+    try:
+        admin_set_user_active(access_token, target_id, bool(body.get("is_active")))
+        return JSONResponse({"status": "ok"})
+    except AdminAuthorizationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_admin_user_role(request: Request) -> JSONResponse:
+    access_token, _ = _extract_bearer_tokens(request)
+    target_id = request.path_params["user_id"]
+    body = await request.json()
+    try:
+        admin_set_user_role(access_token, target_id, str(body.get("role") or ""))
+        return JSONResponse({"status": "ok"})
+    except AdminAuthorizationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+routes = [
+    Route("/", page_landing, methods=["GET"]),
+    Route("/login", page_login, methods=["GET"]),
+    Route("/workspace", page_workspace, methods=["GET"]),
+    Route("/app", page_app, methods=["GET"]),
+    Route("/assets/mascot.png", asset_mascot, methods=["GET"]),
+    Route("/api/health", api_health, methods=["GET"]),
+    Route("/api/export/excel", api_export_excel, methods=["POST"]),
+    Route("/api/demo/query", api_demo_query, methods=["POST"]),
+    Route("/api/auth/signup", api_auth_signup, methods=["POST"]),
+    Route("/api/auth/login", api_auth_login, methods=["POST"]),
+    Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
+    Route("/api/auth/reset-password", api_auth_reset, methods=["POST"]),
+    Route("/api/auth/me", api_auth_me, methods=["GET"]),
+    Route("/api/auth/session", api_auth_session, methods=["POST"]),
+    Route("/api/auth/oauth/exchange", api_auth_oauth_exchange, methods=["POST"]),
+    Route("/api/auth/oauth/{provider}", api_auth_oauth_start, methods=["GET"]),
+    Route("/api/workspace/history", api_workspace_history, methods=["GET"]),
+    Route("/api/workspace/presentation/query", api_presentation_query, methods=["POST"]),
+    Route("/api/connections", api_connections_list, methods=["GET"]),
+    Route("/api/connections/test", api_connections_test, methods=["POST"]),
+    Route("/api/connections", api_connections_create, methods=["POST"]),
+    Route("/api/connections/{conn_id}/tables", api_connections_update_tables, methods=["PUT"]),
+    Route("/api/connections/{conn_id}/refresh", api_connections_refresh, methods=["POST"]),
+    Route("/api/connections/{conn_id}", api_connections_delete, methods=["DELETE"]),
+    Route("/api/connections/{conn_id}/query", api_connections_query, methods=["POST"]),
+    Route("/api/datasets", api_datasets_list, methods=["GET"]),
+    Route("/api/datasets/upload", api_datasets_upload, methods=["POST"]),
+    Route("/api/datasets/{dataset_id}", api_datasets_delete, methods=["DELETE"]),
+    Route("/api/datasets/{dataset_id}/query", api_datasets_query, methods=["POST"]),
+    Route("/api/admin/overview", api_admin_overview, methods=["GET"]),
+    Route("/api/admin/users/{user_id}/active", api_admin_user_active, methods=["POST"]),
+    Route("/api/admin/users/{user_id}/role", api_admin_user_role, methods=["POST"]),
+]
+
+app = Starlette(routes=routes, exception_handlers={404: page_not_found})
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=8000)

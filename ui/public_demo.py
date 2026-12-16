@@ -88,19 +88,40 @@ def render_public_demo_block(*, user_id: str | None = None) -> None:
                         _get_public_demo_engine,
                     )
                 st.session_state["demo_outcome"] = outcome
-                if outcome.get("status") != "empty":
-                    df = outcome.get("df")
+                if outcome.get("status") not in ("empty", "clarify"):
+                    results = outcome.get("results") or []
+                    total_rows = (
+                        sum(len(r["df"]) for r in results if r.get("df") is not None)
+                        if results
+                        else (len(outcome["df"]) if outcome.get("df") is not None else 0)
+                    )
+                    log_status = (
+                        "ok"
+                        if outcome.get("status") == "partial"
+                        else str(outcome.get("status", "api_error"))
+                    )
                     record_query_log(
                         workspace_type="public_demo",
-                        status=str(outcome.get("status", "api_error")),
+                        status=log_status,
                         question=str(st.session_state["demo_question"]),
                         generated_sql=str(outcome.get("sql", "")),
-                        row_count=len(df) if df is not None else 0,
-                        error_code=str(outcome.get("status", "")) if outcome.get("status") != "ok" else "",
+                        row_count=total_rows,
+                        error_code=log_status if log_status != "ok" else "",
                         user_id=user_id,
                     )
 
-    render_outcome(st.session_state["demo_outcome"], row_cap=DEMO_MAX_ROWS)
+    chosen_clarify = render_outcome(
+        st.session_state["demo_outcome"],
+        row_cap=DEMO_MAX_ROWS,
+        clarify_key_prefix="demo_clarify",
+    )
+    if chosen_clarify:
+        st.session_state["demo_question"] = chosen_clarify
+        st.session_state["demo_outcome"] = process_demo_question(
+            chosen_clarify,
+            _get_public_demo_engine,
+        )
+        st.rerun()
 
     st.divider()
     with st.expander("Sample Database Schema (3 Tables)", expanded=False):

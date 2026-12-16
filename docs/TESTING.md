@@ -13,11 +13,11 @@ Tests are strictly separated into **Offline Unit Tests** and **Live Supabase Int
 
 ## 2. Test Setup & Commands
 
-### Offline Unit Tests (45 tests)
+### Offline Unit Tests (66 tests)
 Requires `.venv` dependencies only (no network, Supabase, or Groq credentials required):
 
 ```powershell
-.venv\Scripts\python.exe -m unittest tests.test_database_config tests.test_query_service tests.test_sql_validation tests.test_backend tests.test_public_demo tests.test_security_and_ssrf tests.test_auth_service tests.test_connections_and_isolation tests.test_admin_service -v
+.venv\Scripts\python.exe -m unittest tests.test_database_config tests.test_query_service tests.test_sql_validation tests.test_backend tests.test_public_demo tests.test_security_and_ssrf tests.test_auth_service tests.test_connections_and_isolation tests.test_admin_service tests.test_ai_intelligence tests.test_exports tests.test_datasets tests.test_web_app -v
 ```
 
 ### Live Supabase Integration Tests (10 tests)
@@ -37,16 +37,16 @@ Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `u
 
 ---
 
-## 3. Latest Execution Summary (2026-12-15)
+## 3. Latest Execution Summary (2026-12-16)
 
 | Suite | Executed Command | PASS | FAIL | SKIPPED | NOT RUN | Duration |
-|---|---|---:|---:|---:|---:|---|
-| **Offline Unit Tests** | `unittest tests.test_database_config ... tests.test_admin_service -v` | 45 | 0 | 0 | 0 | 2.829s |
-| **Live Supabase Integration — `PostgreSQLQueryExecutionTests`** *(admin-engine executor mechanics)* | `unittest tests.test_query_execution -v` | 6 | 0 | 0 | 0 | 23.631s *(combined run)* |
-| **Live Supabase Integration — `RestrictedAppRoleExecutionTests`** *(restricted `nl2sql_app` runtime-role security)* | `unittest tests.test_query_execution -v` | 4 | 0 | 0 | 0 | 23.631s *(combined run)* |
-| **Compilation (`compileall`)** | `compileall -q app.py backend.py db.py services ui tests` | All | 0 | 0 | 0 | <1s |
+|---|---|---|---|---|---|---|
+| **Offline Unit Tests** | `unittest tests.test_database_config ... tests.test_datasets tests.test_web_app -v` | 66 | 0 | 0 | 0 | 3.467s |
+| **Live Supabase Integration — `PostgreSQLQueryExecutionTests`** *(admin-engine executor mechanics)* | `unittest tests.test_query_execution -v` | 6 | 0 | 0 | 0 | 21.112s *(combined run)* |
+| **Live Supabase Integration — `RestrictedAppRoleExecutionTests`** *(restricted `nl2sql_app` runtime-role security)* | `unittest tests.test_query_execution -v` | 4 | 0 | 0 | 0 | 21.112s *(combined run)* |
+| **Compilation (`compileall`)** | `compileall -q app.py web_app.py backend.py db.py services ui tests` | All | 0 | 0 | 0 | <1s |
 
-*(Total tests verified: **55** = `45` offline unit tests + `6` admin-engine executor-mechanics integration tests + `4` restricted `nl2sql_app` runtime-role integration tests.)*
+*(Total tests verified: **65** = `55` offline unit tests + `6` admin-engine executor-mechanics integration tests + `4` restricted `nl2sql_app` runtime-role integration tests.)*
 
 ---
 
@@ -107,7 +107,28 @@ Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `u
 | `UT-ADM-02` | Admin overview masking | Admin metrics accurate; hosts masked (`host_masked`); zero passwords returned | Verified `role='admin'` token | Call `get_admin_overview` | Metrics match; host masked; no passwords | Passed | PASS | 2026-12-15 | `test_admin_service.py` |
 | `UT-ADM-03` | Admin mutations & guard | Self-deactivation/demotion rejected; updating another user writes audit logs | Verified `role='admin'` token | Attempt self-lockout, then update `user-1` | Self actions raise `ValueError`; `user-1` updated & audited | Passed | PASS | 2026-12-15 | `test_admin_service.py` |
 
-### C. Live Supabase Integration Tests (`10` tests)
+### C. Offline Unit Tests — Block 2 AI Intelligence (`5` tests)
+
+| Test ID | Feature | Test Scenario | Preconditions | Steps | Expected Result | Actual Result | Status | Date Tested | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| `UT-AI-01` | Language detection | Detect `en`, `hi`, `mr`, and `hinglish` inputs | None | Call `detect_language()` on 4 representative queries | Returns `'en'`, `'hi'`, `'mr'`, `'hinglish'` | All 4 matched | PASS | 2026-12-15 | `test_ai_intelligence.py` |
+| `UT-AI-02` | Aggregate privacy | Verify PII (`name`, `email`) never leaves local DataFrame for summaries | Sensitive mock DataFrame + fake Groq client | Compute `compute_aggregate_summary_stats()` and call `summarize_aggregates()` across 4 languages | Prompt & offline summaries contain stats only, zero PII | Passed | PASS | 2026-12-15 | `test_ai_intelligence.py` |
+| `UT-AI-03` | Clarifying questions | Ambiguous prompt returns `clarify` options without touching DB | Mocked engine factory | Run `"show top performers"` offline & parse clarify JSON | Returns `status='clarify'` + options; DB uncalled | Passed | PASS | 2026-12-15 | `test_ai_intelligence.py` |
+| `UT-AI-04` | Multi-query splitting | Single prompt with 2 independent questions runs both against demo SQLite DB | Temp 3-table SQLite DB | Run dual-question prompt offline | `status='ok'`, 2 sub-results with `sql`, `summary`, and `df` | Passed | PASS | 2026-12-15 | `test_ai_intelligence.py` |
+| `UT-AI-05` | Bounded SQL retry | Retry fixes column error & revalidates; blocks `DELETE` retry; skips permission/timeout errors | Temp demo DB + mocked `retry_sql_for_error` | Trigger column error -> repair -> test `DELETE` retry & non-retryable checks | Valid retry passes (`retries_used=1`); unsafe retry `'blocked'` | Passed | PASS | 2026-12-15 | `test_ai_intelligence.py` |
+| `UT-WEB-01` | Landing page DOM | Verify `#000000`, `Instrument Serif`, CloudFront `<video>`, `.grain`, `.stats` | `web/index.html` | Request `GET /` | Exact dark landing page structure present | Passed | PASS | 2026-12-15 | `test_web_app.py` |
+| `UT-WEB-02` | Web workspace & health | Verify `GET /app` & `/api/health` schemas | `web/app.html` | Request `/app` & `/api/health` | Returns 3 demo & 23 company tables | Passed | PASS | 2026-12-15 | `test_web_app.py` |
+| `UT-WEB-03` | Web demo endpoint | Multi-question, clarify, and `DELETE` block via `POST /api/demo/query` | `GROQ_API_KEY=""` | Run 3 POST requests | `ok` (2 sub-results), `clarify`, `blocked` | Passed | PASS | 2026-12-15 | `test_web_app.py` |
+| `UT-WEB-04` | Web Auth & role check | Reject missing Bearer token (`401`) and non-demo role (`403`) on Presentation Demo | Mock `verify_session` | Call `/api/auth/me` & `/api/workspace/presentation/query` | Returned `401` and `403` | Passed | PASS | 2026-12-15 | `test_web_app.py` |
+| `UT-WEB-05` | Web Admin RBAC | Reject non-admin caller on `/api/admin/overview` (`403`) | Mock `AdminAuthorizationError` | Call `/api/admin/overview` | Returned `403` | Passed | PASS | 2026-12-15 | `test_web_app.py` |
+| `UT-WEB-06` | Global 404 handler | Return themed `web/404.html` on browser routes & JSON 404 on `/api/*` | `web/404.html` | Call `page_not_found` for both paths | Both return HTTP `404` in expected format | Passed | PASS | 2026-12-16 | `test_web_app.py` |
+| `UT-WEB-07` | Excel export endpoint | `POST /api/export/excel` returns valid `.xlsx` attachment | `openpyxl` | Post sample table + SQL | Returns `PK` zip stream + `.xlsx` header | Passed | PASS | 2026-12-16 | `test_web_app.py` |
+| `UT-WEB-08` | OAuth & session cookies | Reject unsupported OAuth provider (`400`), accept `google`, set `HttpOnly` cookie on login | Mocked `login`/`get_oauth_url` | Test OAuth start & login cookie | Provider checked; `HttpOnly` cookie set | Passed | PASS | 2026-12-16 | `test_web_app.py` |
+| `UT-EXP-01` | Block 3 Export & Chart | Formula escaping (`=`, `+`, `-`, `@`), CSV/Excel bytes, `bar`/`line` chart spec | `openpyxl` | Run 5 unit tests in `test_exports.py` | All 5 assertions pass | Passed | PASS | 2026-12-16 | `test_exports.py` |
+| `UT-DS-01` | Tenant Dataset Uploads | CSV/Excel multi-sheet import, read-only SQLite query, invalid header reject, cross-user isolation | Temp per-user dir | Run 3 unit tests in `test_datasets.py` | User B isolated; writes blocked | Passed | PASS | 2026-12-16 | `test_datasets.py` |
+| `UT-VAL-10` | SQL multi-line format | Break major SQL clauses (`FROM`, `WHERE`, `ORDER BY`, `LIMIT`) onto new lines | `format_sql_for_display` | Format single-line SELECT | Multi-line formatted SQL returned | Passed | PASS | 2026-12-16 | `test_sql_validation.py` |
+
+### D. Live Supabase Integration Tests (`10` tests)
 
 | Test ID | Feature | Test Scenario | Preconditions | Steps | Expected Result | Actual Result | Status | Date Tested | Notes |
 |---|---|---|---|---|---|---|---|---|---|

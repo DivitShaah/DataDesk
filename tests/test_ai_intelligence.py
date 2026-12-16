@@ -1,0 +1,191 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pandas as pd
+
+from backend import parse_intelligent_reply
+from services.ai_intelligence import (
+    compute_aggregate_summary_stats,
+    detect_language,
+    is_retryable_sql_error,
+    summarize_aggregates,
+)
+from services.demo_db import (
+    DEMO_ALLOWED_FUNCTIONS,
+    DEMO_ALLOWED_TABLES,
+    DEMO_SCHEMA_TEXT,
+    create_public_demo_engine,
+    ensure_public_demo_db,
+)
+from services.query_service import process_demo_question, process_intelligent_question
+from services.sql_validation import SQLValidationError
+
+
+class AIIntelligenceTests(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "block2_demo.db"
+        ensure_public_demo_db(self.db_path)
+        self.engine = create_public_demo_engine(self.db_path)
+
+    def tearDown(self):
+        self.engine.dispose()
+        self._tmpdir.cleanup()
+
+    def test_detect_language_for_en_hi_mr_and_hinglish(self):
+        self.assertEqual(detect_language("Show top 5 employees by salary"), "en")
+        self.assertEqual(detect_language("सबसे ज्यादा सैलरी वाले 5 लोग दिखाओ"), "hi")
+        self.assertEqual(
+            detect_language("प्रत्येक विभागातील सरासरी पगार किती आहे ते दाखवा"),
+            "mr",
+        )
+        self.assertEqual(
+            detect_language("Sabse zyada salary wale top 5 employees dikhao"),
+            "hinglish",
+        )
+
+    def test_aggregate_summary_never_sends_raw_pii_to_groq(self):
+        df = pd.DataFrame(
+            {
+                "name": ["Alice Secret", "Bob Private"],
+                "email": ["alice@corp.internal", "bob@corp.internal"],
+                "salary": [100000, 150000],
+            }
+        )
+        stats = compute_aggregate_summary_stats(df)
+        stats_text = str(stats)
+        self.assertEqual(stats["row_count"], 2)
+        self.assertEqual(stats["numeric_aggregates"]["salary"]["avg"], 125000.0)
+        self.assertNotIn("Alice Secret", stats_text)
+        self.assertNotIn("alice@corp.internal", stats_text)
+
+        captured_prompts = []
+
+        def fake_create(**kwargs):
+            captured_prompts.append(kwargs["messages"][1]["content"])
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="Returned 2 records. Salaries average 125,000."
+                        )
+                    )
+                ]
+            )
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+        )
+        summary = summarize_aggregates(
+            "Show salaries",
+            df,
+            language="en",
+            groq_client_factory=lambda: fake_client,
+        )
+        self.assertIn("125,000", summary)
+        self.assertEqual(len(captured_prompts), 1)
+        self.assertNotIn("Alice Secret", captured_prompts[0])
+        self.assertNotIn("alice@corp.internal", captured_prompts[0])
+
+        # Offline fallback across all 4 languages
+        with patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
+            for lang in ("en", "hi", "mr", "hinglish"):
+                offline_sum = summarize_aggregates("Show salaries", df, language=lang)
+                self.assertTrue(len(offline_sum) > 10)
+                self.assertNotIn("Alice Secret", offline_sum)
+
+    def test_clarification_flow_returns_options_without_db_call(self):
+        engine_factory = Mock()
+        with patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
+            res = process_demo_question("show top performers", engine_factory)
+        self.assertEqual(res["status"], "clarify")
+        self.assertGreaterEqual(len(res["options"]), 2)
+        engine_factory.assert_not_called()
+
+        parsed = parse_intelligent_reply(
+            '{"needs_clarification": true, "language": "hinglish", '
+            '"clarifying_question": "Kis metric par?", "options": ["Salary", "Sales"]}',
+            original_question="top log",
+        )
+        self.assertEqual(parsed["mode"], "clarify")
+        self.assertEqual(parsed["language"], "hinglish")
+
+    def test_multi_question_prompt_executes_each_subquery_cleanly(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
+            res = process_demo_question(
+                "Show the top 5 employees with the highest salary and average salary in each department",
+                lambda: self.engine,
+            )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(len(res["results"]), 2)
+        for item in res["results"]:
+            self.assertEqual(item["status"], "ok")
+            self.assertTrue(item["summary"])
+            self.assertGreaterEqual(len(item["df"]), 1)
+
+    def test_retry_revalidates_and_blocks_unsafe_retry_and_skips_non_retryable(self):
+        self.assertFalse(is_retryable_sql_error(SQLValidationError("blocked")))
+        self.assertFalse(is_retryable_sql_error(RuntimeError("permission denied for table employees")))
+        self.assertFalse(is_retryable_sql_error(RuntimeError("canceling statement due to statement timeout")))
+        self.assertTrue(is_retryable_sql_error(RuntimeError("no such column: bogus")))
+
+        # Successful bounded retry on SQLite demo DB
+        with (
+            patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False),
+            patch(
+                "services.query_service.retry_sql_for_error",
+                return_value={
+                    "sql": "SELECT name, salary FROM employees ORDER BY salary DESC LIMIT 2",
+                    "explanation": "Fixed column name.",
+                },
+            ) as retry_mock,
+        ):
+            repaired = process_intelligent_question(
+                "show employee bonus",
+                lambda: self.engine,
+                schema_text=DEMO_SCHEMA_TEXT,
+                allowed_tables=DEMO_ALLOWED_TABLES,
+                allowed_functions=DEMO_ALLOWED_FUNCTIONS,
+                dialect="SQLite",
+                fallback_generator=lambda _q: {
+                    "sql": "SELECT name, bonus FROM employees",
+                    "explanation": "Bad col",
+                },
+            )
+        self.assertEqual(repaired["status"], "ok")
+        self.assertEqual(repaired["retries_used"], 1)
+        self.assertEqual(len(repaired["df"]), 2)
+        retry_mock.assert_called_once()
+
+        # Unsafe retry returning DELETE must be blocked by mandatory revalidation
+        with (
+            patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False),
+            patch(
+                "services.query_service.retry_sql_for_error",
+                return_value={
+                    "sql": "DELETE FROM employees WHERE id = 1",
+                    "explanation": "Unsafe retry",
+                },
+            ),
+        ):
+            blocked = process_intelligent_question(
+                "show employee bonus",
+                lambda: self.engine,
+                schema_text=DEMO_SCHEMA_TEXT,
+                allowed_tables=DEMO_ALLOWED_TABLES,
+                allowed_functions=DEMO_ALLOWED_FUNCTIONS,
+                dialect="SQLite",
+                fallback_generator=lambda _q: {
+                    "sql": "SELECT name, bonus FROM employees",
+                    "explanation": "Bad col",
+                },
+            )
+        self.assertEqual(blocked["status"], "blocked")
+
+
+if __name__ == "__main__":
+    unittest.main()

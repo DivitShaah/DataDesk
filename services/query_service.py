@@ -5,6 +5,12 @@ from collections.abc import Callable
 import pandas as pd
 from sqlalchemy.engine import Engine
 
+from services.ai_intelligence import (
+    MAX_SQL_RETRIES,
+    is_retryable_sql_error,
+    sanitize_db_error_for_retry,
+    summarize_aggregates,
+)
 from services.demo_db import (
     DEMO_ALLOWED_FUNCTIONS,
     DEMO_ALLOWED_TABLES,
@@ -14,7 +20,11 @@ from services.demo_db import (
     generate_public_demo_sql_fallback,
 )
 from services.query_execution import MAX_RETURNED_ROWS, execute_read_only_query
-from services.sql_generation import generate_sql, generate_sql_for_target
+from services.sql_generation import (
+    generate_ai_plan,
+    generate_sql,
+    retry_sql_for_error,
+)
 from services.sql_validation import SQLValidationError, parse_read_only_select
 
 
@@ -64,61 +74,193 @@ def process_question(
     }
 
 
+def _execute_validated_target(
+    *,
+    engine: Engine,
+    sql: str,
+    params: dict[str, object],
+    allowed_tables: frozenset[str] | set[str],
+    allowed_functions: frozenset[str] | set[str] | None,
+    dialect: str,
+    max_rows: int,
+) -> pd.DataFrame:
+    if dialect.lower() == "sqlite":
+        return execute_public_demo_query(
+            engine,
+            sql,
+            params,
+            max_rows=min(max_rows, DEMO_MAX_ROWS),
+        )
+    return execute_read_only_query(
+        engine,
+        sql,
+        params,
+        max_rows=max_rows,
+        allowed_tables=allowed_tables,
+        allowed_functions=allowed_functions,
+    )
+
+
+def process_intelligent_question(
+    question: str,
+    engine_factory: Callable[[], Engine],
+    *,
+    schema_text: str,
+    allowed_tables: frozenset[str] | set[str],
+    allowed_functions: frozenset[str] | set[str] | None = None,
+    dialect: str = "PostgreSQL",
+    max_rows: int = MAX_RETURNED_ROWS,
+    fallback_generator=None,
+) -> dict[str, object]:
+    """Run Block 2 pipeline: multilingual, clarify, multi-query, bounded retry + summary."""
+    if not question.strip():
+        return {"status": "empty"}
+    if not allowed_tables:
+        return {"status": "no_tables"}
+
+    sql_dialect = "sqlite" if dialect.lower() == "sqlite" else "postgres"
+
+    try:
+        plan = generate_ai_plan(
+            question,
+            schema_text=schema_text,
+            dialect=dialect,
+            fallback_generator=fallback_generator,
+        )
+    except Exception:
+        logging.exception("Could not generate SQL plan.")
+        return {"status": "api_error"}
+
+    language = str(plan.get("language", "en"))
+    if plan.get("mode") == "clarify":
+        return {
+            "status": "clarify",
+            "language": language,
+            "clarifying_question": plan["clarifying_question"],
+            "options": list(plan.get("options") or []),
+        }
+
+    items = list(plan.get("items") or [])
+    if not items:
+        return {"status": "api_error"}
+
+    results: list[dict[str, object]] = []
+    for item in items:
+        sub_q = str(item.get("sub_question") or question)
+        current_sql = str(item.get("sql") or "")
+        current_explanation = str(item.get("explanation") or "")
+        params = dict(item.get("params") or {})
+        retries_used = 0
+        final_status = "sql_error"
+        df: pd.DataFrame | None = None
+        summary = ""
+
+        for attempt in range(MAX_SQL_RETRIES + 1):
+            try:
+                parse_read_only_select(
+                    current_sql,
+                    allowed_tables=allowed_tables,
+                    allowed_functions=allowed_functions,
+                    dialect=sql_dialect,
+                )
+            except SQLValidationError:
+                final_status = "blocked"
+                break
+
+            try:
+                df = _execute_validated_target(
+                    engine=engine_factory(),
+                    sql=current_sql,
+                    params=params,
+                    allowed_tables=allowed_tables,
+                    allowed_functions=allowed_functions,
+                    dialect=sql_dialect,
+                    max_rows=max_rows,
+                )
+                final_status = "ok"
+                summary = summarize_aggregates(sub_q, df, language=language)
+                break
+            except Exception as exc:
+                logging.exception("Could not run generated SQL (attempt=%s).", attempt)
+                if attempt < MAX_SQL_RETRIES and is_retryable_sql_error(exc):
+                    try:
+                        repaired = retry_sql_for_error(
+                            sub_q,
+                            failed_sql=current_sql,
+                            error_hint=sanitize_db_error_for_retry(exc),
+                            schema_text=schema_text,
+                            dialect=dialect,
+                            language=language,
+                        )
+                        current_sql = str(repaired["sql"])
+                        current_explanation = str(repaired["explanation"])
+                        retries_used += 1
+                        continue
+                    except Exception:
+                        logging.exception("Bounded SQL retry failed.")
+                final_status = "sql_error"
+                break
+
+        results.append(
+            {
+                "sub_question": sub_q,
+                "status": final_status,
+                "sql": current_sql,
+                "explanation": current_explanation,
+                "summary": summary,
+                "df": df,
+                "retries_used": retries_used,
+            }
+        )
+
+    ok_count = sum(1 for r in results if r["status"] == "ok")
+    if len(results) == 1:
+        single = results[0]
+        if single["status"] == "ok":
+            return {
+                "status": "ok",
+                "language": language,
+                "sql": single["sql"],
+                "explanation": single["explanation"],
+                "summary": single["summary"],
+                "df": single["df"],
+                "retries_used": single["retries_used"],
+                "results": results,
+            }
+        return {
+            "status": single["status"],
+            "language": language,
+            "sql": single["sql"],
+            "results": results,
+        }
+
+    overall_status = (
+        "ok"
+        if ok_count == len(results)
+        else ("partial" if ok_count > 0 else results[0]["status"])
+    )
+    return {
+        "status": overall_status,
+        "language": language,
+        "results": results,
+    }
+
+
 def process_demo_question(
     question: str,
     engine_factory: Callable[[], Engine],
 ) -> dict[str, object]:
     """Run a guest question strictly against the isolated 3-table SQLite demo DB."""
-    if not question.strip():
-        return {"status": "empty"}
-
-    try:
-        response = generate_sql_for_target(
-            question,
-            schema_text=DEMO_SCHEMA_TEXT,
-            dialect="SQLite",
-            fallback_generator=generate_public_demo_sql_fallback,
-        )
-        sql = response["sql"]
-        explanation = response["explanation"]
-        params = response.get("params", {})
-        if (
-            not isinstance(sql, str)
-            or not isinstance(explanation, str)
-            or not isinstance(params, dict)
-        ):
-            raise ValueError("The SQL generator returned an invalid response.")
-    except Exception:
-        logging.exception("Could not generate Public Demo SQL.")
-        return {"status": "api_error"}
-
-    try:
-        parse_read_only_select(
-            sql,
-            allowed_tables=DEMO_ALLOWED_TABLES,
-            allowed_functions=DEMO_ALLOWED_FUNCTIONS,
-            dialect="sqlite",
-        )
-    except SQLValidationError:
-        return {"status": "blocked", "sql": sql}
-
-    try:
-        result: pd.DataFrame = execute_public_demo_query(
-            engine_factory(),
-            sql,
-            params,
-            max_rows=DEMO_MAX_ROWS,
-        )
-    except Exception:
-        logging.exception("Could not run the generated Public Demo SQL.")
-        return {"status": "sql_error", "sql": sql}
-
-    return {
-        "status": "ok",
-        "sql": sql,
-        "explanation": explanation,
-        "df": result,
-    }
+    return process_intelligent_question(
+        question,
+        engine_factory,
+        schema_text=DEMO_SCHEMA_TEXT,
+        allowed_tables=DEMO_ALLOWED_TABLES,
+        allowed_functions=DEMO_ALLOWED_FUNCTIONS,
+        dialect="SQLite",
+        max_rows=DEMO_MAX_ROWS,
+        fallback_generator=generate_public_demo_sql_fallback,
+    )
 
 
 def process_custom_postgres_question(
@@ -130,55 +272,12 @@ def process_custom_postgres_question(
     max_rows: int = MAX_RETURNED_ROWS,
 ) -> dict[str, object]:
     """Generate, validate, and execute read-only SQL for a customer PostgreSQL DB."""
-    if not question.strip():
-        return {"status": "empty"}
-    if not allowed_tables:
-        return {"status": "no_tables"}
-
-    try:
-        response = generate_sql_for_target(
-            question,
-            schema_text=schema_text,
-            dialect="PostgreSQL",
-            fallback_generator=None,
-        )
-        sql = response["sql"]
-        explanation = response["explanation"]
-        params = response.get("params", {})
-        if (
-            not isinstance(sql, str)
-            or not isinstance(explanation, str)
-            or not isinstance(params, dict)
-        ):
-            raise ValueError("The SQL generator returned an invalid response.")
-    except Exception:
-        logging.exception("Could not generate SQL for customer connection.")
-        return {"status": "api_error"}
-
-    try:
-        parse_read_only_select(
-            sql,
-            allowed_tables=allowed_tables,
-            dialect="postgres",
-        )
-    except SQLValidationError:
-        return {"status": "blocked", "sql": sql}
-
-    try:
-        result: pd.DataFrame = execute_read_only_query(
-            engine_factory(),
-            sql,
-            params,
-            max_rows=max_rows,
-            allowed_tables=allowed_tables,
-        )
-    except Exception:
-        logging.exception("Could not run SQL against customer connection.")
-        return {"status": "sql_error", "sql": sql}
-
-    return {
-        "status": "ok",
-        "sql": sql,
-        "explanation": explanation,
-        "df": result,
-    }
+    return process_intelligent_question(
+        question,
+        engine_factory,
+        schema_text=schema_text,
+        allowed_tables=allowed_tables,
+        dialect="PostgreSQL",
+        max_rows=max_rows,
+        fallback_generator=None,
+    )

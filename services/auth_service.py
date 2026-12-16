@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+from services.config import get_setting
 
 from services.supabase_client import (
     SupabaseConfigError,
@@ -162,6 +166,7 @@ def sign_up(
     password: str,
     full_name: str = "",
     *,
+    email_redirect_to: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> dict[str, Any]:
@@ -171,13 +176,16 @@ def sign_up(
         raise AuthenticationError("Password must be at least 8 characters long.")
 
     cleaned_name = (full_name or "").strip()[:100]
+    options: dict[str, Any] = {"data": {"full_name": cleaned_name}}
+    if email_redirect_to:
+        options["email_redirect_to"] = email_redirect_to
     try:
         anon = anon_client_factory()
         result = anon.auth.sign_up(
             {
                 "email": cleaned_email,
                 "password": password,
-                "options": {"data": {"full_name": cleaned_name}},
+                "options": options,
             }
         )
     except SupabaseConfigError:
@@ -445,3 +453,100 @@ def request_password_reset(
         detail="Password reset email triggered",
         service_client_factory=service_client_factory,
     )
+
+
+def _check_supabase_provider_enabled(provider: str) -> bool | None:
+    """Best-effort check of Supabase /auth/v1/settings external provider flags."""
+    url = (get_setting("SUPABASE_URL") or "").strip().rstrip("/")
+    anon_key = (get_setting("SUPABASE_ANON_KEY") or "").strip()
+    if not url or not anon_key:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"{url}/auth/v1/settings",
+            headers={"apikey": anon_key},
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        external = payload.get("external") or {}
+        if provider in external:
+            return bool(external[provider])
+    except Exception:
+        return None
+    return None
+
+
+def get_oauth_url(
+    provider: str,
+    *,
+    redirect_to: str,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+) -> str:
+    """Return the Supabase OAuth authorization URL for Google or Apple sign-in."""
+    norm = (provider or "").strip().lower()
+    if norm not in ("google", "apple"):
+        raise AuthenticationError("Unsupported OAuth provider. Choose Google or Apple.")
+    enabled = _check_supabase_provider_enabled(norm)
+    if enabled is False:
+        raise AuthenticationError(
+            f"{norm.title()} sign-in is not enabled in Supabase Auth yet. "
+            f"Enable {norm.title()} in Supabase Dashboard -> Authentication -> Sign In / Providers."
+        )
+    try:
+        anon = anon_client_factory()
+        resp = anon.auth.sign_in_with_oauth(
+            {"provider": norm, "options": {"redirect_to": redirect_to}}
+        )
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("OAuth URL generation failed for %s: %s", norm, exc.__class__.__name__)
+        raise AuthenticationError(
+            f"Could not start {norm.title()} sign-in. Ensure {norm.title()} provider is enabled in Supabase Auth."
+        ) from exc
+    url = _extract_attr(resp, "url", "")
+    if not url:
+        raise AuthenticationError(f"Supabase did not return a {norm.title()} sign-in URL.")
+    return str(url)
+
+
+def exchange_oauth_code(
+    auth_code: str,
+    *,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> AuthenticatedUser:
+    """Exchange a Supabase OAuth PKCE code for a verified server-side user session."""
+    if not auth_code or not isinstance(auth_code, str):
+        raise AuthenticationError("Missing OAuth authorization code.")
+    try:
+        anon = anon_client_factory()
+        result = anon.auth.exchange_code_for_session({"auth_code": auth_code})
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("OAuth code exchange failed: %s", exc.__class__.__name__)
+        raise AuthenticationError("OAuth sign-in could not be completed. Please try again.") from exc
+
+    session_obj = _extract_attr(result, "session", None)
+    access_token = _extract_attr(session_obj, "access_token", "")
+    refresh_token = _extract_attr(session_obj, "refresh_token", "")
+    if not access_token:
+        raise AuthenticationError("OAuth session did not include an access token.")
+
+    user = verify_session(
+        access_token,
+        refresh_token=refresh_token,
+        anon_client_factory=anon_client_factory,
+        service_client_factory=service_client_factory,
+    )
+    write_audit_log(
+        event_type="oauth_login_success",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="success",
+        detail=f"OAuth authenticated as role={user.role}",
+        service_client_factory=service_client_factory,
+    )
+    return user

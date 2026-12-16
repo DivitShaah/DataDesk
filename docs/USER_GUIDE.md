@@ -15,6 +15,12 @@ Welcome to the **Natural Language to SQL Generator (NL2SQL)** platform. The appl
    - The read-only **Results** table (capped at 200 rows).
 5. Expand **Sample Database Schema (3 Tables)** at the bottom to inspect the available columns.
 
+### AI Intelligence Features (All Workspaces)
+- **Multilingual Questions:** Ask in **English**, **Hindi**, **Marathi**, or **Hinglish**; explanations and AI summaries match your input language.
+- **Multiple Questions in One Prompt:** Ask up to 4 independent questions together (for example, separated by `?`, newlines, or `and` / `aur`) to view each result block cleanly.
+- **Clarifying Questions:** Ambiguous requests show selectable clarification options so you can pick the exact metric or interpretation with one click.
+- **Aggregate-Only AI Summaries:** Every query result includes a 2-sentence plain-language summary generated strictly from aggregate statistics (never raw rows or PII).
+
 > **Note:** The Public Demo uses an isolated 3-table sample SQLite database and applies session rate limiting (15 queries per minute).
 
 ---

@@ -200,8 +200,18 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
         dummy_engine = create_engine("sqlite:///:memory:")
         try:
             with patch(
-                "services.query_service.generate_sql_for_target",
-                return_value={"sql": "SELECT token FROM secrets", "explanation": "Read"},
+                "services.query_service.generate_ai_plan",
+                return_value={
+                    "mode": "queries",
+                    "language": "en",
+                    "items": [
+                        {
+                            "sub_question": "show secret tokens",
+                            "sql": "SELECT token FROM secrets",
+                            "explanation": "Read",
+                        }
+                    ],
+                },
             ):
                 blocked = process_custom_postgres_question(
                     "show secret tokens",

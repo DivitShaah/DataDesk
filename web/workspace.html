@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NL2SQL.ai — Workspace</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cg transform='rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
+<style>
+html,body{background:#000000 !important;color:#ffffff;min-height:100%}
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#000000;--text:#ffffff;--muted:#9a9a9a;--border:rgba(255,255,255,.16);--border-soft:rgba(255,255,255,.10);
+  --surface:rgba(12,12,15,.80);--surface-elevated:rgba(20,20,25,.88);
+}
+body{font-family:"Inter",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;overflow-x:hidden;position:relative}
+a{color:inherit;text-decoration:none}
+button,input,select,textarea{font-family:inherit;color:inherit}
+
+.grain{position:fixed;inset:0;z-index:100;pointer-events:none;opacity:0}
+.hero-photo{position:fixed;inset:0;z-index:0;background:#000;overflow:hidden}
+.hero-photo video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.34}
+.hero-photo::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 50% 0%,rgba(0,0,0,.45) 0%,rgba(0,0,0,.88) 75%,#000 100%);pointer-events:none}
+.page{position:relative;z-index:1;min-height:100vh;display:flex;flex-direction:column}
+
+.header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:22px 40px 14px;z-index:50;position:relative}
+.logo{display:inline-flex;align-items:center;gap:9px;justify-self:start;font-size:15.5px;font-weight:600;letter-spacing:-.03em;color:#fff}
+.logo svg{width:22px;height:22px}
+.logo-suffix{font-weight:400}
+#site-nav{display:flex;align-items:center;gap:8px;justify-self:center}
+#site-nav a,#site-nav button.nav-pill{height:40px;padding:0 18px;border-radius:7px;display:inline-flex;align-items:center;border:1px solid rgba(255,255,255,.16);background:rgba(12,12,14,.48);backdrop-filter:blur(12px);color:#efefef;font-size:14px;cursor:pointer;white-space:nowrap;transition:border-color .2s,background .2s,color .2s}
+#site-nav a:hover,#site-nav button.nav-pill:hover{border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.09);color:#fff}
+#site-nav button.nav-pill.active{border-color:rgba(255,255,255,.6);background:rgba(255,255,255,.12);color:#fff}
+.header-right{justify-self:end;display:flex;align-items:center;gap:10px}
+
+.btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 16px;border-radius:8px;font-size:13.5px;font-weight:500;letter-spacing:0;cursor:pointer;white-space:nowrap;transition:background-color .18s,border-color .18s,opacity .18s}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn-solid{background:#f4f4f6;color:#111113;border:1px solid #f4f4f6}
+.btn-solid:hover:not(:disabled){background:#ffffff;border-color:#ffffff}
+.btn-ghost{background:rgba(255,255,255,.06);color:#fff;border:1px solid rgba(255,255,255,.16)}
+.btn-ghost:hover:not(:disabled){border-color:rgba(255,255,255,.36);background:rgba(255,255,255,.12)}
+.btn-sm{height:32px;padding:0 12px;font-size:12.5px}
+
+.shell{width:100%;max-width:1100px;margin:0 auto;padding:20px 24px 72px;flex:1}
+.panel{background:var(--surface);border:1px solid var(--border-soft);border-radius:12px;padding:24px;margin-bottom:16px}
+.page-title{font-size:32px;font-weight:500;letter-spacing:-.035em;line-height:1.15;margin-bottom:16px}
+.page-title em{font-family:"Instrument Serif","Times New Roman",Times,serif;font-style:italic;font-weight:400;font-size:1.08em;color:#dcdce2}
+.muted{color:var(--muted);font-size:14px;line-height:1.55}
+.field-label{display:block;font-size:13px;font-weight:500;color:#d8d8d8;margin-bottom:8px}
+textarea,input[type="text"],input[type="email"],input[type="password"],input[type="number"],select{width:100%;background:rgba(6,6,8,.9);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:14px;color:#fff;outline:none;transition:border-color .18s,box-shadow .18s}
+textarea:focus,input:focus,select:focus{border-color:rgba(255,255,255,.55);box-shadow:0 0 0 3px rgba(255,255,255,.08)}
+textarea{min-height:92px;resize:vertical;line-height:1.5}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 16px}
+.chip{background:rgba(255,255,255,.05);border:1px solid var(--border-soft);border-radius:6px;padding:7px 11px;font-size:12.5px;color:#d8d8d8;cursor:pointer;text-align:left}
+.chip:hover{border-color:rgba(255,255,255,.5);background:rgba(255,255,255,.1);color:#fff}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--border-soft);padding-bottom:12px}
+.tab-btn{background:transparent;border:1px solid transparent;border-radius:6px;padding:8px 14px;font-size:13.5px;color:var(--muted);cursor:pointer}
+.tab-btn.active{background:rgba(255,255,255,.1);border-color:var(--border);color:#fff}
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.metric-card{background:var(--surface-elevated);border:1px solid var(--border-soft);border-radius:10px;padding:14px 16px}
+.metric-label{font-size:12px;color:var(--muted);margin-bottom:4px}
+.metric-val{font-size:24px;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.sql-box{background:rgba(5,5,7,.92);border:1px solid var(--border);border-radius:8px;padding:14px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;color:#e9eef8;white-space:pre-wrap;overflow-wrap:anywhere}
+.summary-box{background:rgba(186,208,255,.08);border:1px solid rgba(186,208,255,.28);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.55;color:#eef3ff}
+.error-box{background:rgba(190,55,45,.14);border:1px solid rgba(255,115,105,.45);border-radius:8px;padding:12px 14px;color:#ffd5d1;font-size:13.5px}
+.ok-box{background:rgba(60,180,120,.14);border:1px solid rgba(90,220,150,.4);border-radius:8px;padding:11px 14px;color:#d6ffe7;font-size:13.5px}
+.table-wrap{overflow-x:auto;border:1px solid var(--border-soft);border-radius:8px;margin-top:8px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--border-soft);white-space:nowrap}
+th{background:rgba(255,255,255,.06);color:#f2f2f2;font-weight:500}
+td{color:#d4d4d4;font-variant-numeric:tabular-nums}
+tr:last-child td{border-bottom:none}
+.section-label{font-size:12.5px;font-weight:500;color:var(--muted);margin:14px 0 6px}
+.row-between{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.hidden{display:none!important}
+details{border:1px solid var(--border-soft);border-radius:8px;padding:10px 14px;background:rgba(255,255,255,.02)}
+summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
+.check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px;margin:10px 0}
+.check-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0}
+.check-item input{width:auto}
+.chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
+@media (max-width:900px){
+  .header{padding:16px 18px}
+  .grid-2,.grid-4{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body style="background:#000;color:#fff">
+<div class="grain"></div>
+<div class="hero-photo"><video autoplay muted loop playsinline preload="auto" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
+<div class="page">
+  <header class="header">
+    <a class="logo" href="/" aria-label="NL2SQL.ai">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><g transform="rotate(-30 12 12)"><circle cx="7.3" cy="3.2" r="1.45"/><rect x="5.5" y="4.7" width="3.6" height="14.6" rx="1.8"/><rect x="14.9" y="4.7" width="3.6" height="14.6" rx="1.8"/><circle cx="16.7" cy="20.8" r="1.45"/></g></svg>
+      <span>NL2SQL<span class="logo-suffix">.ai</span></span>
+    </a>
+    <nav id="site-nav" aria-label="Workspace Navigation">
+      <a href="/#demo">Public Demo</a>
+      <button type="button" class="nav-pill active" id="nav-ws-btn">Workspace</button>
+      <button type="button" class="nav-pill hidden" id="nav-admin-btn">Admin</button>
+    </nav>
+    <div class="header-right">
+      <span id="header-user-pill" class="muted" style="font-size:12.5px">Verifying session</span>
+      <button type="button" id="header-signout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- PRESENTATION DEMO WORKSPACE (role = demo) -->
+    <section id="ws-presentation-demo" class="hidden">
+      <h1 class="page-title">Company <em>23-Table</em> Workspace</h1>
+      <div class="panel">
+        <div class="row-between" style="margin-bottom:12px">
+          <span class="muted">Connected read-only via <code>nl2sql_app</code> (1,520,828 synthetic rows)</span>
+        </div>
+        <label class="field-label" for="pres-question">Ask across HR, Sales, Orders, Projects &amp; Procurement</label>
+        <textarea id="pres-question" placeholder="Ask in English, Hindi, Marathi, or Hinglish..."></textarea>
+        <div class="chips" id="pres-examples"></div>
+        <button type="button" id="pres-run-btn" class="btn btn-solid">Generate SQL</button>
+      </div>
+      <div id="pres-output"></div>
+      <details>
+        <summary>23 Permitted Company Tables</summary>
+        <div id="pres-tables-list" class="chips" style="margin-top:10px"></div>
+      </details>
+    </section>
+
+    <!-- CUSTOMER WORKSPACE (role = user / admin) -->
+    <section id="ws-customer" class="hidden">
+      <h1 class="page-title">Database <em>Workspace</em></h1>
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-cust-tab="query">Query Database</button>
+        <button type="button" class="tab-btn" data-cust-tab="connections" id="cust-conn-tab-btn">Data Sources (0)</button>
+        <button type="button" class="tab-btn" data-cust-tab="history">Query History</button>
+      </div>
+
+      <div id="cust-tab-query">
+        <div class="panel">
+          <div class="row-between" style="margin-bottom:12px">
+            <span class="muted" id="cust-conn-meta">Select a connection</span>
+            <div style="min-width:260px"><select id="cust-conn-select"></select></div>
+          </div>
+          <label class="field-label" for="cust-question">Your question</label>
+          <textarea id="cust-question" placeholder="Ask a question about your permitted tables..."></textarea>
+          <div style="margin-top:12px"><button type="button" id="cust-run-btn" class="btn btn-solid">Generate SQL</button></div>
+        </div>
+        <div id="cust-output"></div>
+      </div>
+
+      <div id="cust-tab-connections" class="hidden">
+        <div class="panel">
+          <h2 style="font-size:18px;font-weight:500;margin-bottom:6px">Import CSV, Excel (.xlsx), or SQLite (.db)</h2>
+          <p class="muted" style="margin-bottom:14px">Upload a spreadsheet or SQLite snapshot (up to 15 MB) into your private, read-only workspace. Only your account can access it.</p>
+          <div id="ds-feedback" style="margin-bottom:12px"></div>
+          <form id="form-upload-ds">
+            <div class="grid-2" style="margin-bottom:12px">
+              <div><label class="field-label" for="ds-name">Dataset Name (optional)</label><input type="text" id="ds-name" placeholder="Sales Q4 Sheet"></div>
+              <div><label class="field-label" for="ds-file">File (.csv, .xlsx, .db, .sqlite)</label><input type="file" id="ds-file" accept=".csv,.xlsx,.db,.sqlite" required></div>
+            </div>
+            <button type="submit" class="btn btn-solid" id="ds-upload-btn">Upload &amp; Discover Tables</button>
+          </form>
+        </div>
+        <div id="ds-list"></div>
+
+        <div class="panel">
+          <h2 style="font-size:18px;font-weight:500;margin-bottom:6px">Connect PostgreSQL or Supabase</h2>
+          <p class="muted" style="margin-bottom:14px">Use a read-only database user. Private/local IPs are blocked (SSRF guard) and passwords are encrypted with Fernet.</p>
+          <div id="conn-feedback" style="margin-bottom:12px"></div>
+          <form id="form-add-conn">
+            <div class="grid-2" style="margin-bottom:12px">
+              <div><label class="field-label">Connection Name</label><input type="text" id="c-name" required placeholder="Analytics DB"></div>
+              <div><label class="field-label">Provider</label><select id="c-provider"><option value="postgresql">postgresql</option><option value="supabase">supabase</option></select></div>
+              <div><label class="field-label">Host</label><input type="text" id="c-host" required placeholder="db.example.com"></div>
+              <div><label class="field-label">Port</label><input type="number" id="c-port" value="5432" min="1" max="65535" required></div>
+              <div><label class="field-label">Database Name</label><input type="text" id="c-dbname" value="postgres" required></div>
+              <div><label class="field-label">Read-Only Username</label><input type="text" id="c-user" required placeholder="readonly_user"></div>
+              <div><label class="field-label">Password</label><input type="password" id="c-pass" required></div>
+              <div><label class="field-label">SSL Mode</label><select id="c-ssl"><option value="require">require</option><option value="verify-ca">verify-ca</option><option value="verify-full">verify-full</option></select></div>
+            </div>
+            <div class="row-between">
+              <button type="button" id="conn-test-btn" class="btn btn-ghost">Test Connection</button>
+              <button type="submit" class="btn btn-solid">Save &amp; Discover Schema</button>
+            </div>
+          </form>
+        </div>
+        <div id="conn-list"></div>
+      </div>
+
+      <div id="cust-tab-history" class="hidden">
+        <div class="panel">
+          <div class="row-between" style="margin-bottom:10px">
+            <strong>Your Query History</strong>
+            <div style="display:flex;gap:8px">
+              <button type="button" id="history-export-btn" class="btn btn-ghost btn-sm">Export History CSV</button>
+              <button type="button" id="history-refresh-btn" class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+          </div>
+          <div id="history-body"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ADMIN DASHBOARD (role = admin only) -->
+    <section id="ws-admin" class="hidden">
+      <div class="row-between" style="margin-bottom:14px">
+        <h1 class="page-title" style="margin-bottom:0">Admin <em>Control</em></h1>
+        <button type="button" id="admin-refresh-btn" class="btn btn-ghost btn-sm">Refresh Metrics</button>
+      </div>
+      <div class="panel">
+        <div id="admin-error" class="error-box hidden" style="margin-bottom:12px"></div>
+        <div id="admin-metrics" class="grid-4"></div>
+        <div class="tabs">
+          <button type="button" class="tab-btn active" data-adm-tab="users">Users &amp; Roles</button>
+          <button type="button" class="tab-btn" data-adm-tab="audits">Auth &amp; Admin Logs</button>
+          <button type="button" class="tab-btn" data-adm-tab="conns">Connections</button>
+          <button type="button" class="tab-btn" data-adm-tab="queries">Query Logs</button>
+        </div>
+        <div id="admin-tab-body"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function(){
+  var state = { user: null, connections: [], datasets: [], adminData: null, adminTab: "users", panel: "workspace" };
+
+  function getTokens(){
+    return {
+      access: localStorage.getItem("nl2sql_access_token") || "",
+      refresh: localStorage.getItem("nl2sql_refresh_token") || ""
+    };
+  }
+  function setTokens(access, refresh){
+    if(access) localStorage.setItem("nl2sql_access_token", access); else localStorage.removeItem("nl2sql_access_token");
+    if(refresh) localStorage.setItem("nl2sql_refresh_token", refresh); else localStorage.removeItem("nl2sql_refresh_token");
+  }
+  function esc(v){
+    return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  }
+
+  async function api(url, opts){
+    opts = opts || {};
+    var t = getTokens();
+    var headers = Object.assign({"Content-Type":"application/json"}, opts.headers || {});
+    if(t.access) headers["Authorization"] = "Bearer " + t.access;
+    if(t.refresh) headers["X-Refresh-Token"] = t.refresh;
+    var res = await fetch(url, Object.assign({}, opts, {headers: headers}));
+    var data = await res.json().catch(function(){return {};});
+    if(data && data.user && data.user.access_token){
+      setTokens(data.user.access_token, data.user.refresh_token || "");
+    }
+    return {ok: res.ok, status: res.status, data: data};
+  }
+
+  function csvSafeCell(val){
+    var s = val == null ? "" : String(val);
+    if(/^[=+\-@]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  function downloadCsv(columns, rows, filename){
+    var lines = [columns.map(csvSafeCell).join(",")];
+    rows.forEach(function(r){ lines.push(columns.map(function(c){ return csvSafeCell(r[c]); }).join(",")); });
+    var blob = new Blob([lines.join("\r\n")], {type: "text/csv;charset=utf-8;"});
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = filename;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  }
+
+  async function downloadExcel(columns, rows, sqlText, filename){
+    var res = await fetch("/api/export/excel", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_result"})
+    });
+    if(!res.ok) return;
+    var blob = await res.blob();
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = (filename || "nl2sql_result") + ".xlsx";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  }
+
+  function renderAutoChart(columns, rows, chartSpec, mode){
+    if(!columns || columns.length < 2 || !rows || rows.length < 2 || rows.length > 25) return "";
+    var labelCol = (chartSpec && chartSpec.label_col) || columns.find(function(c){ return typeof rows[0][c] === "string"; });
+    var numCol = (chartSpec && chartSpec.value_col) || columns.find(function(c){ return typeof rows[0][c] === "number" && !/id$/i.test(c); });
+    if(!labelCol || !numCol) return "";
+    var activeMode = mode || (chartSpec && chartSpec.chart_type) || "bar";
+    var slice = rows.slice(0, 12);
+    var vals = slice.map(function(r){ return Number(r[numCol]) || 0; });
+    var maxVal = Math.max.apply(null, vals.concat([1]));
+    var minVal = Math.min.apply(null, vals.concat([0]));
+    var bodyHtml = "";
+    if(activeMode === "hide"){
+      bodyHtml = "";
+    } else if(activeMode === "line"){
+      var w = 520, h = 140, padX = 20, padY = 18;
+      var span = (maxVal - minVal) || 1;
+      var pts = slice.map(function(r, i){
+        var x = slice.length === 1 ? w / 2 : padX + (i * (w - padX * 2) / (slice.length - 1));
+        var y = h - padY - (((Number(r[numCol]) || 0) - minVal) / span) * (h - padY * 2);
+        return x.toFixed(1) + "," + y.toFixed(1);
+      });
+      var dots = pts.map(function(p, i){
+        var xy = p.split(",");
+        return '<circle cx="'+xy[0]+'" cy="'+xy[1]+'" r="3.5" fill="#ffffff"><title>'+esc(slice[i][labelCol])+': '+esc(vals[i].toLocaleString())+'</title></circle>';
+      }).join("");
+      bodyHtml = '<svg viewBox="0 0 '+w+' '+h+'" style="width:100%;height:140px;display:block;overflow:visible">' +
+        '<line x1="'+padX+'" y1="'+(h-padY)+'" x2="'+(w-padX)+'" y2="'+(h-padY)+'" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>' +
+        '<polyline fill="none" stroke="#e4e4e7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="'+pts.join(" ")+'"/>' +
+        dots + '</svg>' +
+        '<div class="row-between muted" style="font-size:11.5px;margin-top:4px"><span>'+esc(slice[0][labelCol])+'</span><span>'+esc(slice[slice.length-1][labelCol])+'</span></div>';
+    } else {
+      bodyHtml = slice.map(function(r){
+        var v = Number(r[numCol]) || 0;
+        var pct = Math.max(2, Math.round((v / maxVal) * 100));
+        return '<div style="display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px">' +
+          '<span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r[labelCol])+'</span>' +
+          '<div style="height:10px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><div style="width:'+pct+'%;height:100%;background:linear-gradient(90deg,#ffffff,#9a9a9a)"></div></div>' +
+          '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(v.toLocaleString())+'</span></div>';
+      }).join("");
+    }
+    return '<div class="chart-wrap">' +
+      '<div class="row-between" style="margin-bottom:'+(activeMode==="hide"?"0":"8px")+'"><span class="section-label" style="margin:0">Auto Chart · '+esc(numCol)+' by '+esc(labelCol)+'</span>' +
+      '<div style="display:flex;gap:6px">' +
+      '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="bar"'+(activeMode==="bar"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Bar</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="line"'+(activeMode==="line"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Line</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="hide"'+(activeMode==="hide"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Hide</button>' +
+      '</div></div>'+bodyHtml+'</div>';
+  }
+
+  function renderTableHtml(columns, rows){
+    if(!columns || !columns.length) return '<p class="muted">No columns returned.</p>';
+    var thead = "<thead><tr>" + columns.map(function(c){return "<th>"+esc(c)+"</th>";}).join("") + "</tr></thead>";
+    var tbody = "<tbody>" + rows.map(function(r){return "<tr>"+columns.map(function(c){return "<td>"+esc(r[c])+"</td>";}).join("")+"</tr>";}).join("") + "</tbody>";
+    return '<div class="table-wrap"><table>'+thead+tbody+"</table></div>";
+  }
+
+  function renderOutcome(containerEl, outcome, rerunFn){
+    containerEl.innerHTML = "";
+    if(!outcome) return;
+    if(outcome.status === "clarify"){
+      var cCard = document.createElement("div");
+      cCard.className = "panel";
+      cCard.innerHTML = '<div class="section-label" style="margin-top:0">Clarification Needed</div><p style="margin-bottom:12px">'+esc(outcome.clarifying_question)+'</p><div class="chips" id="clarify-opts"></div>';
+      containerEl.appendChild(cCard);
+      var wrap = cCard.querySelector("#clarify-opts");
+      (outcome.options || []).forEach(function(opt){
+        var btn = document.createElement("button");
+        btn.type = "button"; btn.className = "btn btn-ghost btn-sm"; btn.textContent = opt;
+        btn.addEventListener("click", function(){ rerunFn(opt); });
+        wrap.appendChild(btn);
+      });
+      return;
+    }
+    if(outcome.status !== "ok" && outcome.status !== "partial"){
+      containerEl.innerHTML = '<div class="panel"><div class="error-box">'+esc(outcome.error || ("Status: " + outcome.status))+'</div></div>';
+      return;
+    }
+    var items = (outcome.results && outcome.results.length) ? outcome.results : [outcome];
+    items.forEach(function(item, idx){
+      var card = document.createElement("div");
+      card.className = "panel";
+      if(item.status !== "ok"){
+        card.innerHTML = '<div class="error-box">Sub-query '+(idx+1)+' failed ('+esc(item.status)+').</div>';
+        containerEl.appendChild(card);
+        return;
+      }
+      var header = items.length > 1 ? '<div class="section-label" style="margin-top:0">Question '+(idx+1)+': '+esc(item.sub_question)+'</div>' : "";
+      var summaryHtml = item.summary ? '<div class="section-label">AI Summary (Aggregates Only)</div><div class="summary-box">'+esc(item.summary)+'</div>' : "";
+      var truncNote = item.truncated ? '<p class="muted" style="margin-top:6px">Results capped at safety limit ('+(item.row_cap || outcome.row_cap || 100)+' rows).</p>' : "";
+      var chartHtml = renderAutoChart(item.columns, item.rows, item.chart_spec);
+      card.innerHTML = header + summaryHtml +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated SQL</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy SQL</button><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export CSV</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Excel</button></div></div>' +
+        '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
+        (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
+        '<div class="chart-slot">'+chartHtml+'</div>' +
+        '<div class="section-label">Results ('+item.row_count+' row'+(item.row_count===1?"":"s")+')</div>' +
+        truncNote +
+        renderTableHtml(item.columns, item.rows);
+      card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
+        navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
+        e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy SQL"; }, 1200);
+      });
+      card.querySelector(".export-csv-btn").addEventListener("click", function(){
+        downloadCsv(item.columns || [], item.rows || [], "nl2sql_result_" + (idx + 1) + ".csv");
+      });
+      card.querySelector(".export-xlsx-btn").addEventListener("click", function(){
+        downloadExcel(item.columns || [], item.rows || [], item.sql || "", "nl2sql_result_" + (idx + 1));
+      });
+      function bindChartModes(){
+        card.querySelectorAll(".chart-mode-btn").forEach(function(b){
+          b.addEventListener("click", function(){
+            card.querySelector(".chart-slot").innerHTML = renderAutoChart(item.columns, item.rows, item.chart_spec, b.dataset.mode);
+            bindChartModes();
+          });
+        });
+      }
+      bindChartModes();
+      containerEl.appendChild(card);
+    });
+  }
+
+  function showPanel(panel){
+    state.panel = panel;
+    var isAdm = panel === "admin" && state.user && state.user.role === "admin";
+    document.getElementById("nav-ws-btn").classList.toggle("active", !isAdm);
+    document.getElementById("nav-admin-btn").classList.toggle("active", isAdm);
+    document.getElementById("ws-admin").classList.toggle("hidden", !isAdm);
+    document.getElementById("ws-presentation-demo").classList.toggle("hidden", isAdm || !state.user || state.user.role !== "demo");
+    document.getElementById("ws-customer").classList.toggle("hidden", isAdm || !state.user || state.user.role === "demo");
+    if(isAdm) loadAdminOverview();
+  }
+
+  async function runPresentation(questionText){
+    var qEl = document.getElementById("pres-question");
+    if(questionText !== undefined) qEl.value = questionText;
+    var btn = document.getElementById("pres-run-btn");
+    btn.disabled = true; btn.textContent = "Running...";
+    var res = await api("/api/workspace/presentation/query", {method:"POST", body: JSON.stringify({question: qEl.value})});
+    btn.disabled = false; btn.textContent = "Generate SQL";
+    renderOutcome(document.getElementById("pres-output"), res.data, function(opt){ runPresentation(opt); });
+  }
+
+  function refreshSourceDropdown(){
+    var sel = document.getElementById("cust-conn-select");
+    var opts = [];
+    (state.connections || []).forEach(function(c){
+      opts.push('<option value="pg:'+esc(c.id)+'">[DB] '+esc(c.name)+" ("+esc(c.dbname)+")</option>");
+    });
+    (state.datasets || []).forEach(function(d){
+      opts.push('<option value="ds:'+esc(d.id)+'">['+esc(d.source_type.toUpperCase())+'] '+esc(d.name)+" ("+(d.tables ? d.tables.length : 0)+" table"+((d.tables && d.tables.length===1)?"":"s")+")</option>");
+    });
+    sel.innerHTML = opts.length ? opts.join("") : '<option value="">No data sources added yet</option>';
+    var totalCount = (state.connections || []).length + (state.datasets || []).length;
+    document.getElementById("cust-conn-tab-btn").textContent = "Data Sources (" + totalCount + ")";
+    updateSelectedSourceMeta();
+  }
+
+  function updateSelectedSourceMeta(){
+    var val = document.getElementById("cust-conn-select").value;
+    var meta = document.getElementById("cust-conn-meta");
+    if(val.indexOf("pg:") === 0){
+      var id = val.slice(3);
+      var c = (state.connections || []).find(function(x){return x.id === id;});
+      meta.textContent = c ? "Connected as " + c.db_user + " · Permitted tables: " + (c.selected_tables.length || Object.keys(c.cached_schema).length) + " · SSL: " + c.sslmode : "Select a data source";
+    } else if(val.indexOf("ds:") === 0){
+      var did = val.slice(3);
+      var d = (state.datasets || []).find(function(x){return x.id === did;});
+      meta.textContent = d ? "Private " + d.source_type.toUpperCase() + " dataset · Tables: " + (d.tables || []).join(", ") : "Select a data source";
+    } else {
+      meta.textContent = "Add a PostgreSQL/Supabase connection or upload a CSV/Excel/SQLite file in Data Sources.";
+    }
+  }
+
+  async function loadDatasets(){
+    var res = await api("/api/datasets");
+    if(!res.ok) return;
+    state.datasets = res.data.datasets || [];
+    refreshSourceDropdown();
+    var dsList = document.getElementById("ds-list");
+    dsList.innerHTML = "";
+    state.datasets.forEach(function(ds){
+      var div = document.createElement("div");
+      div.className = "panel";
+      div.innerHTML = '<div class="row-between"><strong>'+esc(ds.name)+' ('+esc(ds.source_type.toUpperCase())+')</strong><span class="muted">'+esc(ds.original_filename)+' · '+(ds.tables || []).length+' table(s)</span></div>' +
+        '<div class="chips">'+(ds.tables || []).map(function(t){return '<span class="chip" style="cursor:default">'+esc(t)+'</span>';}).join("")+'</div>' +
+        '<div class="row-between" style="margin-top:8px"><button type="button" class="btn btn-solid btn-sm use-ds">Query Dataset</button><button type="button" class="btn btn-ghost btn-sm del-ds">Delete</button></div>';
+      div.querySelector(".use-ds").addEventListener("click", function(){
+        document.getElementById("cust-conn-select").value = "ds:" + ds.id;
+        updateSelectedSourceMeta();
+        document.querySelector('[data-cust-tab="query"]').click();
+      });
+      div.querySelector(".del-ds").addEventListener("click", async function(){
+        await api("/api/datasets/" + ds.id, {method:"DELETE"});
+        loadDatasets();
+      });
+      dsList.appendChild(div);
+    });
+  }
+
+  async function loadConnections(){
+    var res = await api("/api/connections");
+    if(!res.ok) return;
+    state.connections = res.data.connections || [];
+    refreshSourceDropdown();
+
+    var listEl = document.getElementById("conn-list");
+    listEl.innerHTML = "";
+    state.connections.forEach(function(conn){
+      var allTables = Object.keys(conn.cached_schema || {});
+      var div = document.createElement("div");
+      div.className = "panel";
+      div.innerHTML = '<div class="row-between"><strong>'+esc(conn.name)+' ('+esc(conn.provider)+')</strong><span class="muted">'+esc(conn.host)+':'+conn.port+' · '+esc(conn.last_status)+'</span></div>' +
+        '<div class="check-grid">' + allTables.map(function(t){return '<label class="check-item"><input type="checkbox" value="'+esc(t)+'" '+(conn.selected_tables.indexOf(t)>=0?"checked":"")+'>'+esc(t)+'</label>';}).join("") + '</div>' +
+        '<div class="row-between" style="margin-top:10px"><div style="display:flex;gap:8px"><button type="button" class="btn btn-solid btn-sm save-tbl">Save Tables</button><button type="button" class="btn btn-ghost btn-sm ref-conn">Refresh Schema</button></div><button type="button" class="btn btn-ghost btn-sm del-conn">Delete</button></div>';
+      div.querySelector(".save-tbl").addEventListener("click", async function(){
+        var picked = [].slice.call(div.querySelectorAll("input:checked")).map(function(i){return i.value;});
+        await api("/api/connections/"+conn.id+"/tables", {method:"PUT", body: JSON.stringify({selected_tables: picked})});
+        loadConnections();
+      });
+      div.querySelector(".ref-conn").addEventListener("click", async function(){
+        await api("/api/connections/"+conn.id+"/refresh", {method:"POST"});
+        loadConnections();
+      });
+      div.querySelector(".del-conn").addEventListener("click", async function(){
+        await api("/api/connections/"+conn.id, {method:"DELETE"});
+        loadConnections();
+      });
+      listEl.appendChild(div);
+    });
+  }
+
+  async function loadHistory(){
+    var res = await api("/api/workspace/history");
+    var el = document.getElementById("history-body");
+    if(!res.ok){ el.innerHTML = '<div class="error-box">Could not load query history.</div>'; return; }
+    var rows = res.data.history || [];
+    state.historyRows = rows;
+    if(!rows.length){ el.innerHTML = '<p class="muted">No queries recorded for this account yet.</p>'; return; }
+    var tableRows = rows.map(function(r, i){
+      return '<tr><td>'+esc(r.created_at)+'</td><td>'+esc(r.workspace_type)+'</td><td>'+esc(r.status)+'</td><td>'+esc(r.row_count)+'</td><td>'+esc(r.question_preview)+'</td><td><code>'+esc(r.generated_sql)+'</code></td><td><button type="button" class="btn btn-ghost btn-sm hist-load-btn" data-hidx="'+i+'">Load</button></td></tr>';
+    }).join("");
+    el.innerHTML = '<div class="table-wrap"><table><thead><tr><th>created_at</th><th>workspace_type</th><th>status</th><th>row_count</th><th>question_preview</th><th>generated_sql</th><th>action</th></tr></thead><tbody>'+tableRows+'</tbody></table></div>';
+    el.querySelectorAll(".hist-load-btn").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        var r = rows[Number(btn.dataset.hidx)];
+        if(!r) return;
+        document.getElementById("cust-question").value = r.question_preview || "";
+        document.querySelector('[data-cust-tab="query"]').click();
+      });
+    });
+  }
+
+  async function runCustomerQuery(questionText){
+    var selVal = document.getElementById("cust-conn-select").value;
+    if(!selVal){
+      document.getElementById("cust-output").innerHTML = '<div class="panel"><div class="error-box">Select or add a data source first.</div></div>';
+      return;
+    }
+    var qEl = document.getElementById("cust-question");
+    if(questionText !== undefined) qEl.value = questionText;
+    var btn = document.getElementById("cust-run-btn");
+    btn.disabled = true; btn.textContent = "Running...";
+    var endpoint = selVal.indexOf("ds:") === 0
+      ? "/api/datasets/" + selVal.slice(3) + "/query"
+      : "/api/connections/" + selVal.slice(3) + "/query";
+    var res = await api(endpoint, {method:"POST", body: JSON.stringify({question: qEl.value})});
+    btn.disabled = false; btn.textContent = "Generate SQL";
+    renderOutcome(document.getElementById("cust-output"), res.data, function(opt){ runCustomerQuery(opt); });
+  }
+
+  async function loadAdminOverview(){
+    var errEl = document.getElementById("admin-error"); errEl.classList.add("hidden");
+    var res = await api("/api/admin/overview");
+    if(!res.ok){ errEl.textContent = res.data.error || "Access denied."; errEl.classList.remove("hidden"); return; }
+    state.adminData = res.data;
+    var m = res.data.metrics;
+    var cards = [
+      ["Total Users", m.total_users], ["Active Users", m.active_users],
+      ["Saved DBs", m.connected_databases], ["Healthy DBs", m.healthy_databases],
+      ["Demo Accounts", m.demo_accounts], ["Admin Accounts", m.admin_accounts],
+      ["Logged Queries", m.total_queries_logged], ["Blocked / Failed", m.failed_or_blocked_queries]
+    ];
+    document.getElementById("admin-metrics").innerHTML = cards.map(function(pair){return '<div class="metric-card"><div class="metric-label">'+esc(pair[0])+'</div><div class="metric-val">'+esc(pair[1])+'</div></div>';}).join("");
+    renderAdminTab();
+  }
+
+  function renderAdminTab(){
+    var d = state.adminData;
+    var body = document.getElementById("admin-tab-body");
+    if(!d){ body.innerHTML = ""; return; }
+    if(state.adminTab === "users"){
+      var users = d.users || [];
+      body.innerHTML = renderTableHtml(["email","full_name","role","is_active","last_login_at"], users) +
+        '<div style="margin-top:16px" class="grid-2"><div><label class="field-label">Manage User</label><select id="adm-user-sel">'+users.map(function(u){return '<option value="'+esc(u.id)+'">'+esc(u.email)+' ('+esc(u.role)+')</option>';}).join("")+'</select></div><div><label class="field-label">Role</label><div style="display:flex;gap:8px"><select id="adm-role-sel"><option value="user">user</option><option value="demo">demo</option><option value="admin">admin</option></select><button type="button" id="adm-role-btn" class="btn btn-solid">Update</button><button type="button" id="adm-toggle-btn" class="btn btn-ghost">Toggle Active</button></div></div></div>';
+      body.querySelector("#adm-role-btn").addEventListener("click", async function(){
+        var uid = body.querySelector("#adm-user-sel").value;
+        var role = body.querySelector("#adm-role-sel").value;
+        var r = await api("/api/admin/users/"+uid+"/role", {method:"POST", body: JSON.stringify({role: role})});
+        if(!r.ok) alert(r.data.error || "Failed");
+        loadAdminOverview();
+      });
+      body.querySelector("#adm-toggle-btn").addEventListener("click", async function(){
+        var uid = body.querySelector("#adm-user-sel").value;
+        var cur = users.find(function(u){return u.id === uid;});
+        var r = await api("/api/admin/users/"+uid+"/active", {method:"POST", body: JSON.stringify({is_active: !(cur && cur.is_active)})});
+        if(!r.ok) alert(r.data.error || "Failed");
+        loadAdminOverview();
+      });
+    } else if(state.adminTab === "audits"){
+      body.innerHTML = renderTableHtml(["created_at","event_type","email","actor_role","status","detail"], d.audit_logs || []);
+    } else if(state.adminTab === "conns"){
+      body.innerHTML = renderTableHtml(["name","provider","host_masked","port","sslmode","last_status","last_tested_at"], d.connections || []);
+    } else {
+      body.innerHTML = renderTableHtml(["created_at","workspace_type","status","row_count","question_preview","generated_sql"], d.query_logs || []);
+    }
+  }
+
+  async function init(){
+    var me = await api("/api/auth/me");
+    if(!me.ok || !me.data.user){
+      if(me.status === 401 || me.status === 403) setTokens("", "");
+      window.location.href = "/login";
+      return;
+    }
+    state.user = me.data.user;
+    document.getElementById("header-user-pill").textContent = state.user.email + " (" + state.user.role + ")";
+    document.getElementById("nav-admin-btn").classList.toggle("hidden", state.user.role !== "admin");
+
+    var hRes = await api("/api/health");
+    if(hRes.ok){
+      var pEx = document.getElementById("pres-examples");
+      (hRes.data.company_examples || []).forEach(function(ex){
+        var btn = document.createElement("button");
+        btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
+        btn.addEventListener("click", function(){ runPresentation(ex); });
+        pEx.appendChild(btn);
+      });
+      document.getElementById("pres-tables-list").innerHTML = (hRes.data.company_tables || []).map(function(tb){return '<span class="chip" style="cursor:default">'+esc(tb)+"</span>";}).join("");
+    }
+
+    if(state.user.role !== "demo"){ loadConnections(); loadDatasets(); }
+    document.getElementById("cust-conn-select").addEventListener("change", updateSelectedSourceMeta);
+    showPanel(window.location.hash === "#admin" && state.user.role === "admin" ? "admin" : "workspace");
+  }
+
+  document.getElementById("nav-ws-btn").addEventListener("click", function(){ showPanel("workspace"); });
+  document.getElementById("nav-admin-btn").addEventListener("click", function(){ showPanel("admin"); });
+  document.getElementById("pres-run-btn").addEventListener("click", function(){ runPresentation(); });
+  document.getElementById("cust-run-btn").addEventListener("click", function(){ runCustomerQuery(); });
+  document.getElementById("history-refresh-btn").addEventListener("click", loadHistory);
+  document.getElementById("history-export-btn").addEventListener("click", function(){
+    var rows = state.historyRows || [];
+    if(!rows.length) return;
+    downloadCsv(["created_at","workspace_type","status","row_count","question_preview","generated_sql"], rows, "nl2sql_history.csv");
+  });
+  document.getElementById("admin-refresh-btn").addEventListener("click", loadAdminOverview);
+  document.getElementById("header-signout-btn").addEventListener("click", async function(){
+    await api("/api/auth/logout", {method:"POST"});
+    setTokens("", "");
+    window.location.href = "/";
+  });
+
+  document.querySelectorAll("[data-cust-tab]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      document.querySelectorAll("[data-cust-tab]").forEach(function(x){x.classList.toggle("active", x===btn);});
+      document.getElementById("cust-tab-query").classList.toggle("hidden", btn.dataset.custTab !== "query");
+      document.getElementById("cust-tab-connections").classList.toggle("hidden", btn.dataset.custTab !== "connections");
+      document.getElementById("cust-tab-history").classList.toggle("hidden", btn.dataset.custTab !== "history");
+      if(btn.dataset.custTab === "history") loadHistory();
+    });
+  });
+
+  document.querySelectorAll("[data-adm-tab]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      document.querySelectorAll("[data-adm-tab]").forEach(function(x){x.classList.toggle("active", x===btn);});
+      state.adminTab = btn.dataset.admTab;
+      renderAdminTab();
+    });
+  });
+
+  function readConnPayload(){
+    return {
+      name: document.getElementById("c-name").value,
+      provider: document.getElementById("c-provider").value,
+      host: document.getElementById("c-host").value,
+      port: Number(document.getElementById("c-port").value),
+      dbname: document.getElementById("c-dbname").value,
+      db_user: document.getElementById("c-user").value,
+      password: document.getElementById("c-pass").value,
+      sslmode: document.getElementById("c-ssl").value
+    };
+  }
+  document.getElementById("conn-test-btn").addEventListener("click", async function(){
+    var fb = document.getElementById("conn-feedback"); fb.innerHTML = "";
+    var res = await api("/api/connections/test", {method:"POST", body: JSON.stringify(readConnPayload())});
+    fb.innerHTML = res.ok
+      ? '<div class="ok-box">'+esc(res.data.message)+'</div>'
+      : '<div class="error-box">'+esc(res.data.error || "Connection test failed.")+'</div>';
+  });
+  document.getElementById("form-upload-ds").addEventListener("submit", async function(e){
+    e.preventDefault();
+    var fb = document.getElementById("ds-feedback"); fb.innerHTML = "";
+    var fileInput = document.getElementById("ds-file");
+    var file = fileInput.files && fileInput.files[0];
+    if(!file){ fb.innerHTML = '<div class="error-box">Choose a .csv, .xlsx, .db, or .sqlite file first.</div>'; return; }
+    var btn = document.getElementById("ds-upload-btn");
+    btn.disabled = true; btn.textContent = "Uploading...";
+    try{
+      var b64 = await new Promise(function(resolve, reject){
+        var reader = new FileReader();
+        reader.onload = function(){ resolve(String(reader.result || "")); };
+        reader.onerror = function(){ reject(new Error("File read failed.")); };
+        reader.readAsDataURL(file);
+      });
+      var res = await api("/api/datasets/upload", {
+        method:"POST",
+        body: JSON.stringify({
+          filename: file.name,
+          name: document.getElementById("ds-name").value,
+          content_base64: b64
+        })
+      });
+      if(!res.ok){
+        fb.innerHTML = '<div class="error-box">'+esc(res.data.error || "Upload failed.")+'</div>';
+        return;
+      }
+      fileInput.value = "";
+      document.getElementById("ds-name").value = "";
+      fb.innerHTML = '<div class="ok-box">Imported '+esc(res.data.dataset.name)+' ('+(res.data.dataset.tables || []).join(", ")+').</div>';
+      loadDatasets();
+    } finally {
+      btn.disabled = false; btn.textContent = "Upload & Discover Tables";
+    }
+  });
+
+  document.getElementById("form-add-conn").addEventListener("submit", async function(e){
+    e.preventDefault();
+    var fb = document.getElementById("conn-feedback"); fb.innerHTML = "";
+    var res = await api("/api/connections", {method:"POST", body: JSON.stringify(readConnPayload())});
+    if(!res.ok){ fb.innerHTML = '<div class="error-box">'+esc(res.data.error || "Save failed.")+"</div>"; return; }
+    document.getElementById("c-pass").value = "";
+    fb.innerHTML = '<div class="ok-box">Connection saved and schema discovered.</div>';
+    loadConnections();
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>

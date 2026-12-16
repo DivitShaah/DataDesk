@@ -464,10 +464,10 @@ For a quick syntax check after Python edits:
 python -m compileall -q app.py backend.py db.py services ui tests
 ```
 
-Then run offline unit tests (45 tests) and live Supabase integration tests (10 tests) separately:
+Then run offline unit tests (50 tests) and live Supabase integration tests (10 tests) separately:
 
 ```
-python -m unittest tests.test_database_config tests.test_query_service tests.test_sql_validation tests.test_backend tests.test_public_demo tests.test_security_and_ssrf tests.test_auth_service tests.test_connections_and_isolation tests.test_admin_service -v
+python -m unittest tests.test_database_config tests.test_query_service tests.test_sql_validation tests.test_backend tests.test_public_demo tests.test_security_and_ssrf tests.test_auth_service tests.test_connections_and_isolation tests.test_admin_service tests.test_ai_intelligence -v
 python -m unittest tests.test_query_execution -v
 ```
 

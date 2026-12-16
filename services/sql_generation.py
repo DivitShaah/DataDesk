@@ -159,3 +159,93 @@ def generate_sql_for_target(
     raise RuntimeError(
         "GROQ_API_KEY is required to generate SQL for custom database schemas."
     )
+
+
+def generate_ai_plan(
+    question: str,
+    *,
+    schema_text: str,
+    dialect: str = "PostgreSQL",
+    fallback_generator=None,
+) -> dict:
+    """Generate a Block 2 clarify or multi-query plan using Groq or deterministic fallback."""
+    from services.ai_intelligence import (
+        detect_language,
+        split_multi_questions_heuristic,
+    )
+    from services.config import sync_groq_env_from_secrets
+
+    language = detect_language(question)
+    sync_groq_env_from_secrets()
+
+    if os.environ.get("GROQ_API_KEY"):
+        from backend import analyze_and_generate_queries
+
+        return analyze_and_generate_queries(
+            question,
+            schema_text,
+            dialect=dialect,
+            language=language,
+        )
+
+    if fallback_generator is None:
+        raise RuntimeError(
+            "GROQ_API_KEY is required to generate SQL for custom database schemas."
+        )
+
+    lowered = question.strip().lower()
+    if any(
+        phrase in lowered
+        for phrase in ("top performers", "best employees", "show performance")
+    ) and not any(word in lowered for word in ("salary", "sales", "review", "rating")):
+        return {
+            "mode": "clarify",
+            "language": language,
+            "clarifying_question": "What metric should define 'top performers'?",
+            "options": [
+                "Top performers by highest salary",
+                "Top performers by average salary per department",
+                "Show first 10 employees",
+            ],
+        }
+
+    sub_questions = split_multi_questions_heuristic(question)
+    items = []
+    for sub_q in sub_questions:
+        res = fallback_generator(sub_q)
+        items.append(
+            {
+                "sub_question": sub_q,
+                "sql": res["sql"],
+                "explanation": res["explanation"],
+            }
+        )
+    return {"mode": "queries", "language": language, "items": items}
+
+
+def retry_sql_for_error(
+    question: str,
+    *,
+    failed_sql: str,
+    error_hint: str,
+    schema_text: str,
+    dialect: str = "PostgreSQL",
+    language: str = "en",
+) -> SQLResponse | ParameterizedSQLResponse:
+    """Attempt controlled SQL repair via Groq when a retryable DB error occurs."""
+    from services.config import sync_groq_env_from_secrets
+
+    sync_groq_env_from_secrets()
+    if not os.environ.get("GROQ_API_KEY"):
+        raise RuntimeError("Automatic SQL retry requires GROQ_API_KEY.")
+
+    from backend import correct_sql_with_error
+
+    return correct_sql_with_error(
+        question,
+        failed_sql,
+        error_hint,
+        schema_text,
+        dialect=dialect,
+        language=language,
+    )

@@ -28,7 +28,8 @@ This is a working sample for demonstration.
 | Block 1: Public Demo (isolated 3-table SQLite sandbox + rate limit) | Implemented and unit-tested (`data/public_demo.db`) |
 | Block 1: Supabase Auth, Audit Logs, Customer DB Connections & Admin Dashboard | Implemented and unit-tested offline; requires [`migrations/002_saas_auth_and_connections.sql`](migrations/002_saas_auth_and_connections.sql) & Auth/Fernet env keys for live multi-user runs |
 | Presentation Demo (`role=demo` -> 23-table Supabase via `nl2sql_app`) | Implemented and verified (`nl2sql_app` role and RLS active) |
-| Block 2 (Multilingual, Multi-query, Clarify, Retry, Summaries) & Block 3 (Charts, Exports, History) | Planned |
+| Block 2: Multilingual (EN/HI/MR/Hinglish), Multi-Query, Clarify, Bounded Retry & Aggregate Summaries | Implemented and unit-tested (`services/ai_intelligence.py`) |
+| Block 3 (Charts, Exports, Copy SQL, Query History UI) | Planned |
 | Groq SQL generation (`backend.py`) & local demo fallbacks | Implemented; selects Groq when `GROQ_API_KEY` is configured |
 
 The Supabase database has 23 related tables and 1,520,828 synthetic rows. Large transaction and history tables contain up to 100,000 rows each; smaller lookup tables remain compact. The dataset covers employee history and training, purchasing and vendor payments, customer support, sales and projects. `orders` and `order_items` normalize the sales data; use one representation at a time when calculating revenue to avoid double-counting. The measured Supabase database size is 220.8 MB.
@@ -64,7 +65,8 @@ Keep these settings in the root `.env` locally (or Streamlit `st.secrets` on Str
 
 | File | Purpose |
 |---|---|
-| `app.py`, `ui/` | 3-Block Streamlit entrypoint and modular UI (`public_demo.py`, `workspace.py`, `admin_dashboard.py`, `shared.py`) |
+| `web_app.py`, `web/` | Starlette + Uvicorn web server (`/` exact dark liquid-glass landing page, `/app` workspace + APIs) |
+| `app.py`, `ui/` | Legacy/alternate Streamlit entrypoint and modular UI (`public_demo.py`, `workspace.py`, `admin_dashboard.py`, `shared.py`) |
 | `services/config.py`, `services/security.py` | `.env` / `st.secrets` lookup, `Fernet` encryption, DNS SSRF validator, session rate limiter |
 | `services/demo_db.py` | Isolated 3-table SQLite Public Demo sandbox (`data/public_demo.db`) |
 | `services/supabase_client.py`, `services/auth_service.py` | Supabase Auth, server-side JWT verification/refresh, `auth_audit_logs` & `query_logs` |
@@ -74,7 +76,8 @@ Keep these settings in the root `.env` locally (or Streamlit `st.secrets` on Str
 | `db.py` | Creates separate restricted-app and maintenance SQLAlchemy engines |
 | `migrations/001_readonly_app_role.sql`, `migrations/002_saas_auth_and_connections.sql` | Reviewed manually; `nl2sql_app` role/RLS (`001`) and SaaS Auth/Connections/Logs schema (`002`) |
 | `docs/PHASE_1_SECURITY.md` | Manual database role and credential setup instructions |
-| `tests/` | Separated offline unit tests (`45` tests) and live Supabase integration tests (`10` tests) |
+| `services/ai_intelligence.py` | Language detection (EN/HI/MR/Hinglish), aggregate-only summaries, retry classifier |
+| `tests/` | Separated offline unit tests (`55` tests) and live Supabase integration tests (`10` tests) |
 | `main.py` | Tests the Supabase database connection |
 | `company.db` | Legacy synthetic SQLite snapshot (23 tables, 19,165 rows); unused at runtime and must never be used for Public Demo |
 | `scale_sample_data.py` | Expands Supabase fact and history tables to their configured row targets |

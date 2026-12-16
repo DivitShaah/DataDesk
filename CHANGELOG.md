@@ -108,9 +108,51 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
-## Planned & Deferred Items (Upcoming Blocks 2 & 3)
+## 2026-12-15 — Block 2 AI Intelligence Implementation (Multilingual, Multi-Query, Clarify, Retries & Summaries)
+*Verified via `compileall`, 50 offline unit tests, and 10 live Supabase `nl2sql_app` regression tests.*
+
+- **Status:** Implemented; Tested
+- **What was done:**
+  1. Added [`services/ai_intelligence.py`](services/ai_intelligence.py) with language detection (`en`, `hi`, `mr`, `hinglish`), heuristic multi-question splitting for offline fallback, retryable vs non-retryable SQL error classification (`is_retryable_sql_error`, `sanitize_db_error_for_retry`), and strict aggregate-only 2-sentence summary generation (`compute_aggregate_summary_stats`, `summarize_aggregates` — zero raw PII rows ever sent to Groq).
+  2. Extended [`backend.py`](backend.py) (`build_intelligent_system_prompt`, `parse_intelligent_reply`, `analyze_and_generate_queries`, `correct_sql_with_error`), [`services/sql_generation.py`](services/sql_generation.py) (`generate_ai_plan`, `retry_sql_for_error`), and [`services/query_service.py`](services/query_service.py) (`process_intelligent_question`) with up to 4 independent sub-queries per prompt, interactive clarifying questions, and bounded SQL correction (`MAX_SQL_RETRIES = 2`) with mandatory `parse_read_only_select()` revalidation on every retry.
+  3. Updated [`ui/shared.py`](ui/shared.py), [`ui/public_demo.py`](ui/public_demo.py), and [`ui/workspace.py`](ui/workspace.py) to display detected language badges, selectable clarification option buttons, multi-question result blocks, auto-correction notices, and 2-sentence AI summaries.
+  4. Added 5 unit tests in [`tests/test_ai_intelligence.py`](tests/test_ai_intelligence.py) and updated [`tests/test_connections_and_isolation.py`](tests/test_connections_and_isolation.py).
+- **Why:** Support natural multilingual queries across English, Hindi, Marathi, and Hinglish, handle compound prompts and ambiguous requests cleanly, recover from minor SQL syntax/column errors safely, and give non-technical users privacy-preserving aggregate summaries.
+- **Outcome:** Block 2 backend, UI, and tests complete (`50/50` offline unit tests PASS in `3.320s`; `10/10` live Supabase integration tests PASS in `21.112s`).
+- **Tests performed:** `compileall`, `50` offline unit tests, and `10` live Supabase `nl2sql_app` integration tests; details recorded in [`docs/TESTING.md`](docs/TESTING.md).
+
+---
+
+## 2026-12-15 — Custom Dark Liquid-Glass Web App (`web_app.py`, `web/index.html`, `web/app.html`)
+*Verified via `compileall`, 55 offline unit tests, and live Uvicorn startup (`http://127.0.0.1:8000`).*
+
+- **Status:** Implemented; Tested
+- **What was done:**
+  1. Built [`web_app.py`](web_app.py) on Starlette + Uvicorn serving `/` ([`web/index.html`](web/index.html)), `/app` ([`web/app.html`](web/app.html)), and REST APIs backed by all existing `services/` modules (`demo_db`, `auth_service`, `connection_service`, `admin_service`, `ai_intelligence`, `query_service`).
+  2. Implemented [`web/index.html`](web/index.html) matching the exact pure-black `#000000` single-viewport landing specification: `Inter` + `Instrument Serif` italic hero typography, `.grain` noise overlay, ambient `.hero-photo` video backdrop, 3-column header with liquid-metal nav pills, mobile `.burger` drawer, sparkle `.badge`, liquid-glass `.btn-solid` / `.btn-ghost` buttons, entrance keyframes + rAF fallback, and 3-stat footer.
+  3. Implemented [`web/app.html`](web/app.html) sharing the same `#000000` + liquid-glass design system for **Public Demo**, **User Workspace** (Supabase Auth, **Presentation Demo** 23-table workspace, and **Customer PostgreSQL/Supabase** connections), and **Admin Dashboard** (server-verified `role == 'admin'`), including Copy SQL, multi-query cards, clickable clarification buttons, and 2-sentence aggregate summaries.
+  4. Added [`tests/test_web_app.py`](tests/test_web_app.py) (5 unit tests) while keeping [`app.py`](app.py) (Streamlit) intact.
+- **Outcome:** Full web app runs live at `http://127.0.0.1:8000`; `55/55` offline unit tests PASS in `2.450s`.
+
+---
+
+## 2026-12-16 — Block 3 Results & Exports, Split-Screen Auth, Dataset Uploads, OAuth & Unslop Polish
+*Verified via `compileall`, 66 offline unit tests, live Supabase `/auth/v1/settings` OAuth verification, and live Supabase `test_query_execution` regression.*
+
+- **Status:** Implemented; Tested
+- **What was done:**
+  1. **Block 3 Results, Charts & Exports ([`services/export_service.py`](services/export_service.py), [`requirements.txt`](requirements.txt)):** Added `openpyxl>=3.1`, formula-injection-safe CSV & Excel (`.xlsx` with `Results` + `Query` metadata sheets) via `POST /api/export/excel`, automatic `Bar` / `Line` / `Hide` chart toggles (`recommend_chart_spec`), row-limit truncation notices, and clickable Query History reload + export.
+  2. **Tenant-Isolated User Dataset Uploads ([`services/dataset_service.py`](services/dataset_service.py), [`web_app.py`](web_app.py), [`web/workspace.html`](web/workspace.html)):** Registered users can upload CSV, multi-sheet Excel (`.xlsx`), and SQLite (`.db`/`.sqlite`) files into private per-user storage (`data/user_datasets/<user_id>/`), queried strictly read-only (`mode=ro` + `PRAGMA query_only = ON` + SQLGlot AST allowlist).
+  3. **Dedicated Auth, OAuth & Persistent Sessions ([`web/login.html`](web/login.html), [`services/auth_service.py`](services/auth_service.py)):** Added split-screen `/login` with a custom transparent 3D AI mascot ([`web/assets/mascot.png`](web/assets/mascot.png)), Google & Apple OAuth endpoints (`GET /api/auth/oauth/{provider}`, `POST /api/auth/oauth/exchange`, live `/auth/v1/settings` check; Google enabled & verified live), email confirmation `email_redirect_to` + hash/PKCE callback handling, and `HttpOnly; SameSite=Lax` session cookies so sessions persist across refreshes and homepage navigation.
+  4. **Custom 404, Multi-Line SQL Formatting & Unslop Polish ([`web/404.html`](web/404.html), [`services/sql_validation.py`](services/sql_validation.py)):** Added themed global 404 handler (`page_not_found`), `format_sql_for_display()` for multi-line clause formatting, and ran an `unslop` polish pass removing noise overlays, colored button glows, and decorative hero badges across all four pages.
+  5. **Automated Tests:** Added [`tests/test_exports.py`](tests/test_exports.py), [`tests/test_datasets.py`](tests/test_datasets.py), and expanded [`tests/test_web_app.py`](tests/test_web_app.py) and [`tests/test_sql_validation.py`](tests/test_sql_validation.py) (`66` offline unit tests total).
+- **Why:** Complete Block 3 deliverables, let users query local CSV/Excel/SQLite files alongside PostgreSQL/Supabase, support Google OAuth & persistent sessions, and ship a refined, cohesive web interface.
+- **Outcome:** Block 1, Block 2, and Block 3 complete and verified live at `http://127.0.0.1:8000`.
+
+---
+
+## Planned & Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.
 - **Deferred (Optional Enhancement):** Local CSV / SQLite upload in customer User Workspace (deferred behind PostgreSQL/Supabase connections).
-- **Planned (Block 2 — AI Enhancements):** Multilingual support (English, Hindi, Marathi, Hinglish), multi-question splitting, AI clarifying questions, bounded SQL retry with revalidation, and 2-sentence aggregate-only summaries.
 - **Planned (Block 3 — Results & UX):** Optional automatic Altair charts, CSV/Excel export, Copy SQL button, truncation notices, and tenant-scoped Query History UI.
