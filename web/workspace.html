@@ -730,6 +730,16 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     });
   }
 
+  function formatDateTime(iso){
+    if(!iso) return "";
+    var d = new Date(iso);
+    if(isNaN(d.getTime())) return String(iso).replace("T", " ").slice(0, 19);
+    return d.toLocaleString(undefined, {
+      year: "numeric", month: "short", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit"
+    });
+  }
+
   async function loadHistoryFor(bodyId, questionInputId, queryTabSelector){
     var res = await api("/api/workspace/history");
     var el = document.getElementById(bodyId);
@@ -738,7 +748,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     state.historyRows = rows;
     if(!rows.length){ el.innerHTML = '<p class="muted">No queries recorded for this account yet.</p>'; return; }
     var tableRows = rows.map(function(r, i){
-      return '<tr><td>'+esc(r.created_at)+'</td><td>'+esc(r.workspace_type)+'</td><td>'+esc(r.status)+'</td><td>'+esc(r.row_count)+'</td><td>'+esc(r.question_preview)+'</td><td><code>'+esc(r.generated_sql)+'</code></td><td><button type="button" class="btn btn-ghost btn-sm hist-load-btn" data-hidx="'+i+'">Load</button></td></tr>';
+      return '<tr><td>'+esc(formatDateTime(r.created_at))+'</td><td>'+esc(r.workspace_type)+'</td><td>'+esc(r.status)+'</td><td>'+esc(r.row_count)+'</td><td>'+esc(r.question_preview)+'</td><td><code>'+esc(r.generated_sql)+'</code></td><td><button type="button" class="btn btn-ghost btn-sm hist-load-btn" data-hidx="'+i+'">Load</button></td></tr>';
     }).join("");
     el.innerHTML = '<div class="table-wrap"><table><thead><tr><th>created_at</th><th>workspace_type</th><th>status</th><th>row_count</th><th>question_preview</th><th>generated_sql</th><th>action</th></tr></thead><tbody>'+tableRows+'</tbody></table></div>';
     el.querySelectorAll(".hist-load-btn").forEach(function(btn){
