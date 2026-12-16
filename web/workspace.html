@@ -90,17 +90,14 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .schema-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
 .schema-toolbar input{max-width:300px;padding:8px 11px;font-size:13px}
 .schema-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:12px}
-.schema-card{background:rgba(8,8,11,.88);border:1px solid var(--border-soft);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.schema-card{background:rgba(8,8,11,.88);border:1px solid var(--border-soft);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;user-select:none;-webkit-user-select:none;cursor:default}
 .schema-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:7px;border-bottom:1px solid var(--border-soft)}
 .schema-tbl-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;font-weight:600;color:#fff;overflow-wrap:anywhere}
 .schema-col-count{font-size:11.5px;color:#9a9aa2;background:rgba(255,255,255,.06);padding:2px 8px;border-radius:999px;white-space:nowrap}
 .schema-col-list{display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto;padding-right:4px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.2) transparent}
 .schema-col-list::-webkit-scrollbar{width:5px}
 .schema-col-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.2);border-radius:999px}
-.schema-col-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:6px;background:transparent;border:none;text-align:left;cursor:pointer;transition:background .15s}
-.schema-col-row:hover{background:rgba(255,255,255,.07)}
-.schema-col-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:#e4e4e7;overflow-wrap:anywhere}
-.schema-col-type{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:#8e8e96;white-space:nowrap}
+.schema-col-item{padding:3px 2px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:#d4d4d8;overflow-wrap:anywhere}
 .ws-loader{position:fixed;inset:0;z-index:200;background:#000;display:grid;place-items:center;font-size:14px;color:#c8c8cc}
 .spinner{width:18px;height:18px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle;margin-right:10px}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -203,7 +200,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
           <summary id="cust-schema-summary">Tables &amp; Columns (0)</summary>
           <div class="schema-toolbar">
             <input type="text" id="cust-schema-filter" placeholder="Filter tables or columns..." aria-label="Filter tables or columns">
-            <span class="muted" style="font-size:12px">Click any column to insert into your question</span>
+            <span class="muted" style="font-size:12px">Available tables &amp; columns (read-only reference)</span>
           </div>
           <div class="schema-grid" id="cust-schema-grid"></div>
         </details>
@@ -602,20 +599,12 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       var list = document.createElement("div");
       list.className = "schema-col-list";
       matchedCols.forEach(function(c){
-        var colName = c.column_name || c.column || c.name || "";
-        var colType = c.data_type || c.type || "text";
-        var colBtn = document.createElement("button");
-        colBtn.type = "button";
-        colBtn.className = "schema-col-row";
-        colBtn.title = "Insert " + colName;
-        colBtn.innerHTML = '<span class="schema-col-name">'+esc(colName)+'</span><span class="schema-col-type">'+esc(colType)+'</span>';
-        colBtn.addEventListener("click", function(){
-          var qEl = document.getElementById("cust-question");
-          var cur = qEl.value.trim();
-          qEl.value = cur ? (cur + " " + colName) : colName;
-          qEl.focus();
-        });
-        list.appendChild(colBtn);
+        var colName = typeof c === "string" ? c : (c.column_name || c.column || c.name || "");
+        if(!colName) return;
+        var colItem = document.createElement("div");
+        colItem.className = "schema-col-item";
+        colItem.textContent = colName;
+        list.appendChild(colItem);
       });
       card.appendChild(list);
       grid.appendChild(card);
