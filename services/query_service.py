@@ -120,6 +120,7 @@ def process_intelligent_question(
     dialect: str = "PostgreSQL",
     max_rows: int = MAX_RETURNED_ROWS,
     fallback_generator=None,
+    executor_fn: Callable[..., pd.DataFrame] | None = None,
 ) -> dict[str, object]:
     """Run Block 2 pipeline: multilingual, clarify, multi-query, bounded retry + summary."""
     if not question.strip():
@@ -179,15 +180,23 @@ def process_intelligent_question(
                 break
 
             try:
-                df = _execute_validated_target(
-                    engine=engine_factory(),
-                    sql=current_sql,
-                    params=params,
-                    allowed_tables=allowed_tables,
-                    allowed_functions=allowed_functions,
-                    dialect=sql_dialect,
-                    max_rows=max_rows,
-                )
+                if executor_fn is not None:
+                    df = executor_fn(
+                        engine_factory(),
+                        current_sql,
+                        params,
+                        max_rows=max_rows,
+                    )
+                else:
+                    df = _execute_validated_target(
+                        engine=engine_factory(),
+                        sql=current_sql,
+                        params=params,
+                        allowed_tables=allowed_tables,
+                        allowed_functions=allowed_functions,
+                        dialect=sql_dialect,
+                        max_rows=max_rows,
+                    )
                 final_status = "ok"
                 summary = summarize_aggregates(sub_q, df, language=language)
                 break
