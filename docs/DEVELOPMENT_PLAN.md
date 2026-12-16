@@ -16,11 +16,11 @@ This document tracks the evolution of **Natural Language to SQL Generator (NL2SQ
    - Interactive AI-powered clarifying questions for ambiguous prompts with selectable UI options.
    - Controlled SQL error classification, bounded correction retry (`MAX_SQL_RETRIES = 2`), and mandatory AST revalidation.
    - Concise two-sentence AI result summaries computed strictly from local aggregates (never raw PII rows).
-3. **Block 3 – Results, Charts, Exports & Query History** *(Planned)*
-   - Optional automatic Altair charts (bar, line, etc.) inferred from query output shapes.
-   - CSV and Excel (`.xlsx`) export (`openpyxl` to be reviewed before install).
-   - One-click Copy SQL convenience control.
-   - Tenant-scoped saved Query History view in User Workspace.
+3. **Block 3 – Results, Charts, Exports & Query History** *(Implemented & Verified)*
+   - Automatic `bar` and `line` charts (`recommend_chart_spec`) with Bar/Line/Hide toggles.
+   - Formula-safe CSV and Excel (`.xlsx` via `openpyxl`) export (`services/export_service.py` + `POST /api/export/excel`).
+   - One-click Copy SQL, row-limit truncation notices, and clickable Query History reload/export.
+   - Bonus Workspace Enhancement: Tenant-isolated CSV, multi-sheet Excel (`.xlsx`), and SQLite (`.db`/`.sqlite`) dataset uploads (`services/dataset_service.py`).
 
 ---
 
@@ -29,9 +29,9 @@ This document tracks the evolution of **Natural Language to SQL Generator (NL2SQ
 | Block | Scope | Status | Key Dependencies |
 |---|---|---|---|
 | **Phase 0** | Existing Project Audit, Baseline Hardening & Documentation | **Implemented & Verified** | Existing codebase, `nl2sql_app` setup |
-| **Block 1** | Public Demo, Supabase Auth & Audit Logs, Customer DB Connections, Presentation Demo, Admin Dashboard | **Implemented (Code + Offline Tests Verified)** | Manual review/run of `migrations/002_saas_auth_and_connections.sql` + Supabase Auth/Fernet `.env` keys |
-| **Block 2** | Multilingual (EN/HI/MR/Hinglish), Multi-Query, Clarify, Retry, Aggregate Summaries | **Implemented & Unit-Tested** | Block 1 complete (`services/ai_intelligence.py` + Groq/fallback) |
-| **Block 3** | Auto Charts, CSV/Excel Export, Copy SQL, Query History UI | **Planned** | Block 2 complete; `openpyxl` package approval |
+| **Block 1** | Public Demo, Supabase Auth & Audit Logs, Customer DB Connections, Presentation Demo, Admin Dashboard | **Implemented & Live-Verified** | `migrations/002_saas_auth_and_connections.sql` applied; Google OAuth & `HttpOnly` cookies verified |
+| **Block 2** | Multilingual (EN/HI/MR/Hinglish), Multi-Query, Clarify, Retry, Aggregate Summaries | **Implemented & Verified** | `services/ai_intelligence.py` + Groq/fallback (`67` offline + `10` live integration tests pass) |
+| **Block 3** | Auto Charts (Bar/Line), CSV/Excel Export, Copy SQL, Query History, Dataset Uploads | **Implemented & Verified** | `services/export_service.py`, `services/dataset_service.py`, `openpyxl>=3.1` |
 
 ---
 

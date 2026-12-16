@@ -65,24 +65,26 @@ Keep these settings in the root `.env` locally (or Streamlit `st.secrets` on Str
 
 | File | Purpose |
 |---|---|
-| `web_app.py`, `web/` | Starlette + Uvicorn web server (`/` exact dark liquid-glass landing page, `/app` workspace + APIs) |
+| `web_app.py`, `web/` | Starlette + Uvicorn web server (`/`, `/login` with custom 3D mascot, `/workspace`, `/404` + REST APIs) |
 | `app.py`, `ui/` | Legacy/alternate Streamlit entrypoint and modular UI (`public_demo.py`, `workspace.py`, `admin_dashboard.py`, `shared.py`) |
 | `services/config.py`, `services/security.py` | `.env` / `st.secrets` lookup, `Fernet` encryption, DNS SSRF validator, session rate limiter |
 | `services/demo_db.py` | Isolated 3-table SQLite Public Demo sandbox (`data/public_demo.db`) |
-| `services/supabase_client.py`, `services/auth_service.py` | Supabase Auth, server-side JWT verification/refresh, `auth_audit_logs` & `query_logs` |
+| `services/dataset_service.py` | Tenant-isolated CSV, multi-sheet Excel (`.xlsx`), and SQLite (`.db`/`.sqlite`) uploads (`data/user_datasets/`) |
+| `services/export_service.py` | Formula-safe CSV & Excel (`.xlsx`) workbook export + `bar`/`line` chart recommendation |
+| `services/supabase_client.py`, `services/auth_service.py` | Supabase Auth (Email, Google/Apple OAuth, JWT verify/refresh), `auth_audit_logs` & `query_logs` |
 | `services/connection_service.py`, `services/admin_service.py` | Encrypted customer Postgres connections, schema discovery, tenant pools, Admin RBAC backend |
-| `services/sql_generation.py`, `services/sql_validation.py`, `services/query_execution.py`, `services/query_service.py` | Schema-injectable Groq/demo generation, `sqlglot` AST allowlisting, read-only execution |
+| `services/sql_generation.py`, `services/sql_validation.py`, `services/query_execution.py`, `services/query_service.py` | Schema-injectable Groq/demo generation, `sqlglot` AST allowlisting, multi-line `format_sql_for_display`, read-only execution |
 | `create_db.py` | Creates tables and seeds sample rows using maintenance credentials |
 | `db.py` | Creates separate restricted-app and maintenance SQLAlchemy engines |
 | `migrations/001_readonly_app_role.sql`, `migrations/002_saas_auth_and_connections.sql` | Reviewed manually; `nl2sql_app` role/RLS (`001`) and SaaS Auth/Connections/Logs schema (`002`) |
 | `docs/PHASE_1_SECURITY.md` | Manual database role and credential setup instructions |
 | `services/ai_intelligence.py` | Language detection (EN/HI/MR/Hinglish), aggregate-only summaries, retry classifier |
-| `tests/` | Separated offline unit tests (`55` tests) and live Supabase integration tests (`10` tests) |
+| `tests/` | Separated offline unit tests (`67` tests) and live Supabase integration tests (`10` tests) |
 | `main.py` | Tests the Supabase database connection |
 | `company.db` | Legacy synthetic SQLite snapshot (23 tables, 19,165 rows); unused at runtime and must never be used for Public Demo |
 | `scale_sample_data.py` | Expands Supabase fact and history tables to their configured row targets |
 | `.streamlit/config.toml` | Theme: colours and font |
-| `requirements.txt` | Python packages: Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy, psycopg2, SQLGlot, supabase, cryptography |
+| `requirements.txt` | Python packages: Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy, psycopg2, SQLGlot, supabase, cryptography, openpyxl |
 | `backend.py` | Groq chat-completion request, prompt, and response parsing |
 | `CHANGELOG.md` | Chronological project history reconstructed from Day 1 |
 | `docs/DEVELOPMENT_PLAN.md` | 3-Block SaaS roadmap, approved decisions, and deferred DB proposals |

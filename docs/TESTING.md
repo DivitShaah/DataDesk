@@ -13,7 +13,7 @@ Tests are strictly separated into **Offline Unit Tests** and **Live Supabase Int
 
 ## 2. Test Setup & Commands
 
-### Offline Unit Tests (66 tests)
+### Offline Unit Tests (67 tests)
 Requires `.venv` dependencies only (no network, Supabase, or Groq credentials required):
 
 ```powershell
@@ -41,7 +41,7 @@ Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `u
 
 | Suite | Executed Command | PASS | FAIL | SKIPPED | NOT RUN | Duration |
 |---|---|---|---|---|---|---|
-| **Offline Unit Tests** | `unittest tests.test_database_config ... tests.test_datasets tests.test_web_app -v` | 66 | 0 | 0 | 0 | 3.467s |
+| **Offline Unit Tests** | `unittest tests.test_database_config ... tests.test_datasets tests.test_web_app -v` | 67 | 0 | 0 | 0 | 8.600s |
 | **Live Supabase Integration — `PostgreSQLQueryExecutionTests`** *(admin-engine executor mechanics)* | `unittest tests.test_query_execution -v` | 6 | 0 | 0 | 0 | 21.112s *(combined run)* |
 | **Live Supabase Integration — `RestrictedAppRoleExecutionTests`** *(restricted `nl2sql_app` runtime-role security)* | `unittest tests.test_query_execution -v` | 4 | 0 | 0 | 0 | 21.112s *(combined run)* |
 | **Compilation (`compileall`)** | `compileall -q app.py web_app.py backend.py db.py services ui tests` | All | 0 | 0 | 0 | <1s |
