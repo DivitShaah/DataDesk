@@ -593,6 +593,22 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     document.body.removeChild(a);
   }
 
+  async function downloadPdf(columns, rows, sqlText, filename){
+    var res = await fetch("/api/export/pdf", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_report"})
+    });
+    if(!res.ok) return;
+    var blob = await res.blob();
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = (filename || "nl2sql_report") + ".pdf";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
   async function downloadExcel(columns, rows, sqlText, filename){
     var res = await fetch("/api/export/excel", {
       method: "POST",
@@ -604,6 +620,22 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = (filename || "nl2sql_result") + ".xlsx";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  async function downloadPdf(columns, rows, sqlText, filename){
+    var res = await fetch("/api/export/pdf", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_report"})
+    });
+    if(!res.ok) return;
+    var blob = await res.blob();
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = (filename || "nl2sql_report") + ".pdf";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -747,11 +779,11 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       var truncNote = item.truncated ? '<p class="muted" style="margin-top:6px">Results capped at safety limit ('+outcome.row_cap+' rows).</p>' : "";
       var chartHtml = renderAutoChart(item.columns, item.rows, item.chart_spec);
       card.innerHTML = header + retryNote + summaryHtml +
-        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated SQL</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy SQL</button><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export CSV</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Excel</button></div></div>' +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated SQL</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy SQL</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (SQL + Output)</button></div></div>' +
         '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
         (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
         '<div class="chart-slot">'+chartHtml+'</div>' +
-        '<div class="section-label">Results ('+item.row_count+' row'+(item.row_count===1?"":"s")+')</div>' +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Results ('+item.row_count+' row'+(item.row_count===1?"":"s")+')</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div></div>' +
         truncNote +
         renderTableHtml(item.columns, item.rows);
       card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
@@ -759,11 +791,14 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         e.target.textContent = "Copied";
         setTimeout(function(){ e.target.textContent = "Copy SQL"; }, 1200);
       });
+      card.querySelector(".export-pdf-btn").addEventListener("click", function(){
+        downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1));
+      });
       card.querySelector(".export-csv-btn").addEventListener("click", function(){
-        downloadCsv(item.columns || [], item.rows || [], "nl2sql_result_" + (idx + 1) + ".csv");
+        downloadCsv(item.columns || [], item.rows || [], "nl2sql_data_" + (idx + 1) + ".csv");
       });
       card.querySelector(".export-xlsx-btn").addEventListener("click", function(){
-        downloadExcel(item.columns || [], item.rows || [], item.sql || "", "nl2sql_result_" + (idx + 1));
+        downloadExcel(item.columns || [], item.rows || [], "", "nl2sql_data_" + (idx + 1));
       });
       function bindChartModes(){
         card.querySelectorAll(".chart-mode-btn").forEach(function(b){

@@ -70,6 +70,7 @@ from services.dataset_service import (
 from services.demo_db import DEMO_EXAMPLES, DEMO_MAX_ROWS, DEMO_SCHEMA, create_public_demo_engine
 from services.export_service import (
     dataframe_to_excel_bytes,
+    dataframe_to_pdf_bytes,
     recommend_chart_spec,
     sanitize_filename,
 )
@@ -386,6 +387,24 @@ async def api_export_excel(request: Request) -> Response:
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+async def api_export_pdf(request: Request) -> Response:
+    limited = _rate_limit_response(_EXPORT_RATE_LIMITER, request, scope="pdf")
+    if limited is not None:
+        return limited
+    body = await request.json()
+    columns = [str(c) for c in (body.get("columns") or [])][:50]
+    raw_rows = body.get("rows") or []
+    rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
+    sql_text = str(body.get("sql") or "")[:4000]
+    filename = sanitize_filename(str(body.get("filename") or "nl2sql_report")) + ".pdf"
+    pdf_bytes = dataframe_to_pdf_bytes(columns, rows, sql_text=sql_text)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
@@ -938,6 +957,7 @@ routes = [
     Route("/assets/mascot.png", asset_mascot, methods=["GET"]),
     Route("/api/health", api_health, methods=["GET"]),
     Route("/api/export/excel", api_export_excel, methods=["POST"]),
+    Route("/api/export/pdf", api_export_pdf, methods=["POST"]),
     Route("/api/demo/query", api_demo_query, methods=["POST"]),
     Route("/api/auth/signup", api_auth_signup, methods=["POST"]),
     Route("/api/auth/login", api_auth_login, methods=["POST"]),

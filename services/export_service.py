@@ -97,6 +97,73 @@ def dataframe_to_excel_bytes(
     return out.getvalue()
 
 
+def _pdf_safe(value: Any) -> str:
+    """Convert any cell/SQL value into a Latin-1 safe string for core PDF fonts."""
+    text = "" if value is None else str(value)
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+
+def dataframe_to_pdf_bytes(
+    columns: list[str],
+    rows: list[dict[str, Any]],
+    sql_text: str = "",
+) -> bytes:
+    """Render strictly the SQL query and output table into a downloadable PDF."""
+    from fpdf import FPDF
+
+    orientation = "L" if len(columns) > 4 else "P"
+    pdf = FPDF(orientation=orientation, unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+
+    # 1. SQL Query
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_text_color(24, 24, 27)
+    pdf.cell(0, 7, "SQL Query", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_fill_color(244, 244, 245)
+    pdf.set_draw_color(212, 212, 216)
+    pdf.set_font("Courier", "", 9)
+    pdf.set_text_color(24, 24, 27)
+    sql_body = _pdf_safe((sql_text or "").strip() or "SELECT 1;")
+    pdf.multi_cell(0, 5, sql_body, border=1, fill=True)
+    pdf.ln(5)
+
+    # 2. Output Table
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_text_color(24, 24, 27)
+    pdf.cell(0, 7, "Output Table", new_x="LMARGIN", new_y="NEXT")
+
+    if not columns:
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.cell(0, 6, "No rows returned.")
+        return bytes(pdf.output())
+
+    with pdf.table(
+        borders_layout="SINGLE_TOP_LINE",
+        cell_fill_color=(248, 248, 250),
+        cell_fill_mode="ROWS",
+        line_height=6,
+        text_align="LEFT",
+        width=int(pdf.epw),
+    ) as table:
+        hdr = table.row()
+        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.set_fill_color(24, 24, 27)
+        pdf.set_text_color(255, 255, 255)
+        for col in columns:
+            hdr.cell(_pdf_safe(col))
+
+        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_text_color(24, 24, 27)
+        for row_dict in rows:
+            trow = table.row()
+            for col in columns:
+                trow.cell(_pdf_safe(row_dict.get(col)))
+
+    return bytes(pdf.output())
+
+
 def recommend_chart_spec(columns: list[str], rows: list[dict[str, Any]]) -> dict[str, str] | None:
     """Recommend a bar or line chart when result shape is suitable for visualization."""
     if not columns or len(columns) < 2 or not rows or len(rows) < 2 or len(rows) > 25:
