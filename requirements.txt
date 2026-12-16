@@ -9,3 +9,5 @@ sqlglot>=26.0
 supabase>=2.34
 cryptography>=51.0
 openpyxl>=3.1
+starlette
+uvicorn
