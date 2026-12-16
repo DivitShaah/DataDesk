@@ -180,27 +180,86 @@ def parse_reply(text):
     return {"sql": sql.strip(), "explanation": str(explanation).strip()}
 
 
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+
+
+def complete_chat_with_fallback(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    temperature: float = 0.0,
+    json_mode: bool = True,
+    groq_model: str = MODEL,
+) -> str:
+    """Call Google Gemini as primary LLM, falling back automatically to Groq."""
+    import logging
+    import os
+    import urllib.request
+    from services.config import sync_llm_env_from_secrets
+
+    sync_llm_env_from_secrets()
+    logger = logging.getLogger(__name__)
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    gemini_model = (os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+
+    if gemini_key:
+        try:
+            gen_cfg: dict[str, object] = {"temperature": temperature}
+            if json_mode:
+                gen_cfg["responseMimeType"] = "application/json"
+            payload = {
+                "system_instruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent",
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": gemini_key,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            candidates = data.get("candidates") or []
+            if candidates:
+                parts = (candidates[0].get("content") or {}).get("parts") or []
+                text = "".join(str(p.get("text") or "") for p in parts).strip()
+                if text:
+                    return text
+            raise ValueError("Gemini returned an empty response.")
+        except Exception as exc:
+            logger.warning("Gemini API failed (%s); falling back to Groq.", exc.__class__.__name__)
+
+    groq_key = (os.environ.get("GROQ_API_KEY") or "").strip()
+    if groq_key:
+        from groq import Groq
+
+        client = Groq()
+        completion = client.chat.completions.create(
+            model=groq_model,
+            temperature=temperature,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        return (completion.choices[0].message.content or "").strip()
+
+    raise RuntimeError("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
+
+
 def generate_sql_for_schema(question, schema_text, *, dialect="PostgreSQL"):
     """Generate SQL and an explanation against a supplied schema and SQL dialect."""
-    from groq import Groq
-    from services.config import sync_groq_env_from_secrets
-
-    sync_groq_env_from_secrets()
-    client = Groq()  # reads GROQ_API_KEY from the environment
     system_prompt = (
         SYSTEM_PROMPT
         if schema_text == SCHEMA_TEXT and dialect == "PostgreSQL"
         else build_system_prompt(schema_text, dialect=dialect)
     )
-    completion = client.chat.completions.create(
-        model=MODEL,
-        temperature=0,  # reduces sampling variability; it does not guarantee correctness
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": question},
-        ],
-    )
-    return parse_reply(completion.choices[0].message.content or "")
+    raw = complete_chat_with_fallback(system_prompt, question, temperature=0.0)
+    return parse_reply(raw)
 
 
 def generate_sql(question):
@@ -319,26 +378,14 @@ def analyze_and_generate_queries(
     language: str = "en",
 ) -> dict:
     """Analyze a multilingual/multi-question prompt and return clarify or SQL plan."""
-    from groq import Groq
-    from services.config import sync_groq_env_from_secrets
-
-    sync_groq_env_from_secrets()
-    client = Groq()
     system_prompt = build_intelligent_system_prompt(
         schema_text,
         dialect=dialect,
         language=language,
     )
-    completion = client.chat.completions.create(
-        model=MODEL,
-        temperature=0,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": question},
-        ],
-    )
+    raw = complete_chat_with_fallback(system_prompt, question, temperature=0.0)
     return parse_intelligent_reply(
-        completion.choices[0].message.content or "",
+        raw,
         original_question=question,
         default_language=language,
     )
@@ -353,13 +400,9 @@ def correct_sql_with_error(
     dialect: str = "PostgreSQL",
     language: str = "en",
 ) -> dict:
-    """Ask Groq to repair a failed read-only SQL query using a sanitized DB error hint."""
-    from groq import Groq
+    """Ask LLM (Gemini primary, Groq fallback) to repair a failed read-only SQL query."""
     from services.ai_intelligence import language_display_name
-    from services.config import sync_groq_env_from_secrets
 
-    sync_groq_env_from_secrets()
-    client = Groq()
     lang_name = language_display_name(language)
     system_prompt = (
         f"You fix failed read-only {dialect} SELECT queries.\n\n"
@@ -375,12 +418,5 @@ def correct_sql_with_error(
         f"Database error: {error_hint}\n"
         "Provide a corrected read-only SELECT query."
     )
-    completion = client.chat.completions.create(
-        model=MODEL,
-        temperature=0,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_msg},
-        ],
-    )
-    return parse_reply(completion.choices[0].message.content or "")
+    raw = complete_chat_with_fallback(system_prompt, user_msg, temperature=0.0)
+    return parse_reply(raw)

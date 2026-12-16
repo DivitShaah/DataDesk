@@ -37,12 +37,24 @@ def get_setting(key: str, default: str | None = None) -> str | None:
     return default
 
 
+def sync_llm_env_from_secrets() -> None:
+    """Populate GEMINI_API_KEY, GEMINI_MODEL, and GROQ_API_KEY in os.environ if unset."""
+    for env_key in ("GEMINI_API_KEY", "GEMINI_MODEL", "GROQ_API_KEY"):
+        if not os.environ.get(env_key):
+            val = get_setting(env_key)
+            if val:
+                os.environ[env_key] = val
+
+
 def sync_groq_env_from_secrets() -> None:
-    """Populate GROQ_API_KEY in os.environ from st.secrets if unset."""
-    if not os.environ.get("GROQ_API_KEY"):
-        val = get_setting("GROQ_API_KEY")
-        if val:
-            os.environ["GROQ_API_KEY"] = val
+    """Backwards-compatible alias for sync_llm_env_from_secrets."""
+    sync_llm_env_from_secrets()
+
+
+def has_llm_api_key() -> bool:
+    """Return True when either primary GEMINI_API_KEY or fallback GROQ_API_KEY is set."""
+    sync_llm_env_from_secrets()
+    return bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GROQ_API_KEY"))
 
 
 def is_supabase_auth_configured() -> bool:

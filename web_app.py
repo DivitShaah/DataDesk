@@ -10,6 +10,7 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -304,6 +305,18 @@ async def page_workspace(_request: Request) -> HTMLResponse:
 
 async def page_app(_request: Request) -> HTMLResponse:
     return HTMLResponse((WEB_DIR / "workspace.html").read_text(encoding="utf-8"))
+
+
+async def page_privacy(_request: Request) -> HTMLResponse:
+    return HTMLResponse((WEB_DIR / "privacy.html").read_text(encoding="utf-8"))
+
+
+async def page_terms(_request: Request) -> HTMLResponse:
+    return HTMLResponse((WEB_DIR / "terms.html").read_text(encoding="utf-8"))
+
+
+async def page_cookies(_request: Request) -> HTMLResponse:
+    return HTMLResponse((WEB_DIR / "cookies.html").read_text(encoding="utf-8"))
 
 
 async def asset_mascot(_request: Request) -> FileResponse:
@@ -919,6 +932,9 @@ routes = [
     Route("/login", page_login, methods=["GET"]),
     Route("/workspace", page_workspace, methods=["GET"]),
     Route("/app", page_app, methods=["GET"]),
+    Route("/privacy", page_privacy, methods=["GET"]),
+    Route("/terms", page_terms, methods=["GET"]),
+    Route("/cookies", page_cookies, methods=["GET"]),
     Route("/assets/mascot.png", asset_mascot, methods=["GET"]),
     Route("/api/health", api_health, methods=["GET"]),
     Route("/api/export/excel", api_export_excel, methods=["POST"]),
@@ -949,8 +965,42 @@ routes = [
     Route("/api/admin/users/{user_id}/role", api_admin_user_role, methods=["POST"]),
 ]
 
+_STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _is_csrf_origin_valid(request: Request) -> bool:
+    """Verify Origin/Referer matches the target host on state-changing API requests."""
+    if request.method not in _STATE_CHANGING_METHODS:
+        return True
+    if not request.url.path.startswith("/api/"):
+        return True
+
+    origin = (request.headers.get("origin") or "").strip()
+    referer = (request.headers.get("referer") or "").strip()
+    candidate = origin or referer
+    if not candidate:
+        # Allow non-browser / same-origin clients without Origin/Referer headers;
+        # browser cross-origin fetches/forms always send Origin (or Referer).
+        return True
+
+    parsed = urlparse(candidate)
+    candidate_host = (parsed.netloc or "").lower()
+    expected_hosts = {
+        (request.headers.get("x-forwarded-host") or "").split(",", 1)[0].strip().lower(),
+        (request.headers.get("host") or "").strip().lower(),
+        (request.url.netloc or "").strip().lower(),
+    }
+    expected_hosts.discard("")
+    return bool(candidate_host and candidate_host in expected_hosts)
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        if not _is_csrf_origin_valid(request):
+            return JSONResponse(
+                {"error": "Cross-origin request blocked by CSRF protection."},
+                status_code=403,
+            )
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")

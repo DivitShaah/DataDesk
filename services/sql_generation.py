@@ -127,11 +127,10 @@ def generate_sql_demo(question: str) -> SQLResponse | ParameterizedSQLResponse:
 def generate_sql(
     question: str,
 ) -> SQLResponse | ParameterizedSQLResponse:
-    """Use Groq when configured; otherwise preserve the local demo behavior."""
-    from services.config import sync_groq_env_from_secrets
+    """Use Gemini/Groq when configured; otherwise preserve the local demo behavior."""
+    from services.config import has_llm_api_key
 
-    sync_groq_env_from_secrets()
-    if os.environ.get("GROQ_API_KEY"):
+    if has_llm_api_key():
         from backend import generate_sql as ask_model
 
         return ask_model(question)
@@ -146,10 +145,9 @@ def generate_sql_for_target(
     fallback_generator=None,
 ) -> SQLResponse | ParameterizedSQLResponse:
     """Generate SQL for a custom schema (Public Demo or customer PostgreSQL)."""
-    from services.config import sync_groq_env_from_secrets
+    from services.config import has_llm_api_key
 
-    sync_groq_env_from_secrets()
-    if os.environ.get("GROQ_API_KEY"):
+    if has_llm_api_key():
         from backend import generate_sql_for_schema
 
         return generate_sql_for_schema(question, schema_text, dialect=dialect)
@@ -157,7 +155,7 @@ def generate_sql_for_target(
     if fallback_generator is not None:
         return fallback_generator(question)
     raise RuntimeError(
-        "GROQ_API_KEY is required to generate SQL for custom database schemas."
+        "GEMINI_API_KEY or GROQ_API_KEY is required to generate SQL for custom database schemas."
     )
 
 
@@ -168,17 +166,16 @@ def generate_ai_plan(
     dialect: str = "PostgreSQL",
     fallback_generator=None,
 ) -> dict:
-    """Generate a Block 2 clarify or multi-query plan using Groq or deterministic fallback."""
+    """Generate a Block 2 clarify or multi-query plan using Gemini/Groq or deterministic fallback."""
     from services.ai_intelligence import (
         detect_language,
         split_multi_questions_heuristic,
     )
-    from services.config import sync_groq_env_from_secrets
+    from services.config import has_llm_api_key
 
     language = detect_language(question)
-    sync_groq_env_from_secrets()
 
-    if os.environ.get("GROQ_API_KEY"):
+    if has_llm_api_key():
         from backend import analyze_and_generate_queries
 
         return analyze_and_generate_queries(
@@ -190,7 +187,7 @@ def generate_ai_plan(
 
     if fallback_generator is None:
         raise RuntimeError(
-            "GROQ_API_KEY is required to generate SQL for custom database schemas."
+            "GEMINI_API_KEY or GROQ_API_KEY is required to generate SQL for custom database schemas."
         )
 
     lowered = question.strip().lower()

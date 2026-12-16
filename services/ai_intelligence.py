@@ -270,40 +270,42 @@ def summarize_aggregates(
 ) -> str:
     """Generate a concise 2-sentence summary using aggregate statistics only."""
     stats = compute_aggregate_summary_stats(df)
-    sync_groq_env_from_secrets()
+    from services.config import has_llm_api_key
 
-    import os
-
-    if not os.environ.get("GROQ_API_KEY") and groq_client_factory is None:
+    if groq_client_factory is None and not has_llm_api_key():
         return _offline_aggregate_summary(stats, language)
+
+    lang_label = language_display_name(language)
+    sys_prompt = "You summarize database query outcomes concisely using only provided aggregate statistics."
+    prompt = (
+        f"Write strictly 2 short sentences in {lang_label} summarizing these query result "
+        "aggregates for a non-technical user. Do not mention SQL or invent numbers.\n\n"
+        f"Question: {question}\n"
+        f"Aggregate stats (no raw rows): {stats}"
+    )
 
     try:
         if groq_client_factory is not None:
             client = groq_client_factory()
+            completion = client.chat.completions.create(
+                model="llama-3.1-8b-instant",
+                temperature=0,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            text = (completion.choices[0].message.content or "").strip()
         else:
-            from groq import Groq
+            from backend import complete_chat_with_fallback
 
-            client = Groq()
-
-        lang_label = language_display_name(language)
-        prompt = (
-            f"Write strictly 2 short sentences in {lang_label} summarizing these query result "
-            "aggregates for a non-technical user. Do not mention SQL or invent numbers.\n\n"
-            f"Question: {question}\n"
-            f"Aggregate stats (no raw rows): {stats}"
-        )
-        completion = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
-            temperature=0,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You summarize database query outcomes concisely using only provided aggregate statistics.",
-                },
-                {"role": "user", "content": prompt},
-            ],
-        )
-        text = (completion.choices[0].message.content or "").strip()
+            text = complete_chat_with_fallback(
+                sys_prompt,
+                prompt,
+                temperature=0.0,
+                json_mode=False,
+                groq_model="llama-3.1-8b-instant",
+            )
         if text:
             return text
     except Exception:

@@ -103,6 +103,11 @@ button,input{font-family:inherit;color:inherit}
 @keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.anim{animation:none!important}}
 
+:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+.consent-row{display:flex;align-items:flex-start;gap:10px;margin:0 0 18px;font-size:12.5px;line-height:1.5;color:#a1a1aa;cursor:pointer}
+.consent-row input{margin-top:3px;width:15px;height:15px;accent-color:#ffffff;flex-shrink:0;cursor:pointer}
+.consent-row a{color:#e4e4e7;text-decoration:underline;text-underline-offset:2px}
+.consent-row a:hover{color:#ffffff}
 @media (max-width:900px){
   html,body{height:auto;overflow-y:auto}
   .stage{grid-template-columns:1fr}
@@ -160,7 +165,7 @@ button,input{font-family:inherit;color:inherit}
         <button type="button" class="mode-tab" data-mode="reset">Reset Key</button>
       </div>
 
-      <div id="auth-feedback" class="feedback"></div>
+      <div id="auth-feedback" class="feedback" role="status" aria-live="polite"></div>
 
       <!-- LOGIN FORM -->
       <form id="form-login">
@@ -210,6 +215,10 @@ button,input{font-family:inherit;color:inherit}
           <label class="field-label" for="signup-confirm">Confirm password</label>
           <input class="input" id="signup-confirm" type="password" autocomplete="new-password" required minlength="8" placeholder="Repeat password">
         </div>
+        <label class="consent-row" for="su-consent">
+          <input type="checkbox" id="su-consent" required>
+          <span>I agree to the <a href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a>, <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>, and <a href="/cookies" target="_blank" rel="noopener noreferrer">Cookie Policy</a>.</span>
+        </label>
         <button type="submit" class="btn-submit" id="signup-submit">
           <span>Create Account</span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
@@ -387,6 +396,11 @@ button,input{font-family:inherit;color:inherit}
     var pw = document.getElementById("signup-password").value;
     if(pw !== document.getElementById("signup-confirm").value){
       fb.innerHTML = '<div class="error-box">Passwords do not match.</div>'; return;
+    }
+    var consent = document.getElementById("su-consent");
+    if(consent && !consent.checked){
+      fb.innerHTML = '<div class="error-box">Please agree to the Terms &amp; Conditions, Privacy Policy, and Cookie Policy to create an account.</div>';
+      return;
     }
     var btn = document.getElementById("signup-submit"); btn.disabled = true;
     try{

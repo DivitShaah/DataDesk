@@ -27,6 +27,12 @@ html, body { background: #000000 !important; color: #ffffff; }
   src: url("instrument-serif-italic.woff2") format("woff2");
 }
 *{box-sizing:border-box;margin:0;padding:0}
+:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+.skip-link{position:absolute;left:-9999px;top:12px;background:#fff;color:#000;padding:8px 14px;border-radius:6px;font-weight:600;z-index:200;text-decoration:none}
+.skip-link:focus{left:16px}
+.cookie-notice{position:fixed;right:20px;bottom:20px;z-index:110;max-width:360px;background:rgba(14,14,18,.94);border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:12.5px;line-height:1.45;color:#d4d4d8;box-shadow:0 16px 40px rgba(0,0,0,.65);backdrop-filter:blur(16px)}
+.cookie-notice a{color:#fff;text-decoration:underline;text-underline-offset:2px}
+@media (max-width:560px){.cookie-notice{left:14px;right:14px;bottom:14px;max-width:none}}
 :root{
 --bg:#000000;--text:#ffffff;--muted:#9a9a9a;--stat:#d8d8d8;--border:rgba(255,255,255,.16);--border-soft:rgba(255,255,255,.11);
 --surface:rgba(10,10,12,.78);--surface-elevated:rgba(18,18,22,.86);
@@ -271,6 +277,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 </style>
 </head>
 <body style="background:#000;color:#fff">
+<a class="skip-link" href="#demo">Skip to Public Demo</a>
 <div class="grain"></div>
 <div class="hero-photo"><video autoplay muted loop playsinline preload="auto" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
 
@@ -396,7 +403,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         </div>
       </div>
 
-      <div id="demo-output"></div>
+      <div id="demo-output" role="region" aria-live="polite" aria-label="Public demo query results"></div>
 
       <details>
         <summary>Inspect Sample Schema (3 Tables)</summary>
@@ -421,7 +428,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         </details>
         <details class="faq-item">
           <summary>Which languages are supported?</summary>
-          <p>You can ask questions in <strong>English</strong>, <strong>Hindi</strong>, <strong>Marathi</strong>, or <strong>Hinglish</strong>. Explanations, clarifying questions, and 2-sentence AI summaries respond in your input language.</p>
+          <p>You can ask questions in <strong>English</strong>, <strong>Hindi</strong>, <strong>Marathi</strong>, or <strong>Hinglish</strong>. SQL generation and explanations adapt to your prompt, with concise aggregate summaries.</p>
         </details>
         <details class="faq-item">
           <summary>Are my raw database rows sent to the AI model?</summary>
@@ -462,9 +469,10 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     <div class="footer-col">
       <h4>Trust &amp; Legal</h4>
       <div class="footer-links">
-        <button type="button" data-modal="privacy">Privacy Policy</button>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms &amp; Conditions</a>
+        <a href="/cookies">Cookie Policy</a>
         <button type="button" data-modal="security">Security Architecture</button>
-        <button type="button" data-modal="terms">Terms of Service</button>
       </div>
     </div>
 
@@ -483,6 +491,12 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     <span>Read-only AST validated &middot; Encrypted tenant connections</span>
   </div>
 </footer>
+
+<!-- ESSENTIAL COOKIE NOTICE -->
+<div id="cookie-notice" class="cookie-notice hidden" role="region" aria-label="Essential cookie notice">
+  <span>We use essential cookies only for authentication — zero tracking or ad cookies. <a href="/cookies">Cookie Policy</a></span>
+  <button type="button" id="cookie-ack-btn" class="btn btn-solid btn-sm">Got it</button>
+</div>
 
 <!-- LEGAL / CONTACT MODAL -->
 <div id="info-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -1016,6 +1030,24 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     } else {
       play();
     }
+  })();
+
+  (function(){
+    var notice = document.getElementById("cookie-notice");
+    var ackBtn = document.getElementById("cookie-ack-btn");
+    if(notice && ackBtn && !localStorage.getItem("nl2sql_cookie_ack")){
+      notice.classList.remove("hidden");
+      ackBtn.addEventListener("click", function(){
+        localStorage.setItem("nl2sql_cookie_ack", "1");
+        notice.classList.add("hidden");
+      });
+    }
+    document.addEventListener("keydown", function(e){
+      var m = document.getElementById("info-modal");
+      if(e.key === "Escape" && m && !m.classList.contains("hidden")){
+        m.classList.add("hidden");
+      }
+    });
   })();
 
   init();

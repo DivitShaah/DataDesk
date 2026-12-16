@@ -12,6 +12,9 @@
 <style>
 html,body{background:#000000 !important;color:#ffffff;min-height:100%}
 *{box-sizing:border-box;margin:0;padding:0}
+:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+.skip-link{position:absolute;left:-9999px;top:12px;background:#fff;color:#000;padding:8px 14px;border-radius:6px;font-weight:600;z-index:200;text-decoration:none}
+.skip-link:focus{left:16px}
 :root{
   --bg:#000000;--text:#ffffff;--muted:#9a9a9a;--border:rgba(255,255,255,.16);--border-soft:rgba(255,255,255,.10);
   --surface:rgba(12,12,15,.80);--surface-elevated:rgba(20,20,25,.88);
@@ -104,6 +107,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 </style>
 </head>
 <body style="background:#000;color:#fff">
+<a class="skip-link" href="#main-content">Skip to workspace</a>
 <div class="ws-loader" id="ws-loader"><div><span class="spinner"></span>Loading workspace</div></div>
 <div class="grain"></div>
 <div class="hero-photo"><video autoplay muted loop playsinline preload="auto" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
@@ -123,7 +127,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     </div>
   </header>
 
-  <main class="shell">
+  <main id="main-content" class="shell">
     <!-- PRESENTATION DEMO WORKSPACE (role = demo) -->
     <section id="ws-presentation-demo" class="hidden">
       <h1 class="page-title">Company <em>23-Table</em> Workspace</h1>

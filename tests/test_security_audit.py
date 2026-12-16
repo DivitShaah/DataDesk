@@ -1,0 +1,165 @@
+"""Regression tests for CSRF, SSRF, session revocation, upload safety, tenant isolation, and headers."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from starlette.testclient import TestClient
+
+from services.auth_service import AuthenticatedUser, AuthenticationError, logout, verify_session
+from services.dataset_service import (
+    MAX_UPLOAD_BYTES,
+    DatasetServiceError,
+    delete_user_dataset,
+    get_owned_dataset_context,
+    upload_user_dataset,
+)
+from services.security import SSRFValidationError, validate_remote_host_ssrf
+from web_app import app
+
+
+class SecurityAuditTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = TestClient(app)
+
+    def test_csrf_blocks_cross_origin_state_change(self) -> None:
+        resp = self.client.post(
+            "/api/auth/logout",
+            headers={"Origin": "https://evil-attacker.example.com"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn("CSRF", resp.json()["error"])
+
+    def test_csrf_allows_same_origin_state_change(self) -> None:
+        resp = self.client.post(
+            "/api/auth/logout",
+            headers={"Origin": "http://testserver"},
+        )
+        self.assertEqual(resp.status_code, 200)
+
+    def test_ssrf_blocks_private_loopback_and_metadata_hosts(self) -> None:
+        blocked = [
+            "localhost",
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.1",
+            "172.16.0.5",
+            "192.168.1.1",
+            "::1",
+            "metadata.google.internal",
+            "internal-db.local",
+        ]
+        for host in blocked:
+            with self.subTest(host=host):
+                with self.assertRaises(SSRFValidationError):
+                    validate_remote_host_ssrf(host)
+
+    def test_verify_session_rejects_empty_and_invalid_tokens(self) -> None:
+        with self.assertRaises(AuthenticationError):
+            verify_session("")
+
+        fake_anon = MagicMock()
+        fake_anon.auth.get_user.side_effect = RuntimeError("expired")
+        fake_anon.auth.refresh_session.side_effect = RuntimeError("revoked")
+        with self.assertRaises(AuthenticationError):
+            verify_session(
+                "expired.jwt.token",
+                refresh_token="revoked-refresh",
+                anon_client_factory=lambda: fake_anon,
+            )
+
+    def test_logout_revokes_token_in_supabase_auth(self) -> None:
+        user = AuthenticatedUser(
+            user_id="user-123",
+            email="qa@example.com",
+            full_name="QA",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="access-xyz",
+            refresh_token="refresh-xyz",
+        )
+        fake_anon = MagicMock()
+        fake_svc = MagicMock()
+
+        with (
+            patch("services.auth_service.get_setting", side_effect=lambda k, d="": {
+                "SUPABASE_URL": "https://proj.supabase.co",
+                "SUPABASE_ANON_KEY": "anon-key-123",
+            }.get(k, d)),
+            patch("services.auth_service.urllib.request.urlopen") as mock_open,
+        ):
+            logout(
+                user,
+                anon_client_factory=lambda: fake_anon,
+                service_client_factory=lambda: fake_svc,
+            )
+
+        self.assertTrue(mock_open.called)
+        req = mock_open.call_args[0][0]
+        self.assertIn("/auth/v1/logout?scope=local", req.full_url)
+        self.assertEqual(req.headers.get("Authorization"), "Bearer access-xyz")
+        self.assertEqual(req.headers.get("Apikey"), "anon-key-123")
+
+    def test_uploaded_file_validation_and_tenant_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch("services.dataset_service.USER_DATASETS_DIR", Path(tmpdir)):
+                with self.assertRaises(DatasetServiceError):
+                    upload_user_dataset("tenant-a", "payload.exe", b"MZ...")
+
+                with self.assertRaises(DatasetServiceError):
+                    upload_user_dataset("tenant-a", "bad.db", b"NOT_SQLITE_HEADER")
+
+                with self.assertRaises(DatasetServiceError):
+                    upload_user_dataset("tenant-a", "huge.csv", b"a" * (MAX_UPLOAD_BYTES + 1))
+
+                rec = upload_user_dataset("tenant-a", "sales.csv", b"region,amount\nNorth,100\n")
+                ds_id = rec["id"]
+
+                # Tenant B cannot read or delete Tenant A's dataset
+                with self.assertRaises(DatasetServiceError):
+                    get_owned_dataset_context("tenant-b", ds_id)
+                self.assertFalse(delete_user_dataset("tenant-b", ds_id))
+
+                # Path traversal attempt in dataset_id is sanitized and rejected
+                with self.assertRaises(DatasetServiceError):
+                    get_owned_dataset_context("tenant-a", "../../etc/passwd")
+
+    def test_security_headers_and_hsts_on_https(self) -> None:
+        resp = self.client.get("/api/health", headers={"X-Forwarded-Proto": "https"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+        self.assertIn("max-age=31536000", resp.headers.get("Strict-Transport-Security", ""))
+
+    def test_non_admin_blocked_from_admin_overview(self) -> None:
+        regular_user = AuthenticatedUser(
+            user_id="user-1",
+            email="user@example.com",
+            full_name="User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+        )
+        with patch("services.admin_service.verify_session", return_value=regular_user):
+            resp = self.client.get("/api/admin/overview", cookies={"nl2sql_access_token": "tok"})
+        self.assertEqual(resp.status_code, 403)
+
+    def test_frontend_contains_no_embedded_secrets(self) -> None:
+        web_dir = Path(__file__).resolve().parent.parent / "web"
+        for html_file in web_dir.glob("*.html"):
+            content = html_file.read_text(encoding="utf-8")
+            self.assertNotIn("gsk_", content)
+            self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", content)
+            self.assertNotIn("DB_CREDENTIAL_KEY", content)
+            self.assertNotIn("GROQ_API_KEY", content)
+
+
+if __name__ == "__main__":
+    unittest.main()

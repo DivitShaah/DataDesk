@@ -404,9 +404,27 @@ def logout(
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
-    """Sign out the current session and write an audit log entry."""
+    """Sign out the current session, revoke tokens in Supabase Auth, and write an audit log."""
     if user is None:
         return
+    if user.access_token:
+        supabase_url = (get_setting("SUPABASE_URL") or "").rstrip("/")
+        anon_key = get_setting("SUPABASE_ANON_KEY") or ""
+        if supabase_url and anon_key:
+            try:
+                req = urllib.request.Request(
+                    f"{supabase_url}/auth/v1/logout?scope=local",
+                    data=b"",
+                    method="POST",
+                    headers={
+                        "Authorization": f"Bearer {user.access_token}",
+                        "apikey": anon_key,
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=5):
+                    pass
+            except Exception:
+                logger.debug("Supabase HTTP logout revocation raised non-fatal error")
     try:
         anon = anon_client_factory()
         anon.auth.sign_out()
