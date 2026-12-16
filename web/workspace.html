@@ -296,7 +296,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 
   async function api(url, opts){
     opts = opts || {};
-    var headers = Object.assign({"Content-Type":"application/json"}, opts.headers || {});
+    var headers = Object.assign({"Content-Type":"application/json","X-Requested-With":"fetch"}, opts.headers || {});
     var res = await fetch(url, Object.assign({credentials: "same-origin"}, opts, {headers: headers}));
     var data = await res.json().catch(function(){return {};});
     return {ok: res.ok, status: res.status, data: data};

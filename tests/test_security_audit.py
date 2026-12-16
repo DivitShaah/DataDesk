@@ -183,6 +183,25 @@ class SecurityAuditTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 400)
 
+    def test_cookie_csrf_blocks_missing_origin_and_header(self) -> None:
+        self.client.cookies.set("nl2sql_access_token", "tok")
+        try:
+            resp = self.client.post("/api/auth/logout")
+            self.assertEqual(resp.status_code, 403)
+        finally:
+            self.client.cookies.clear()
+
+    def test_chunked_stream_oversized_payload_rejected_with_413(self) -> None:
+        def _gen():
+            yield b"{" + b"a" * (600 * 1024) + b"}"
+
+        resp = self.client.post(
+            "/api/auth/login",
+            content=_gen(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(resp.status_code, 413)
+
 
 if __name__ == "__main__":
     unittest.main()

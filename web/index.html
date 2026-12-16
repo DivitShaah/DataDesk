@@ -558,7 +558,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 
   async function api(url, opts){
     opts = opts || {};
-    var headers = Object.assign({"Content-Type":"application/json"}, opts.headers || {});
+    var headers = Object.assign({"Content-Type":"application/json","X-Requested-With":"fetch"}, opts.headers || {});
     var res = await fetch(url, Object.assign({credentials: "same-origin"}, opts, {headers: headers}));
     var data = await res.json().catch(function(){return {};});
     return {ok: res.ok, status: res.status, data: data};

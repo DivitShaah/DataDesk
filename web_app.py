@@ -439,6 +439,11 @@ async def api_demo_query(request: Request) -> JSONResponse:
     return JSONResponse(serialized, background=bg_task)
 
 
+def _public_base_url(request: Request) -> str:
+    configured = (get_setting("APP_BASE_URL") or "").strip().rstrip("/")
+    return configured or str(request.base_url).rstrip("/")
+
+
 async def api_auth_signup(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="signup")
     if limited is not None:
@@ -447,7 +452,7 @@ async def api_auth_signup(request: Request) -> JSONResponse:
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     try:
-        redirect_url = str(request.base_url).rstrip("/") + "/login"
+        redirect_url = _public_base_url(request) + "/login"
         res = sign_up(
             str(body.get("email") or ""),
             str(body.get("password") or ""),
@@ -527,7 +532,7 @@ async def api_auth_session(request: Request) -> JSONResponse:
 
 async def api_auth_oauth_start(request: Request) -> JSONResponse:
     provider = request.path_params["provider"]
-    redirect_to = str(request.base_url).rstrip("/") + "/login"
+    redirect_to = _public_base_url(request) + "/login"
     try:
         url = get_oauth_url(provider, redirect_to=redirect_to)
         return JSONResponse({"url": url})
@@ -998,8 +1003,9 @@ def _is_csrf_origin_valid(request: Request) -> bool:
     referer = (request.headers.get("referer") or "").strip()
     candidate = origin or referer
     if not candidate:
-        # Allow non-browser / same-origin clients without Origin/Referer headers;
-        # browser cross-origin fetches/forms always send Origin (or Referer).
+        if request.cookies.get("nl2sql_access_token"):
+            # Cookie-authenticated state changes without Origin/Referer must include X-Requested-With.
+            return (request.headers.get("x-requested-with") or "").strip().lower() == "fetch"
         return True
 
     parsed = urlparse(candidate)
@@ -1021,11 +1027,19 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 status_code=403,
             )
         if request.method in _STATE_CHANGING_METHODS and request.url.path.startswith("/api/"):
+            max_bytes = 22 * 1024 * 1024 if request.url.path == "/api/datasets/upload" else 512 * 1024
             raw_len = (request.headers.get("content-length") or "").strip()
-            if raw_len.isdigit():
-                max_bytes = 22 * 1024 * 1024 if request.url.path == "/api/datasets/upload" else 512 * 1024
-                if int(raw_len) > max_bytes:
+            if raw_len.isdigit() and int(raw_len) > max_bytes:
+                return JSONResponse({"error": "Request payload too large."}, status_code=413)
+            # Enforce size limit on chunked streams too (no Content-Length header).
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > max_bytes:
                     return JSONResponse({"error": "Request payload too large."}, status_code=413)
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
