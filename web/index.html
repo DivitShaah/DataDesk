@@ -375,10 +375,6 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
               </div>
             </div>
           </div>
-          <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px">
-            <button type="button" id="hiw-pause" class="btn btn-ghost btn-sm">Pause</button>
-            <button type="button" id="hiw-replay" class="btn btn-ghost btn-sm">Replay</button>
-          </div>
         </div>
       </div>
     </section>
@@ -886,13 +882,10 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     var resEl = document.getElementById("hiw-res");
     var numEl = document.getElementById("hiw-num");
     var nameEl = document.getElementById("hiw-name");
-    var replayBtn = document.getElementById("hiw-replay");
     var stepEls = [1,2,3,4,5].map(function(n){ return document.getElementById("hiw-s" + n); });
     var barEls = [1,2,3].map(function(n){ return document.getElementById("hiw-b" + n); });
     if(!typedEl || !sqlEl) return;
 
-    var pauseBtn = document.getElementById("hiw-pause");
-    var paused = false;
     var timers = [];
     function clearTimers(){ timers.forEach(clearTimeout); timers = []; }
     function later(ms, fn){ timers.push(setTimeout(fn, ms)); }
@@ -966,24 +959,10 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         }
         later(760, function(){ nameEl.style.opacity = "1"; });
         later(1040, function(){ barEls.forEach(function(b){ b.style.width = b.dataset.w; }); });
-        later(4800, function(){ if(!paused) play(); });
+        later(4800, function(){ play(); });
       });
     }
 
-    if(pauseBtn){
-      pauseBtn.addEventListener("click", function(){
-        paused = !paused;
-        pauseBtn.textContent = paused ? "Resume" : "Pause";
-        if(paused){ clearTimers(); } else { play(); }
-      });
-    }
-    if(replayBtn){
-      replayBtn.addEventListener("click", function(){
-        paused = false;
-        if(pauseBtn) pauseBtn.textContent = "Pause";
-        play();
-      });
-    }
     var section = document.getElementById("how-it-works");
     if(section && "IntersectionObserver" in window){
       var obs = new IntersectionObserver(function(entries){
