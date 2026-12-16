@@ -166,6 +166,7 @@ button,input{font-family:inherit;color:inherit}
       </div>
 
       <div id="auth-feedback" class="feedback" role="status" aria-live="polite"></div>
+      <input type="text" id="hp-website" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
 
       <!-- LOGIN FORM -->
       <form id="form-login">
@@ -263,12 +264,12 @@ button,input{font-family:inherit;color:inherit}
   function esc(v){
     return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   }
-  function setTokens(access, refresh, userObj){
-    if(access) localStorage.setItem("nl2sql_access_token", access); else localStorage.removeItem("nl2sql_access_token");
-    if(refresh) localStorage.setItem("nl2sql_refresh_token", refresh); else localStorage.removeItem("nl2sql_refresh_token");
+  function setTokens(_access, _refresh, userObj){
+    localStorage.removeItem("nl2sql_access_token");
+    localStorage.removeItem("nl2sql_refresh_token");
     if(userObj && userObj.email){
       localStorage.setItem("nl2sql_user_hint", JSON.stringify({email: userObj.email, role: userObj.role || "user"}));
-    } else if(!access){
+    } else {
       localStorage.removeItem("nl2sql_user_hint");
     }
   }
@@ -319,12 +320,10 @@ button,input{font-family:inherit;color:inherit}
       }, 0);
     }
   } else {
-    // Check existing session (header token or HttpOnly cookie) -> stay logged in across refreshes
-    var existingToken = localStorage.getItem("nl2sql_access_token") || "";
+    // Check existing session via HttpOnly cookie -> stay logged in across refreshes
     var hasHint = Boolean(localStorage.getItem("nl2sql_user_hint"));
-    if(existingToken && hasHint && overlay){ overlay.classList.remove("hidden"); }
-    var hdrs = existingToken ? {"Authorization": "Bearer " + existingToken, "X-Refresh-Token": localStorage.getItem("nl2sql_refresh_token") || ""} : {};
-    fetch("/api/auth/me", {headers: hdrs})
+    if(hasHint && overlay){ overlay.classList.remove("hidden"); }
+    fetch("/api/auth/me", {credentials: "same-origin"})
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(d){
         if(d && d.user){
@@ -377,7 +376,8 @@ button,input{font-family:inherit;color:inherit}
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           email: document.getElementById("login-email").value,
-          password: document.getElementById("login-password").value
+          password: document.getElementById("login-password").value,
+          website: (document.getElementById("hp-website") || {}).value || ""
         })
       });
       var data = await res.json().catch(function(){return {};});
@@ -409,7 +409,8 @@ button,input{font-family:inherit;color:inherit}
         body: JSON.stringify({
           full_name: document.getElementById("signup-name").value,
           email: document.getElementById("signup-email").value,
-          password: pw
+          password: pw,
+          website: (document.getElementById("hp-website") || {}).value || ""
         })
       });
       var data = await res.json().catch(function(){return {};});
@@ -431,7 +432,10 @@ button,input{font-family:inherit;color:inherit}
     try{
       var res = await fetch("/api/auth/reset-password", {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ email: document.getElementById("reset-email").value })
+        body: JSON.stringify({
+          email: document.getElementById("reset-email").value,
+          website: (document.getElementById("hp-website") || {}).value || ""
+        })
       });
       var data = await res.json().catch(function(){return {};});
       fb.innerHTML = res.ok

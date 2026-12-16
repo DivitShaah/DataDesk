@@ -285,16 +285,10 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 (function(){
   var state = { user: null, connections: [], datasets: [], adminData: null, adminTab: "users", panel: "workspace" };
 
-  function getTokens(){
-    return {
-      access: localStorage.getItem("nl2sql_access_token") || "",
-      refresh: localStorage.getItem("nl2sql_refresh_token") || ""
-    };
-  }
-  function setTokens(access, refresh){
-    if(access) localStorage.setItem("nl2sql_access_token", access); else localStorage.removeItem("nl2sql_access_token");
-    if(refresh) localStorage.setItem("nl2sql_refresh_token", refresh); else localStorage.removeItem("nl2sql_refresh_token");
-    if(!access) localStorage.removeItem("nl2sql_user_hint");
+  function setTokens(_access, _refresh){
+    localStorage.removeItem("nl2sql_access_token");
+    localStorage.removeItem("nl2sql_refresh_token");
+    localStorage.removeItem("nl2sql_user_hint");
   }
   function esc(v){
     return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -302,15 +296,9 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 
   async function api(url, opts){
     opts = opts || {};
-    var t = getTokens();
     var headers = Object.assign({"Content-Type":"application/json"}, opts.headers || {});
-    if(t.access) headers["Authorization"] = "Bearer " + t.access;
-    if(t.refresh) headers["X-Refresh-Token"] = t.refresh;
-    var res = await fetch(url, Object.assign({}, opts, {headers: headers}));
+    var res = await fetch(url, Object.assign({credentials: "same-origin"}, opts, {headers: headers}));
     var data = await res.json().catch(function(){return {};});
-    if(data && data.user && data.user.access_token){
-      setTokens(data.user.access_token, data.user.refresh_token || "");
-    }
     return {ok: res.ok, status: res.status, data: data};
   }
 
@@ -887,18 +875,9 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 
   async function init(){
     try{
-      var cachedHealth = null;
-      try{
-        var rawH = sessionStorage.getItem("nl2sql_health_cache");
-        if(rawH){ cachedHealth = JSON.parse(rawH); applyHealthData(cachedHealth); }
-      }catch(_e){}
-
-      var results = await Promise.all([
-        api("/api/auth/me"),
-        cachedHealth ? Promise.resolve(null) : api("/api/health")
-      ]);
-      var me = results[0];
-      var hRes = results[1];
+      localStorage.removeItem("nl2sql_access_token");
+      localStorage.removeItem("nl2sql_refresh_token");
+      var me = await api("/api/auth/me");
       if(!me.ok || !me.data.user){
         if(me.status === 401 || me.status === 403) setTokens("", "");
         window.location.replace("/login");
@@ -915,9 +894,8 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
         custTitleEl.innerHTML = esc(firstName) + "&#8217;s <em>Workspace</em>";
       }
 
-      if(hRes && hRes.ok){
-        try{ sessionStorage.setItem("nl2sql_health_cache", JSON.stringify(hRes.data)); }catch(_e){}
-        applyHealthData(hRes.data);
+      if(state.user.role === "demo"){
+        applyHealthData(state.user);
       }
 
       if(state.user.role !== "demo"){

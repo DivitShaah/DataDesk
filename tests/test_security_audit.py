@@ -19,7 +19,7 @@ from services.dataset_service import (
     upload_user_dataset,
 )
 from services.security import SSRFValidationError, validate_remote_host_ssrf
-from web_app import app
+from web_app import _get_client_ip, app
 
 
 class SecurityAuditTests(unittest.TestCase):
@@ -146,6 +146,7 @@ class SecurityAuditTests(unittest.TestCase):
             is_active=True,
             email_verified=True,
             access_token="tok",
+            refresh_token="ref",
         )
         with patch("services.admin_service.verify_session", return_value=regular_user):
             resp = self.client.get("/api/admin/overview", cookies={"nl2sql_access_token": "tok"})
@@ -159,6 +160,28 @@ class SecurityAuditTests(unittest.TestCase):
             self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", content)
             self.assertNotIn("DB_CREDENTIAL_KEY", content)
             self.assertNotIn("GROQ_API_KEY", content)
+            self.assertNotIn('localStorage.setItem("nl2sql_access_token"', content)
+
+    def test_get_client_ip_uses_rightmost_proxy_ip(self) -> None:
+        fake_req = MagicMock()
+        fake_req.headers = {"x-forwarded-for": "1.2.3.4, 203.0.113.55"}
+        fake_req.client = None
+        self.assertEqual(_get_client_ip(fake_req), "203.0.113.55")
+
+    def test_oversized_payload_rejected_with_413(self) -> None:
+        resp = self.client.post(
+            "/api/auth/login",
+            content=b"{}",
+            headers={"Content-Length": str(2 * 1024 * 1024), "Content-Type": "application/json"},
+        )
+        self.assertEqual(resp.status_code, 413)
+
+    def test_honeypot_blocks_bot_auth_submissions(self) -> None:
+        resp = self.client.post(
+            "/api/auth/login",
+            json={"email": "bot@example.com", "password": "secret", "website": "https://spam.example"},
+        )
+        self.assertEqual(resp.status_code, 400)
 
 
 if __name__ == "__main__":

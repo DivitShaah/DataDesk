@@ -175,7 +175,9 @@ def sign_up(
     if not password or len(password) < 8:
         raise AuthenticationError("Password must be at least 8 characters long.")
 
-    cleaned_name = (full_name or "").strip()[:100]
+    import re as _re
+
+    cleaned_name = _re.sub(r"[<>\x00-\x1f\x7f]", "", (full_name or "").strip())[:100]
     options: dict[str, Any] = {"data": {"full_name": cleaned_name}}
     if email_redirect_to:
         options["email_redirect_to"] = email_redirect_to

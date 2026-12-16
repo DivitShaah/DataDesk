@@ -51,7 +51,7 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
     <h2>1. Information We Collect</h2>
     <ul>
       <li><strong>Account Information:</strong> When you register, Supabase Auth collects your email address, optional full name, and authentication credentials (passwords are hashed and managed solely by Supabase Auth).</li>
-      <li><strong>Database Connections:</strong> If you save a PostgreSQL or Supabase connection, we store the connection host, port, database name, username, and selected table list. Passwords are encrypted server-side using Fernet symmetric encryption (<code>DB_CREDENTIAL_KEY</code>) and are never returned to the browser.</li>
+      <li><strong>Database Connections:</strong> If you save a PostgreSQL or Supabase connection, we store the connection host, port, database name, username, and selected table list. Passwords are encrypted server-side using Fernet symmetric encryption and are never returned to the browser.</li>
       <li><strong>Uploaded Datasets:</strong> CSV, Excel (<code>.xlsx</code>), and SQLite files uploaded to your Workspace are stored in a per-user directory and queried in read-only mode.</li>
       <li><strong>Audit &amp; Query Metadata:</strong> Sign-in events, natural-language prompts, generated SQL, row counts, and status codes are logged for security governance and your Workspace Query History.</li>
     </ul>

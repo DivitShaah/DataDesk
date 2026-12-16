@@ -128,7 +128,7 @@ def build_customer_postgres_engine(
     connect_timeout: int = 10,
 ) -> Engine:
     """Create an isolated PostgreSQL SQLAlchemy engine after validating SSRF rules."""
-    validate_remote_host_ssrf(host)
+    resolved_ips = validate_remote_host_ssrf(host)
     if sslmode not in ALLOWED_SSLMODES:
         raise ConnectionServiceError("Invalid SSL mode.")
 
@@ -140,15 +140,19 @@ def build_customer_postgres_engine(
         port=int(port),
         database=dbname,
     )
+    connect_args: dict[str, Any] = {
+        "connect_timeout": connect_timeout,
+        "sslmode": sslmode,
+    }
+    if resolved_ips:
+        # Pin validated public IP to prevent DNS-rebinding TOCTOU while keeping host for TLS SNI.
+        connect_args["hostaddr"] = resolved_ips[0]
     return create_engine(
         url,
         pool_size=2,
         max_overflow=0,
         pool_pre_ping=True,
-        connect_args={
-            "connect_timeout": connect_timeout,
-            "sslmode": sslmode,
-        },
+        connect_args=connect_args,
     )
 
 

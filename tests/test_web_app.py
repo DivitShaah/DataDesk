@@ -88,7 +88,7 @@ class WebAppTests(unittest.TestCase):
         payload = json.loads(health_res.body.decode("utf-8"))
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(len(payload["demo_schema"]), 3)
-        self.assertEqual(len(payload["company_tables"]), 23)
+        self.assertNotIn("company_tables", payload)
 
     def test_public_demo_query_multi_question_clarify_and_block(self):
         with (

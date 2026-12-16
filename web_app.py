@@ -102,9 +102,10 @@ _MUTATION_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_second
 def _get_client_ip(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-for", "").strip()
     if forwarded:
-        first_ip = forwarded.split(",", 1)[0].strip()
-        if first_ip:
-            return first_ip
+        # Use the rightmost proxy-appended IP so clients cannot spoof leftmost entries.
+        proxy_ip = forwarded.rsplit(",", 1)[-1].strip()
+        if proxy_ip:
+            return proxy_ip
     return request.client.host if request.client else "guest"
 
 
@@ -281,15 +282,17 @@ def _require_verified_user(request: Request) -> AuthenticatedUser:
 
 
 def _user_payload(user: AuthenticatedUser) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "user_id": user.user_id,
         "email": user.email,
         "full_name": user.full_name,
         "role": user.role,
         "email_verified": user.email_verified,
-        "access_token": user.access_token,
-        "refresh_token": user.refresh_token,
     }
+    if user.role == "demo":
+        payload["company_examples"] = COMPANY_EXAMPLES
+        payload["company_tables"] = sorted(ALLOWED_TABLES)
+    return payload
 
 
 async def page_landing(_request: Request) -> HTMLResponse:
@@ -366,17 +369,14 @@ async def api_health(_request: Request) -> JSONResponse:
             "encryption_configured": bool(get_setting("DB_CREDENTIAL_KEY")),
             "demo_examples": DEMO_EXAMPLES,
             "demo_schema": DEMO_SCHEMA,
-            "company_examples": COMPANY_EXAMPLES,
-            "company_tables": sorted(ALLOWED_TABLES),
         }
     )
 
 
 async def api_export_excel(request: Request) -> Response:
-    client_host = request.client.host if request.client else "guest"
-    allowed, retry_after = _EXPORT_RATE_LIMITER.check_and_consume(client_host)
-    if not allowed:
-        return JSONResponse({"error": "Export rate limit reached.", "retry_after": retry_after}, status_code=429)
+    limited = _rate_limit_response(_EXPORT_RATE_LIMITER, request, scope="excel")
+    if limited is not None:
+        return limited
     body = await request.json()
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
@@ -410,15 +410,11 @@ async def api_export_pdf(request: Request) -> Response:
 
 
 async def api_demo_query(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_DEMO_RATE_LIMITER, request, scope="demo")
+    if limited is not None:
+        return limited
     body = await request.json()
     question = str(body.get("question") or "")
-    client_host = request.client.host if request.client else "guest"
-    allowed, retry_after = _DEMO_RATE_LIMITER.check_and_consume(client_host)
-    if not allowed:
-        return JSONResponse(
-            {"status": "rate_limited", "retry_after": retry_after},
-            status_code=429,
-        )
 
     outcome = process_demo_question(question, _get_demo_engine)
     serialized = _serialize_outcome(outcome, row_cap=DEMO_MAX_ROWS)
@@ -444,11 +440,12 @@ async def api_demo_query(request: Request) -> JSONResponse:
 
 
 async def api_auth_signup(request: Request) -> JSONResponse:
-    client_host = request.client.host if request.client else "guest"
-    allowed, retry_after = _AUTH_RATE_LIMITER.check_and_consume(client_host)
-    if not allowed:
-        return JSONResponse({"error": "Too many requests. Wait and try again.", "retry_after": retry_after}, status_code=429)
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="signup")
+    if limited is not None:
+        return limited
     body = await request.json()
+    if str(body.get("website") or "").strip():
+        return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     try:
         redirect_url = str(request.base_url).rstrip("/") + "/login"
         res = sign_up(
@@ -471,11 +468,12 @@ async def api_auth_signup(request: Request) -> JSONResponse:
 
 
 async def api_auth_login(request: Request) -> JSONResponse:
-    client_host = request.client.host if request.client else "guest"
-    allowed, retry_after = _AUTH_RATE_LIMITER.check_and_consume(client_host)
-    if not allowed:
-        return JSONResponse({"error": "Too many login attempts. Wait and try again.", "retry_after": retry_after}, status_code=429)
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="login")
+    if limited is not None:
+        return limited
     body = await request.json()
+    if str(body.get("website") or "").strip():
+        return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     try:
         user = login(str(body.get("email") or ""), str(body.get("password") or ""))
         return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
@@ -493,11 +491,12 @@ async def api_auth_logout(request: Request) -> JSONResponse:
 
 
 async def api_auth_reset(request: Request) -> JSONResponse:
-    client_host = request.client.host if request.client else "guest"
-    allowed, retry_after = _AUTH_RATE_LIMITER.check_and_consume(client_host)
-    if not allowed:
-        return JSONResponse({"error": "Too many requests. Wait and try again.", "retry_after": retry_after}, status_code=429)
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="reset")
+    if limited is not None:
+        return limited
     body = await request.json()
+    if str(body.get("website") or "").strip():
+        return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     try:
         request_password_reset(str(body.get("email") or ""))
         return JSONResponse(
@@ -1021,6 +1020,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 {"error": "Cross-origin request blocked by CSRF protection."},
                 status_code=403,
             )
+        if request.method in _STATE_CHANGING_METHODS and request.url.path.startswith("/api/"):
+            raw_len = (request.headers.get("content-length") or "").strip()
+            if raw_len.isdigit():
+                max_bytes = 22 * 1024 * 1024 if request.url.path == "/api/datasets/upload" else 512 * 1024
+                if int(raw_len) > max_bytes:
+                    return JSONResponse({"error": "Request payload too large."}, status_code=413)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
