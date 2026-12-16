@@ -482,15 +482,20 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 
 <script>
 (function(){
-  /* Entrance animations & mobile burger menu (exact spec) */
+  /* Entrance animations (skip slow stagger on repeat refreshes in same tab) & mobile menu */
   var els=[].slice.call(document.querySelectorAll('.appear,.hero-photo'));
-  els.forEach(function(el){el.addEventListener('animationend',function(e){if(e.target===el)el.classList.add('is-in')},{once:true})});
-  requestAnimationFrame(function(){requestAnimationFrame(function(){
-    var probe=document.querySelector('.appear');
-    var ok=false;
-    try{var a=probe.getAnimations();ok=a.some(function(x){return x.playState==='running'||x.playState==='finished'})}catch(e){}
-    if(!ok)els.forEach(function(el){el.classList.add('is-in')});
-  })});
+  if(sessionStorage.getItem('nl2sql_hero_seen')){
+    els.forEach(function(el){el.classList.add('is-in')});
+  } else {
+    sessionStorage.setItem('nl2sql_hero_seen','1');
+    els.forEach(function(el){el.addEventListener('animationend',function(e){if(e.target===el)el.classList.add('is-in')},{once:true})});
+    requestAnimationFrame(function(){requestAnimationFrame(function(){
+      var probe=document.querySelector('.appear');
+      var ok=false;
+      try{var a=probe.getAnimations();ok=a.some(function(x){return x.playState==='running'||x.playState==='finished'})}catch(e){}
+      if(!ok)els.forEach(function(el){el.classList.add('is-in')});
+    })});
+  }
   var b=document.querySelector('.burger');
   function setMenu(o){document.body.classList.toggle('menu-open',o);b.setAttribute('aria-expanded',o?'true':'false');b.setAttribute('aria-label',o?'Close menu':'Open menu')}
   b.addEventListener('click',function(){setMenu(!document.body.classList.contains('menu-open'))});
@@ -511,7 +516,17 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   function setTokens(access, refresh){
     if(access) localStorage.setItem("nl2sql_access_token", access); else localStorage.removeItem("nl2sql_access_token");
     if(refresh) localStorage.setItem("nl2sql_refresh_token", refresh); else localStorage.removeItem("nl2sql_refresh_token");
+    if(!access) localStorage.removeItem("nl2sql_user_hint");
   }
+  function saveUserHint(u){
+    if(u && u.email) localStorage.setItem("nl2sql_user_hint", JSON.stringify({email: u.email, role: u.role || "user"}));
+    else localStorage.removeItem("nl2sql_user_hint");
+  }
+  // Synchronously hydrate header from hint so refresh never flashes "Start for Free" -> "Sign Out"
+  try{
+    var hintRaw = localStorage.getItem("nl2sql_user_hint");
+    if(hintRaw){ state.user = JSON.parse(hintRaw); updateAuthUI(); }
+  }catch(_e){}
   function esc(v){
     return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   }
@@ -720,10 +735,15 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     var qEl = document.getElementById("demo-question");
     if(questionText !== undefined) qEl.value = questionText;
     var btn = document.getElementById("demo-run-btn");
-    btn.disabled = true; btn.textContent = "Running...";
-    var res = await api("/api/demo/query", {method:"POST", body: JSON.stringify({question: qEl.value})});
-    btn.disabled = false; btn.textContent = "Generate SQL";
-    renderOutcome(document.getElementById("demo-output"), res.data, function(opt){ runDemo(opt); });
+    btn.disabled = true; btn.textContent = "Generating SQL...";
+    try{
+      var res = await api("/api/demo/query", {method:"POST", body: JSON.stringify({question: qEl.value})});
+      renderOutcome(document.getElementById("demo-output"), res.data, function(opt){ runDemo(opt); });
+    } catch(_err){
+      document.getElementById("demo-output").innerHTML = '<div class="panel"><div class="error-box">Network error while contacting server. Please try again.</div></div>';
+    } finally {
+      btn.disabled = false; btn.textContent = "Generate SQL";
+    }
   }
 
   async function init(){
@@ -748,13 +768,18 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     var me = await api("/api/auth/me");
     if(me.ok && me.data.user){
       state.user = me.data.user;
+      saveUserHint(me.data.user);
     } else if(me.status === 401 || me.status === 403){
+      state.user = null;
       setTokens("", "");
     }
     updateAuthUI();
   }
 
   document.getElementById("demo-run-btn").addEventListener("click", function(){ runDemo(); });
+  document.getElementById("demo-question").addEventListener("keydown", function(e){
+    if((e.ctrlKey || e.metaKey) && e.key === "Enter"){ e.preventDefault(); runDemo(); }
+  });
   document.getElementById("header-signout-btn").addEventListener("click", async function(){
     await api("/api/auth/logout", {method:"POST"});
     setTokens("", "");

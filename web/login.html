@@ -93,6 +93,9 @@ button,input{font-family:inherit;color:inherit}
 .card-foot{margin-top:20px;text-align:center;font-size:13.5px;color:var(--muted)}
 .card-foot button{color:#fff;font-weight:600;text-decoration:underline;text-underline-offset:3px;background:none;border:none;cursor:pointer;margin-left:4px}
 .hidden{display:none!important}
+.auth-overlay{position:fixed;inset:0;z-index:200;background:#000;display:grid;place-items:center;font-size:14px;color:#c8c8cc}
+.spinner{width:18px;height:18px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle;margin-right:10px}
+@keyframes spin{to{transform:rotate(360deg)}}
 
 /* Entrance animation */
 .anim{animation:rise .7s cubic-bezier(.16,1,.3,1) both;animation-delay:var(--d,0s)}
@@ -113,6 +116,7 @@ button,input{font-family:inherit;color:inherit}
 </style>
 </head>
 <body style="background:#000;color:#fff">
+<div class="auth-overlay hidden" id="auth-overlay"><div><span class="spinner"></span>Completing sign-in</div></div>
 <div class="grain"></div>
 <div class="stage">
   <!-- LEFT: Ambient video + editorial pitch -->
@@ -246,15 +250,22 @@ button,input{font-family:inherit;color:inherit}
   function esc(v){
     return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   }
-  function setTokens(access, refresh){
+  function setTokens(access, refresh, userObj){
     if(access) localStorage.setItem("nl2sql_access_token", access); else localStorage.removeItem("nl2sql_access_token");
     if(refresh) localStorage.setItem("nl2sql_refresh_token", refresh); else localStorage.removeItem("nl2sql_refresh_token");
+    if(userObj && userObj.email){
+      localStorage.setItem("nl2sql_user_hint", JSON.stringify({email: userObj.email, role: userObj.role || "user"}));
+    } else if(!access){
+      localStorage.removeItem("nl2sql_user_hint");
+    }
   }
+  var overlay = document.getElementById("auth-overlay");
 
   // Handle Supabase OAuth / email-confirmation callbacks (?code=... or #access_token=...)
   var params = new URLSearchParams(window.location.search);
   var authCode = params.get("code");
   if(authCode){
+    if(overlay) overlay.classList.remove("hidden");
     fetch("/api/auth/oauth/exchange", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
@@ -262,19 +273,21 @@ button,input{font-family:inherit;color:inherit}
     }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
       .then(function(res){
         if(res.ok && res.d && res.d.user){
-          setTokens(res.d.user.access_token, res.d.user.refresh_token || "");
-          window.location.href = "/workspace";
+          setTokens(res.d.user.access_token, res.d.user.refresh_token || "", res.d.user);
+          window.location.replace("/workspace");
         } else {
+          if(overlay) overlay.classList.add("hidden");
           var fb = document.getElementById("auth-feedback");
           if(fb) fb.innerHTML = '<div class="error-box">'+esc((res.d && res.d.error) || "Could not complete sign-in.")+'</div>';
         }
-      }).catch(function(){});
+      }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
   } else if(window.location.hash && window.location.hash.length > 1){
     var hp = new URLSearchParams(window.location.hash.slice(1));
     var hashToken = hp.get("access_token");
     var hashRefresh = hp.get("refresh_token") || "";
     var hashErr = hp.get("error_description") || hp.get("error");
     if(hashToken){
+      if(overlay) overlay.classList.remove("hidden");
       history.replaceState(null, "", window.location.pathname + window.location.search);
       fetch("/api/auth/session", {
         method: "POST",
@@ -282,10 +295,10 @@ button,input{font-family:inherit;color:inherit}
         body: JSON.stringify({access_token: hashToken, refresh_token: hashRefresh})
       }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
         if(d && d.user){
-          setTokens(d.user.access_token, d.user.refresh_token || "");
-          window.location.href = "/workspace";
-        }
-      }).catch(function(){});
+          setTokens(d.user.access_token, d.user.refresh_token || "", d.user);
+          window.location.replace("/workspace");
+        } else if(overlay){ overlay.classList.add("hidden"); }
+      }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
     } else if(hashErr){
       setTimeout(function(){
         var fb = document.getElementById("auth-feedback");
@@ -300,8 +313,8 @@ button,input{font-family:inherit;color:inherit}
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(d){
         if(d && d.user){
-          setTokens(d.user.access_token, d.user.refresh_token || "");
-          window.location.href = "/workspace";
+          setTokens(d.user.access_token, d.user.refresh_token || "", d.user);
+          window.location.replace("/workspace");
         }
       }).catch(function(){});
   }
@@ -354,7 +367,7 @@ button,input{font-family:inherit;color:inherit}
       if(!res.ok || !data.user){
         fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign in failed.")+'</div>';
       } else {
-        setTokens(data.user.access_token, data.user.refresh_token || "");
+        setTokens(data.user.access_token, data.user.refresh_token || "", data.user);
         window.location.href = "/workspace";
       }
     } finally { btn.disabled = false; }
@@ -381,7 +394,7 @@ button,input{font-family:inherit;color:inherit}
       if(!res.ok){
         fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign up failed.")+'</div>';
       } else if(data.user){
-        setTokens(data.user.access_token, data.user.refresh_token || "");
+        setTokens(data.user.access_token, data.user.refresh_token || "", data.user);
         window.location.href = "/workspace";
       } else {
         fb.innerHTML = '<div class="ok-box">Account created. Check your inbox to verify your email before logging in.</div>';

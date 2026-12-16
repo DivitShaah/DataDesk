@@ -82,6 +82,9 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .check-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0}
 .check-item input{width:auto}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
+.ws-loader{position:fixed;inset:0;z-index:200;background:#000;display:grid;place-items:center;font-size:14px;color:#c8c8cc}
+.spinner{width:18px;height:18px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle;margin-right:10px}
+@keyframes spin{to{transform:rotate(360deg)}}
 @media (max-width:900px){
   .header{padding:16px 18px}
   .grid-2,.grid-4{grid-template-columns:1fr}
@@ -89,6 +92,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 </style>
 </head>
 <body style="background:#000;color:#fff">
+<div class="ws-loader" id="ws-loader"><div><span class="spinner"></span>Loading workspace</div></div>
 <div class="grain"></div>
 <div class="hero-photo"><video autoplay muted loop playsinline preload="auto" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
 <div class="page">
@@ -237,6 +241,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
   function setTokens(access, refresh){
     if(access) localStorage.setItem("nl2sql_access_token", access); else localStorage.removeItem("nl2sql_access_token");
     if(refresh) localStorage.setItem("nl2sql_refresh_token", refresh); else localStorage.removeItem("nl2sql_refresh_token");
+    if(!access) localStorage.removeItem("nl2sql_user_hint");
   }
   function esc(v){
     return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -419,10 +424,15 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     var qEl = document.getElementById("pres-question");
     if(questionText !== undefined) qEl.value = questionText;
     var btn = document.getElementById("pres-run-btn");
-    btn.disabled = true; btn.textContent = "Running...";
-    var res = await api("/api/workspace/presentation/query", {method:"POST", body: JSON.stringify({question: qEl.value})});
-    btn.disabled = false; btn.textContent = "Generate SQL";
-    renderOutcome(document.getElementById("pres-output"), res.data, function(opt){ runPresentation(opt); });
+    btn.disabled = true; btn.textContent = "Generating SQL...";
+    try{
+      var res = await api("/api/workspace/presentation/query", {method:"POST", body: JSON.stringify({question: qEl.value})});
+      renderOutcome(document.getElementById("pres-output"), res.data, function(opt){ runPresentation(opt); });
+    } catch(_err){
+      document.getElementById("pres-output").innerHTML = '<div class="panel"><div class="error-box">Network error while contacting server. Please try again.</div></div>';
+    } finally {
+      btn.disabled = false; btn.textContent = "Generate SQL";
+    }
   }
 
   function refreshSourceDropdown(){
@@ -544,13 +554,18 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     var qEl = document.getElementById("cust-question");
     if(questionText !== undefined) qEl.value = questionText;
     var btn = document.getElementById("cust-run-btn");
-    btn.disabled = true; btn.textContent = "Running...";
+    btn.disabled = true; btn.textContent = "Generating SQL...";
     var endpoint = selVal.indexOf("ds:") === 0
       ? "/api/datasets/" + selVal.slice(3) + "/query"
       : "/api/connections/" + selVal.slice(3) + "/query";
-    var res = await api(endpoint, {method:"POST", body: JSON.stringify({question: qEl.value})});
-    btn.disabled = false; btn.textContent = "Generate SQL";
-    renderOutcome(document.getElementById("cust-output"), res.data, function(opt){ runCustomerQuery(opt); });
+    try{
+      var res = await api(endpoint, {method:"POST", body: JSON.stringify({question: qEl.value})});
+      renderOutcome(document.getElementById("cust-output"), res.data, function(opt){ runCustomerQuery(opt); });
+    } catch(_err){
+      document.getElementById("cust-output").innerHTML = '<div class="panel"><div class="error-box">Network error while contacting server. Please try again.</div></div>';
+    } finally {
+      btn.disabled = false; btn.textContent = "Generate SQL";
+    }
   }
 
   async function loadAdminOverview(){
@@ -601,37 +616,57 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
   }
 
   async function init(){
-    var me = await api("/api/auth/me");
-    if(!me.ok || !me.data.user){
-      if(me.status === 401 || me.status === 403) setTokens("", "");
-      window.location.href = "/login";
-      return;
-    }
-    state.user = me.data.user;
-    document.getElementById("header-user-pill").textContent = state.user.email + " (" + state.user.role + ")";
-    document.getElementById("nav-admin-btn").classList.toggle("hidden", state.user.role !== "admin");
+    try{
+      var me = await api("/api/auth/me");
+      if(!me.ok || !me.data.user){
+        if(me.status === 401 || me.status === 403) setTokens("", "");
+        window.location.replace("/login");
+        return;
+      }
+      state.user = me.data.user;
+      localStorage.setItem("nl2sql_user_hint", JSON.stringify({email: state.user.email, role: state.user.role || "user"}));
+      document.getElementById("header-user-pill").textContent = state.user.email + " (" + state.user.role + ")";
+      document.getElementById("nav-admin-btn").classList.toggle("hidden", state.user.role !== "admin");
 
-    var hRes = await api("/api/health");
-    if(hRes.ok){
-      var pEx = document.getElementById("pres-examples");
-      (hRes.data.company_examples || []).forEach(function(ex){
-        var btn = document.createElement("button");
-        btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
-        btn.addEventListener("click", function(){ runPresentation(ex); });
-        pEx.appendChild(btn);
-      });
-      document.getElementById("pres-tables-list").innerHTML = (hRes.data.company_tables || []).map(function(tb){return '<span class="chip" style="cursor:default">'+esc(tb)+"</span>";}).join("");
-    }
+      var hRes = await api("/api/health");
+      if(hRes.ok){
+        var pEx = document.getElementById("pres-examples");
+        (hRes.data.company_examples || []).forEach(function(ex){
+          var btn = document.createElement("button");
+          btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
+          btn.addEventListener("click", function(){ runPresentation(ex); });
+          pEx.appendChild(btn);
+        });
+        document.getElementById("pres-tables-list").innerHTML = (hRes.data.company_tables || []).map(function(tb){return '<span class="chip" style="cursor:default">'+esc(tb)+"</span>";}).join("");
+      }
 
-    if(state.user.role !== "demo"){ loadConnections(); loadDatasets(); }
-    document.getElementById("cust-conn-select").addEventListener("change", updateSelectedSourceMeta);
-    showPanel(window.location.hash === "#admin" && state.user.role === "admin" ? "admin" : "workspace");
+      if(state.user.role !== "demo"){
+        loadConnections();
+        loadDatasets();
+        var savedTab = sessionStorage.getItem("nl2sql_ws_tab");
+        if(savedTab){
+          var tabBtn = document.querySelector('[data-cust-tab="' + savedTab + '"]');
+          if(tabBtn) tabBtn.click();
+        }
+      }
+      document.getElementById("cust-conn-select").addEventListener("change", updateSelectedSourceMeta);
+      showPanel(window.location.hash === "#admin" && state.user.role === "admin" ? "admin" : "workspace");
+    } finally {
+      var loader = document.getElementById("ws-loader");
+      if(loader) loader.classList.add("hidden");
+    }
   }
 
   document.getElementById("nav-ws-btn").addEventListener("click", function(){ showPanel("workspace"); });
   document.getElementById("nav-admin-btn").addEventListener("click", function(){ showPanel("admin"); });
   document.getElementById("pres-run-btn").addEventListener("click", function(){ runPresentation(); });
   document.getElementById("cust-run-btn").addEventListener("click", function(){ runCustomerQuery(); });
+  document.getElementById("pres-question").addEventListener("keydown", function(e){
+    if((e.ctrlKey || e.metaKey) && e.key === "Enter"){ e.preventDefault(); runPresentation(); }
+  });
+  document.getElementById("cust-question").addEventListener("keydown", function(e){
+    if((e.ctrlKey || e.metaKey) && e.key === "Enter"){ e.preventDefault(); runCustomerQuery(); }
+  });
   document.getElementById("history-refresh-btn").addEventListener("click", loadHistory);
   document.getElementById("history-export-btn").addEventListener("click", function(){
     var rows = state.historyRows || [];
@@ -647,6 +682,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 
   document.querySelectorAll("[data-cust-tab]").forEach(function(btn){
     btn.addEventListener("click", function(){
+      sessionStorage.setItem("nl2sql_ws_tab", btn.dataset.custTab);
       document.querySelectorAll("[data-cust-tab]").forEach(function(x){x.classList.toggle("active", x===btn);});
       document.getElementById("cust-tab-query").classList.toggle("hidden", btn.dataset.custTab !== "query");
       document.getElementById("cust-tab-connections").classList.toggle("hidden", btn.dataset.custTab !== "connections");
