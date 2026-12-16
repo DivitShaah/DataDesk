@@ -701,7 +701,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     });
   }
 
-  async function loadConnections(){
+  async function loadConnections(flashConnId, flashMsg){
     var res = await api("/api/connections");
     if(!res.ok) return;
     state.connections = res.data.connections || [];
@@ -713,17 +713,32 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       var allTables = Object.keys(conn.cached_schema || {});
       var div = document.createElement("div");
       div.className = "panel";
+      var fbHtml = (flashConnId === conn.id && flashMsg) ? '<div class="ok-box" style="margin-top:10px">'+esc(flashMsg)+'</div>' : "";
       div.innerHTML = '<div class="row-between"><strong>'+esc(conn.name)+' ('+esc(conn.provider)+')</strong><span class="muted">'+esc(conn.host)+':'+conn.port+' · '+esc(conn.last_status)+'</span></div>' +
         '<div class="check-grid">' + allTables.map(function(t){return '<label class="check-item"><input type="checkbox" value="'+esc(t)+'" '+(conn.selected_tables.indexOf(t)>=0?"checked":"")+'>'+esc(t)+'</label>';}).join("") + '</div>' +
-        '<div class="row-between" style="margin-top:10px"><div style="display:flex;gap:8px"><button type="button" class="btn btn-solid btn-sm save-tbl">Save Tables</button><button type="button" class="btn btn-ghost btn-sm ref-conn">Refresh Schema</button></div><button type="button" class="btn btn-ghost btn-sm del-conn">Delete</button></div>';
+        '<div class="conn-card-fb">'+fbHtml+'</div>' +
+        '<div class="row-between" style="margin-top:10px"><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-solid btn-sm save-tbl">Save Tables</button><button type="button" class="btn btn-ghost btn-sm ref-conn">Refresh Schema</button><button type="button" class="btn btn-ghost btn-sm use-conn">Query Database &rarr;</button></div><button type="button" class="btn btn-ghost btn-sm del-conn">Delete</button></div>';
       div.querySelector(".save-tbl").addEventListener("click", async function(){
         var picked = [].slice.call(div.querySelectorAll("input:checked")).map(function(i){return i.value;});
-        await api("/api/connections/"+conn.id+"/tables", {method:"PUT", body: JSON.stringify({selected_tables: picked})});
-        loadConnections();
+        var saveRes = await api("/api/connections/"+conn.id+"/tables", {method:"PUT", body: JSON.stringify({selected_tables: picked})});
+        if(saveRes.ok){
+          loadConnections(conn.id, "Saved " + picked.length + " permitted table(s). Click \"Query Database\" to start querying.");
+        } else {
+          div.querySelector(".conn-card-fb").innerHTML = '<div class="error-box" style="margin-top:10px">'+esc((saveRes.data && saveRes.data.error) || "Could not save tables.")+'</div>';
+        }
       });
       div.querySelector(".ref-conn").addEventListener("click", async function(){
-        await api("/api/connections/"+conn.id+"/refresh", {method:"POST"});
-        loadConnections();
+        var refRes = await api("/api/connections/"+conn.id+"/refresh", {method:"POST"});
+        if(refRes.ok){
+          loadConnections(conn.id, "Schema refreshed successfully.");
+        } else {
+          div.querySelector(".conn-card-fb").innerHTML = '<div class="error-box" style="margin-top:10px">'+esc((refRes.data && refRes.data.error) || "Could not refresh schema.")+'</div>';
+        }
+      });
+      div.querySelector(".use-conn").addEventListener("click", function(){
+        document.getElementById("cust-conn-select").value = "pg:" + conn.id;
+        updateSelectedSourceMeta();
+        document.querySelector('[data-cust-tab="query"]').click();
       });
       div.querySelector(".del-conn").addEventListener("click", async function(){
         await api("/api/connections/"+conn.id, {method:"DELETE"});
