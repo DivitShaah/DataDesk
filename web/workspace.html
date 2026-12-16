@@ -740,6 +740,14 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     });
   }
 
+  function formatHistoryStatus(status){
+    var s = String(status || "").toLowerCase();
+    if(s === "ok") return '<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:500;background:rgba(16,185,129,.14);color:#6ee7b7;border:1px solid rgba(110,231,183,.3)">Executed</span>';
+    if(s === "blocked") return '<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:500;background:rgba(245,158,11,.14);color:#fcd34d;border:1px solid rgba(252,211,77,.3)">Blocked</span>';
+    if(s === "sql_error" || s === "api_error" || s === "error") return '<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:500;background:rgba(239,68,68,.14);color:#fca5a5;border:1px solid rgba(252,165,165,.3)">Failed</span>';
+    return '<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:500;background:rgba(255,255,255,.08);color:#e4e4e7">'+esc(status)+'</span>';
+  }
+
   async function loadHistoryFor(bodyId, questionInputId, queryTabSelector){
     var res = await api("/api/workspace/history");
     var el = document.getElementById(bodyId);
@@ -748,7 +756,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     state.historyRows = rows;
     if(!rows.length){ el.innerHTML = '<p class="muted">No queries recorded for this account yet.</p>'; return; }
     var tableRows = rows.map(function(r, i){
-      return '<tr><td>'+esc(formatDateTime(r.created_at))+'</td><td>'+esc(r.workspace_type)+'</td><td>'+esc(r.status)+'</td><td>'+esc(r.row_count)+'</td><td>'+esc(r.question_preview)+'</td><td><code>'+esc(r.generated_sql)+'</code></td><td><button type="button" class="btn btn-ghost btn-sm hist-load-btn" data-hidx="'+i+'">Load</button></td></tr>';
+      return '<tr><td>'+esc(formatDateTime(r.created_at))+'</td><td>'+esc(r.workspace_type)+'</td><td>'+formatHistoryStatus(r.status)+'</td><td>'+esc(r.row_count)+'</td><td>'+esc(r.question_preview)+'</td><td><code>'+esc(r.generated_sql)+'</code></td><td><button type="button" class="btn btn-ghost btn-sm hist-load-btn" data-hidx="'+i+'">Load</button></td></tr>';
     }).join("");
     el.innerHTML = '<div class="table-wrap"><table><thead><tr><th>created_at</th><th>workspace_type</th><th>status</th><th>row_count</th><th>question_preview</th><th>generated_sql</th><th>action</th></tr></thead><tbody>'+tableRows+'</tbody></table></div>';
     el.querySelectorAll(".hist-load-btn").forEach(function(btn){
