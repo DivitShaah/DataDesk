@@ -7,6 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cg transform='rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="prefetch" href="/workspace">
 <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
 <style>
 html,body{background:#000000 !important;color:#ffffff;height:100%}
@@ -311,6 +312,8 @@ button,input{font-family:inherit;color:inherit}
   } else {
     // Check existing session (header token or HttpOnly cookie) -> stay logged in across refreshes
     var existingToken = localStorage.getItem("nl2sql_access_token") || "";
+    var hasHint = Boolean(localStorage.getItem("nl2sql_user_hint"));
+    if(existingToken && hasHint && overlay){ overlay.classList.remove("hidden"); }
     var hdrs = existingToken ? {"Authorization": "Bearer " + existingToken, "X-Refresh-Token": localStorage.getItem("nl2sql_refresh_token") || ""} : {};
     fetch("/api/auth/me", {headers: hdrs})
       .then(function(r){ return r.ok ? r.json() : null; })
@@ -318,8 +321,10 @@ button,input{font-family:inherit;color:inherit}
         if(d && d.user){
           setTokens(d.user.access_token, d.user.refresh_token || "", d.user);
           window.location.replace("/workspace");
+        } else if(overlay){
+          overlay.classList.add("hidden");
         }
-      }).catch(function(){});
+      }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
   }
 
   var modeMeta = {

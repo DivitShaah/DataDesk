@@ -15,6 +15,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -916,6 +917,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 app = Starlette(routes=routes, exception_handlers={404: page_not_found})
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(SecurityHeadersMiddleware)
 
 

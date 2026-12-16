@@ -7,6 +7,8 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cg transform='rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="prefetch" href="/login">
+<link rel="prefetch" href="/workspace">
 <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
 <style>
 html, body { background: #000000 !important; color: #ffffff; }
@@ -763,26 +765,44 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     }
   }
 
-  async function init(){
-    var hRes = await api("/api/health");
-    if(hRes.ok){
-      var dEx = document.getElementById("demo-examples");
-      (hRes.data.demo_examples || []).forEach(function(ex){
+  function applyHealthData(hData){
+    if(!hData) return;
+    var dEx = document.getElementById("demo-examples");
+    if(dEx && !dEx.children.length){
+      (hData.demo_examples || []).forEach(function(ex){
         var btn = document.createElement("button");
         btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
         btn.addEventListener("click", function(){ runDemo(ex); });
         dEx.appendChild(btn);
       });
-      var schemaGrid = document.getElementById("demo-schema-grid");
-      Object.entries(hRes.data.demo_schema || {}).forEach(function(entry){
+    }
+    var schemaGrid = document.getElementById("demo-schema-grid");
+    if(schemaGrid && !schemaGrid.children.length){
+      Object.entries(hData.demo_schema || {}).forEach(function(entry){
         var card = document.createElement("div");
         card.className = "schema-card";
         card.innerHTML = "<h4>"+esc(entry[0])+"</h4><ul>"+entry[1].map(function(c){return "<li><strong>"+esc(c[0])+"</strong> — "+esc(c[1])+"</li>";}).join("")+"</ul>";
         schemaGrid.appendChild(card);
       });
     }
+  }
 
-    var me = await api("/api/auth/me");
+  async function init(){
+    try{
+      var cachedHealth = sessionStorage.getItem("nl2sql_health_cache");
+      if(cachedHealth) applyHealthData(JSON.parse(cachedHealth));
+    }catch(_e){}
+
+    var results = await Promise.all([
+      sessionStorage.getItem("nl2sql_health_cache") ? Promise.resolve(null) : api("/api/health"),
+      api("/api/auth/me")
+    ]);
+    var hRes = results[0];
+    var me = results[1];
+    if(hRes && hRes.ok){
+      try{ sessionStorage.setItem("nl2sql_health_cache", JSON.stringify(hRes.data)); }catch(_e){}
+      applyHealthData(hRes.data);
+    }
     if(me.ok && me.data.user){
       state.user = me.data.user;
       saveUserHint(me.data.user);

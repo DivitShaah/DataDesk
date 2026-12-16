@@ -7,6 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cg transform='rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="prefetch" href="/">
 <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
 <style>
 html,body{background:#000000 !important;color:#ffffff;min-height:100%}
@@ -626,9 +627,37 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     }
   }
 
+  function applyHealthData(hData){
+    if(!hData) return;
+    var pEx = document.getElementById("pres-examples");
+    if(pEx && !pEx.children.length){
+      (hData.company_examples || []).forEach(function(ex){
+        var btn = document.createElement("button");
+        btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
+        btn.addEventListener("click", function(){ runPresentation(ex); });
+        pEx.appendChild(btn);
+      });
+    }
+    var pTbl = document.getElementById("pres-tables-list");
+    if(pTbl && !pTbl.children.length){
+      pTbl.innerHTML = (hData.company_tables || []).map(function(tb){return '<span class="chip" style="cursor:default">'+esc(tb)+"</span>";}).join("");
+    }
+  }
+
   async function init(){
     try{
-      var me = await api("/api/auth/me");
+      var cachedHealth = null;
+      try{
+        var rawH = sessionStorage.getItem("nl2sql_health_cache");
+        if(rawH){ cachedHealth = JSON.parse(rawH); applyHealthData(cachedHealth); }
+      }catch(_e){}
+
+      var results = await Promise.all([
+        api("/api/auth/me"),
+        cachedHealth ? Promise.resolve(null) : api("/api/health")
+      ]);
+      var me = results[0];
+      var hRes = results[1];
       if(!me.ok || !me.data.user){
         if(me.status === 401 || me.status === 403) setTokens("", "");
         window.location.replace("/login");
@@ -639,21 +668,13 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       document.getElementById("header-user-pill").textContent = state.user.email + " (" + state.user.role + ")";
       document.getElementById("nav-admin-btn").classList.toggle("hidden", state.user.role !== "admin");
 
-      var hRes = await api("/api/health");
-      if(hRes.ok){
-        var pEx = document.getElementById("pres-examples");
-        (hRes.data.company_examples || []).forEach(function(ex){
-          var btn = document.createElement("button");
-          btn.type = "button"; btn.className = "chip"; btn.textContent = ex;
-          btn.addEventListener("click", function(){ runPresentation(ex); });
-          pEx.appendChild(btn);
-        });
-        document.getElementById("pres-tables-list").innerHTML = (hRes.data.company_tables || []).map(function(tb){return '<span class="chip" style="cursor:default">'+esc(tb)+"</span>";}).join("");
+      if(hRes && hRes.ok){
+        try{ sessionStorage.setItem("nl2sql_health_cache", JSON.stringify(hRes.data)); }catch(_e){}
+        applyHealthData(hRes.data);
       }
 
       if(state.user.role !== "demo"){
-        loadConnections();
-        loadDatasets();
+        Promise.all([loadConnections(), loadDatasets()]);
         var savedTab = sessionStorage.getItem("nl2sql_ws_tab");
         if(savedTab){
           var tabBtn = document.querySelector('[data-cust-tab="' + savedTab + '"]');
