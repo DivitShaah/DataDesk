@@ -82,12 +82,23 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .check-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0}
 .check-item input{width:auto}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
+.chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 .ws-loader{position:fixed;inset:0;z-index:200;background:#000;display:grid;place-items:center;font-size:14px;color:#c8c8cc}
 .spinner{width:18px;height:18px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;display:inline-block;vertical-align:middle;margin-right:10px}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (max-width:900px){
-  .header{padding:16px 18px}
+  .header{padding:14px 16px;grid-template-columns:1fr auto;row-gap:12px}
+  #site-nav{grid-column:1 / -1;grid-row:2;justify-self:start;flex-wrap:wrap;width:100%}
+  #site-nav a,#site-nav button.nav-pill{height:36px;padding:0 12px;font-size:13px}
+  .shell{padding:14px 16px 56px}
+  .panel{padding:16px}
+  .page-title{font-size:26px}
   .grid-2,.grid-4{grid-template-columns:1fr}
+}
+@media (max-width:600px){
+  #header-user-pill{display:none}
+  .chart-bar-row{grid-template-columns:96px 1fr 64px;gap:8px;font-size:11.5px}
+  textarea,input[type="text"],input[type="email"],input[type="password"],input[type="number"],select{font-size:16px}
 }
 </style>
 </head>
@@ -145,7 +156,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
         <div class="panel">
           <div class="row-between" style="margin-bottom:12px">
             <span class="muted" id="cust-conn-meta">Select a connection</span>
-            <div style="min-width:260px"><select id="cust-conn-select"></select></div>
+            <div style="min-width:220px;flex:1 1 240px;max-width:100%"><select id="cust-conn-select"></select></div>
           </div>
           <label class="field-label" for="cust-question">Your question</label>
           <textarea id="cust-question" placeholder="Ask a question about your permitted tables..."></textarea>
@@ -322,7 +333,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       bodyHtml = slice.map(function(r){
         var v = Number(r[numCol]) || 0;
         var pct = Math.max(2, Math.round((v / maxVal) * 100));
-        return '<div style="display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px">' +
+        return '<div class="chart-bar-row">' +
           '<span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r[labelCol])+'</span>' +
           '<div style="height:10px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><div style="width:'+pct+'%;height:100%;background:linear-gradient(90deg,#ffffff,#9a9a9a)"></div></div>' +
           '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(v.toLocaleString())+'</span></div>';

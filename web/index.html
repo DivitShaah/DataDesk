@@ -130,6 +130,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .check-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0}
 .check-item input{width:auto}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
+.chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 
 /* Animated How It Works showcase (NL2SQL.ai dark theme) */
 .hiw-grid{display:flex;flex-wrap:wrap;gap:48px;align-items:flex-start}
@@ -247,7 +248,23 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 .stat{white-space:normal;text-align:left}
 .grid-2,.grid-3,.grid-4{grid-template-columns:1fr}
 }
-@media (max-width:560px){:root{--h1:34px;--lede:16px;--header-x:16px}.hero-actions{flex-direction:column}.hero-actions .btn{width:100%}h1{font-size:30px}}
+@media (max-width:560px){
+  :root{--h1:34px;--lede:16px;--header-x:16px}
+  .hero-actions{flex-direction:column}
+  .hero-actions .btn{width:100%}
+  h1{font-size:30px}
+  #header-user-pill{display:none!important}
+  .sections-wrap{padding:28px 16px 64px}
+  .section-block{padding-top:44px}
+  .section-title{font-size:26px}
+  .panel{padding:16px}
+  .hiw-card{padding:16px}
+  .hiw-input{font-size:15px}
+  .hiw-labels{font-size:10.5px}
+  .hiw-bar-row{grid-template-columns:112px 1fr;font-size:11px;gap:8px}
+  .chart-bar-row{grid-template-columns:96px 1fr 64px;gap:8px;font-size:11.5px}
+  textarea,input[type="text"],input[type="email"],input[type="password"],input[type="number"],select{font-size:16px}
+}
 @media (max-width:420px){.header-cta{padding:0 12px;font-size:13.5px}}
 </style>
 </head>
@@ -614,7 +631,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       bodyHtml = slice.map(function(r){
         var v = Number(r[numCol]) || 0;
         var pct = Math.max(2, Math.round((v / maxVal) * 100));
-        return '<div style="display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px">' +
+        return '<div class="chart-bar-row">' +
           '<span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r[labelCol])+'</span>' +
           '<div style="height:10px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><div style="width:'+pct+'%;height:100%;background:linear-gradient(90deg,#ffffff,#9a9a9a)"></div></div>' +
           '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(v.toLocaleString())+'</span></div>';

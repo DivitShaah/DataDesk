@@ -105,13 +105,16 @@ button,input{font-family:inherit;color:inherit}
 @media (max-width:900px){
   html,body{height:auto;overflow-y:auto}
   .stage{grid-template-columns:1fr}
-  .left{min-height:280px;padding:20px 20px 28px}
+  .left{min-height:220px;padding:18px 18px 24px}
   .left-center{display:none}
-  .pitch h2{font-size:30px}
+  .pitch h2{font-size:28px}
   .pitch p{font-size:14.5px}
-  .right{border-left:none;border-top:1px solid var(--border-soft);padding:24px 16px 40px}
-  .auth-card{padding:26px 20px;border-radius:18px}
+  .right{border-left:none;border-top:1px solid var(--border-soft);padding:20px 16px 40px}
+  .auth-card{padding:24px 18px;border-radius:16px}
   .input{font-size:16px}
+}
+@media (max-width:380px){
+  .oauth-stack{grid-template-columns:1fr}
 }
 </style>
 </head>
