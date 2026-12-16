@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import threading
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,6 +23,21 @@ from services.supabase_client import (
 
 VALID_ROLES = frozenset({"user", "demo", "admin"})
 logger = logging.getLogger(__name__)
+_SESSION_CACHE_TTL_SECONDS = 15.0
+_SESSION_CACHE: dict[str, tuple[float, AuthenticatedUser]] = {}
+_SESSION_CACHE_LOCK = threading.Lock()
+
+
+def _session_cache_key(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _evict_session_cache(token: str) -> None:
+    if not token:
+        return
+    key = _session_cache_key(token)
+    with _SESSION_CACHE_LOCK:
+        _SESSION_CACHE.pop(key, None)
 
 
 class AuthenticationError(Exception):
@@ -332,6 +350,17 @@ def verify_session(
     if not access_token or not isinstance(access_token, str):
         raise AuthenticationError("Your session has expired. Please log in again.")
 
+    use_cache = (
+        anon_client_factory is create_anon_client
+        and service_client_factory is create_service_client
+    )
+    cache_key = _session_cache_key(access_token)
+    if use_cache:
+        with _SESSION_CACHE_LOCK:
+            cached = _SESSION_CACHE.get(cache_key)
+            if cached and cached[0] > time.monotonic():
+                return cached[1]
+
     anon = anon_client_factory()
     current_access = access_token
     current_refresh = refresh_token or ""
@@ -388,7 +417,7 @@ def verify_session(
             "This account has been disabled by an administrator."
         )
 
-    return AuthenticatedUser(
+    user_obj_out = AuthenticatedUser(
         user_id=str(user_id),
         email=str(profile["email"]),
         full_name=str(profile["full_name"]),
@@ -398,6 +427,12 @@ def verify_session(
         access_token=current_access,
         refresh_token=current_refresh,
     )
+    if use_cache:
+        with _SESSION_CACHE_LOCK:
+            if len(_SESSION_CACHE) > 512:
+                _SESSION_CACHE.clear()
+            _SESSION_CACHE[cache_key] = (time.monotonic() + _SESSION_CACHE_TTL_SECONDS, user_obj_out)
+    return user_obj_out
 
 
 def logout(
@@ -409,6 +444,7 @@ def logout(
     """Sign out the current session, revoke tokens in Supabase Auth, and write an audit log."""
     if user is None:
         return
+    _evict_session_cache(user.access_token)
     if user.access_token:
         supabase_url = (get_setting("SUPABASE_URL") or "").rstrip("/")
         anon_key = get_setting("SUPABASE_ANON_KEY") or ""

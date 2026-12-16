@@ -270,9 +270,8 @@ def summarize_aggregates(
 ) -> str:
     """Generate a concise 2-sentence summary using aggregate statistics only."""
     stats = compute_aggregate_summary_stats(df)
-    from services.config import has_llm_api_key
-
-    if groq_client_factory is None and not has_llm_api_key():
+    if groq_client_factory is None:
+        # Return instant deterministic aggregate summary to avoid a second 1-2s LLM round-trip.
         return _offline_aggregate_summary(stats, language)
 
     lang_label = language_display_name(language)
