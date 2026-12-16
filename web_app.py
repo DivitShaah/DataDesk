@@ -93,6 +93,33 @@ logger = logging.getLogger(__name__)
 _DEMO_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=60)
 _AUTH_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=25, window_seconds=60)
 _EXPORT_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
+_QUERY_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
+_MUTATION_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=60)
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        first_ip = forwarded.split(",", 1)[0].strip()
+        if first_ip:
+            return first_ip
+    return request.client.host if request.client else "guest"
+
+
+def _rate_limit_response(
+    limiter: SlidingWindowRateLimiter,
+    request: Request,
+    *,
+    scope: str = "",
+) -> JSONResponse | None:
+    key = f"{scope}:{_get_client_ip(request)}" if scope else _get_client_ip(request)
+    allowed, retry_after = limiter.check_and_consume(key)
+    if not allowed:
+        return JSONResponse(
+            {"error": f"Rate limit exceeded. Try again in {retry_after}s."},
+            status_code=429,
+        )
+    return None
 
 COMPANY_EXAMPLES = [
     "Show the top 5 employees with the highest salary",
@@ -499,6 +526,10 @@ async def api_presentation_query(request: Request) -> JSONResponse:
             status_code=403,
         )
 
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="pres")
+    if limited is not None:
+        return limited
+
     body = await request.json()
     question = str(body.get("question") or "")
     outcome = process_intelligent_question(
@@ -563,6 +594,9 @@ async def api_connections_list(request: Request) -> JSONResponse:
 
 
 async def api_connections_test(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="conn_test")
+    if limited is not None:
+        return limited
     try:
         _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -584,6 +618,9 @@ async def api_connections_test(request: Request) -> JSONResponse:
 
 
 async def api_connections_create(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="conn_create")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -622,8 +659,11 @@ async def api_connections_create(request: Request) -> JSONResponse:
             },
             status_code=201,
         )
-    except Exception as exc:
+    except ConnectionServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception:
+        logger.exception("Unexpected error saving database connection")
+        return JSONResponse({"error": "Could not save database connection."}, status_code=400)
 
 
 async def api_connections_update_tables(request: Request) -> JSONResponse:
@@ -683,6 +723,9 @@ async def api_connections_delete(request: Request) -> JSONResponse:
 
 
 async def api_connections_query(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="conn_query")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -741,6 +784,9 @@ async def api_datasets_list(request: Request) -> JSONResponse:
 
 
 async def api_datasets_upload(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="ds_upload")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -771,6 +817,9 @@ async def api_datasets_delete(request: Request) -> JSONResponse:
 
 
 async def api_datasets_query(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="ds_query")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -920,12 +969,24 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "base-uri 'self'; "
             "form-action 'self'",
         )
+        if _is_https_request(request):
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains",
+            )
         if request.url.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
 
-app = Starlette(routes=routes, exception_handlers={404: page_not_found})
+async def server_error_handler(request: Request, exc: Exception) -> Response:
+    logger.exception("Unhandled server error on %s", request.url.path)
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"error": "An internal error occurred."}, status_code=500)
+    return HTMLResponse("<h1>500 — Internal Server Error</h1>", status_code=500)
+
+
+app = Starlette(routes=routes, exception_handlers={404: page_not_found, 500: server_error_handler})
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(SecurityHeadersMiddleware)
 
