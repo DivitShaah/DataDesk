@@ -163,7 +163,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 
     <!-- CUSTOMER WORKSPACE (role = user / admin) -->
     <section id="ws-customer" class="hidden">
-      <h1 class="page-title">Database <em>Workspace</em></h1>
+      <h1 class="page-title" id="cust-page-title">Database <em>Workspace</em></h1>
       <div class="tabs">
         <button type="button" class="tab-btn active" data-cust-tab="query">Query Database</button>
         <button type="button" class="tab-btn" data-cust-tab="connections" id="cust-conn-tab-btn">Data Sources (0)</button>
@@ -319,15 +319,25 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
   }
 
   function renderAutoChart(columns, rows, chartSpec, mode){
-    if(!columns || columns.length < 2 || !rows || rows.length < 2 || rows.length > 25) return "";
-    var labelCol = (chartSpec && chartSpec.label_col) || columns.find(function(c){ return typeof rows[0][c] === "string"; });
-    var numCol = (chartSpec && chartSpec.value_col) || columns.find(function(c){ return typeof rows[0][c] === "number" && !/id$/i.test(c); });
+    if(!columns || columns.length < 2 || !rows || rows.length < 2) return "";
+    function toNum(v){
+      if(typeof v === "number" && !isNaN(v)) return v;
+      if(typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
+      return null;
+    }
+    var labelCol = (chartSpec && chartSpec.label_col) || columns.find(function(c){
+      return typeof rows[0][c] === "string" && toNum(rows[0][c]) === null;
+    }) || columns[0];
+    var numCol = (chartSpec && chartSpec.value_col) || columns.find(function(c){
+      return c !== labelCol && toNum(rows[0][c]) !== null && !/(^id$|_id$)/i.test(c);
+    });
     if(!labelCol || !numCol) return "";
     var activeMode = mode || (chartSpec && chartSpec.chart_type) || "bar";
     var slice = rows.slice(0, 12);
-    var vals = slice.map(function(r){ return Number(r[numCol]) || 0; });
+    var vals = slice.map(function(r){ return toNum(r[numCol]) || 0; });
     var maxVal = Math.max.apply(null, vals);
     var rawMin = Math.min.apply(null, vals);
+    var avgVal = vals.reduce(function(a,b){return a+b;}, 0) / (vals.length || 1);
     var minVal = Math.min(rawMin, 0);
     var zoomed = maxVal > 0 && rawMin > 0 && ((maxVal - rawMin) / maxVal) < 0.15;
     var barBase = zoomed ? rawMin * 0.96 : 0;
@@ -337,41 +347,59 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     if(activeMode === "hide"){
       bodyHtml = "";
     } else if(activeMode === "line"){
-      var w = 520, h = 140, padX = 20, padY = 18;
+      var w = 560, h = 168, padL = 56, padR = 16, padT = 16, padB = 26;
       var lineMin = zoomed ? rawMin : minVal;
       var span = (maxVal - lineMin) || 1;
+      var plotW = w - padL - padR, plotH = h - padT - padB;
       var pts = slice.map(function(r, i){
-        var x = slice.length === 1 ? w / 2 : padX + (i * (w - padX * 2) / (slice.length - 1));
-        var y = h - padY - (((Number(r[numCol]) || 0) - lineMin) / span) * (h - padY * 2);
-        return x.toFixed(1) + "," + y.toFixed(1);
+        var x = slice.length === 1 ? padL + plotW / 2 : padL + (i * plotW / (slice.length - 1));
+        var y = padT + plotH - (((toNum(r[numCol]) || 0) - lineMin) / span) * plotH;
+        return [x, y];
       });
-      var dots = pts.map(function(p, i){
-        var xy = p.split(",");
-        return '<circle cx="'+xy[0]+'" cy="'+xy[1]+'" r="3.5" fill="#ffffff"><title>'+esc(slice[i][labelCol])+': '+esc(fmtNum(vals[i]))+'</title></circle>';
+      var polyPts = pts.map(function(p){ return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
+      var areaPts = (padL.toFixed(1)+","+(padT+plotH).toFixed(1)+" "+polyPts+" "+pts[pts.length-1][0].toFixed(1)+","+(padT+plotH).toFixed(1));
+      var midVal = (maxVal + lineMin) / 2;
+      var grids = [
+        {y: padT, lbl: fmtNum(maxVal)},
+        {y: padT + plotH/2, lbl: fmtNum(midVal)},
+        {y: padT + plotH, lbl: fmtNum(lineMin)}
+      ].map(function(g){
+        return '<line x1="'+padL+'" y1="'+g.y.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+g.y.toFixed(1)+'" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>' +
+          '<text x="'+(padL-8)+'" y="'+(g.y+3).toFixed(1)+'" text-anchor="end" fill="#7c7c86" font-size="10" font-family="ui-monospace,monospace">'+esc(g.lbl)+'</text>';
       }).join("");
-      bodyHtml = '<svg viewBox="0 0 '+w+' '+h+'" style="width:100%;height:140px;display:block;overflow:visible">' +
-        '<line x1="'+padX+'" y1="'+(h-padY)+'" x2="'+(w-padX)+'" y2="'+(h-padY)+'" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>' +
-        '<polyline fill="none" stroke="#e4e4e7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="'+pts.join(" ")+'"/>' +
+      var dots = pts.map(function(p, i){
+        return '<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="4" fill="#6ee7b7" stroke="#0c0c0f" stroke-width="2"><title>'+esc(slice[i][labelCol])+': '+esc(fmtNum(vals[i]))+'</title></circle>';
+      }).join("");
+      bodyHtml = '<svg viewBox="0 0 '+w+' '+h+'" style="width:100%;height:175px;display:block;overflow:visible">' +
+        '<defs><linearGradient id="nlAreaGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.28"/><stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.01"/></linearGradient></defs>' +
+        grids +
+        '<polygon points="'+areaPts+'" fill="url(#nlAreaGrad)"/>' +
+        '<polyline fill="none" stroke="#6ee7b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="'+polyPts+'"/>' +
         dots + '</svg>' +
-        '<div class="row-between muted" style="font-size:11.5px;margin-top:4px"><span>'+esc(slice[0][labelCol])+'</span><span>'+esc(slice[slice.length-1][labelCol])+'</span></div>';
+        '<div class="row-between muted" style="font-size:11px;padding-left:52px;margin-top:2px"><span>'+esc(slice[0][labelCol])+'</span><span>'+esc(slice[slice.length-1][labelCol])+'</span></div>';
     } else {
-      bodyHtml = slice.map(function(r){
-        var v = Number(r[numCol]) || 0;
+      bodyHtml = slice.map(function(r, idx){
+        var v = toNum(r[numCol]) || 0;
         var pct = Math.max(8, Math.round(((v - barBase) / barSpan) * 100));
-        return '<div class="chart-bar-row">' +
-          '<span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r[labelCol])+'</span>' +
-          '<div style="height:10px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><div style="width:'+pct+'%;height:100%;background:linear-gradient(90deg,#ffffff,#9a9a9a)"></div></div>' +
-          '<span style="text-align:right;font-variant-numeric:tabular-nums">'+esc(fmtNum(v))+'</span></div>';
+        var isTop = v === maxVal;
+        var fillStyle = isTop
+          ? 'linear-gradient(90deg,#6ee7b7,#34d399)'
+          : 'linear-gradient(90deg,rgba(255,255,255,0.88),rgba(161,161,170,0.55))';
+        return '<div class="chart-bar-row" style="padding:3px 0">' +
+          '<span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:'+(isTop?'#f4f4f6':'#a4a4ae')+'">'+esc(r[labelCol])+'</span>' +
+          '<div style="height:10px;background:rgba(255,255,255,.06);border-radius:999px;overflow:hidden;border:1px solid rgba(255,255,255,.05)"><div style="width:'+pct+'%;height:100%;border-radius:999px;background:'+fillStyle+'"></div></div>' +
+          '<span style="text-align:right;font-variant-numeric:tabular-nums;font-weight:'+(isTop?'600':'400')+';color:'+(isTop?'#6ee7b7':'#e4e4e7')+'">'+esc(fmtNum(v))+'</span></div>';
       }).join("");
     }
-    var zoomNote = (zoomed && activeMode !== "hide") ? ' · Zoomed axis' : '';
+    var metaNote = (rows.length > 12 ? ' · Top 12 of ' + rows.length : '') + (zoomed && activeMode !== "hide" ? ' · Zoomed' : '');
+    var kpiHtml = activeMode === "hide" ? "" : '<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:#9a9aa4;margin-bottom:10px;font-family:ui-monospace,monospace"><span>Max <strong style="color:#6ee7b7">'+esc(fmtNum(maxVal))+'</strong></span><span>Avg <strong style="color:#e4e4e7">'+esc(fmtNum(avgVal))+'</strong></span><span>Min <strong style="color:#a4a4ae">'+esc(fmtNum(rawMin))+'</strong></span></div>';
     return '<div class="chart-wrap">' +
-      '<div class="row-between" style="margin-bottom:'+(activeMode==="hide"?"0":"8px")+'"><span class="section-label" style="margin:0">Auto Chart · '+esc(numCol)+' by '+esc(labelCol)+zoomNote+'</span>' +
+      '<div class="row-between" style="margin-bottom:'+(activeMode==="hide"?"0":"8px")+'"><span class="section-label" style="margin:0;color:#e4e4e7">'+esc(numCol)+' by '+esc(labelCol)+'<span class="muted" style="font-weight:400">'+metaNote+'</span></span>' +
       '<div style="display:flex;gap:6px">' +
-      '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="bar"'+(activeMode==="bar"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Bar</button>' +
-      '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="line"'+(activeMode==="line"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Line</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="bar"'+(activeMode==="bar"?' style="border-color:rgba(110,231,183,.5);color:#6ee7b7"':'')+'>Bar</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="line"'+(activeMode==="line"?' style="border-color:rgba(110,231,183,.5);color:#6ee7b7"':'')+'>Line</button>' +
       '<button type="button" class="btn btn-ghost btn-sm chart-mode-btn" data-mode="hide"'+(activeMode==="hide"?' style="border-color:rgba(255,255,255,.5);color:#fff"':'')+'>Hide</button>' +
-      '</div></div>'+bodyHtml+'</div>';
+      '</div></div>'+kpiHtml+bodyHtml+'</div>';
   }
 
   function renderTableHtml(columns, rows){
@@ -737,6 +765,12 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       localStorage.setItem("nl2sql_user_hint", JSON.stringify({email: state.user.email, role: state.user.role || "user"}));
       document.getElementById("header-user-pill").textContent = state.user.email + " (" + state.user.role + ")";
       document.getElementById("nav-admin-btn").classList.toggle("hidden", state.user.role !== "admin");
+      var custTitleEl = document.getElementById("cust-page-title");
+      if(custTitleEl){
+        var rawName = (state.user.full_name || "").trim() || (state.user.email || "").split("@")[0];
+        var firstName = rawName.split(/\s+/)[0] || "Your";
+        custTitleEl.innerHTML = esc(firstName) + "&#8217;s <em>Workspace</em>";
+      }
 
       if(hRes && hRes.ok){
         try{ sessionStorage.setItem("nl2sql_health_cache", JSON.stringify(hRes.data)); }catch(_e){}
