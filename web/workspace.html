@@ -86,14 +86,30 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px;margin:10px 0}
 .check-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0;cursor:pointer}
 .check-item input{width:auto;accent-color:#f4f4f5;cursor:pointer}
-.tbl-dropdown{margin:12px 0;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,.025);padding:0}
-.tbl-dropdown summary{list-style:none;display:flex;align-items:center;justify-content:space-between;padding:10px 14px;cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5;user-select:none}
-.tbl-dropdown summary::-webkit-details-marker{display:none}
-.tbl-dropdown summary .tbl-caret{color:var(--muted);font-size:12px;transition:transform .16s}
-.tbl-dropdown[open] summary .tbl-caret{transform:rotate(180deg)}
-.tbl-dropdown-body{border-top:1px solid var(--border-soft);padding:10px 14px}
-.tbl-select-all-row{display:flex;align-items:center;justify-content:space-between;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,.07);font-size:12.5px;font-weight:600;color:#f4f4f5}
-.tbl-dropdown-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;max-height:220px;overflow-y:auto;padding-right:4px}
+.tbl-picker{position:relative;margin:12px 0}
+.tbl-picker-trigger{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,.03);color:#e5e5e5;font-size:13.5px;font-weight:500;cursor:pointer;transition:border-color .16s,background .16s}
+.tbl-picker-trigger:hover,.tbl-picker.open .tbl-picker-trigger{border-color:rgba(255,255,255,.32);background:rgba(255,255,255,.055)}
+.tbl-picker-meta{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px;font-weight:400}
+.tbl-picker-caret{transition:transform .16s;font-size:11px}
+.tbl-picker.open .tbl-picker-caret{transform:rotate(180deg)}
+.tbl-popover{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:60;background:#121216;border:1px solid rgba(255,255,255,.16);border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.78);overflow:hidden;display:none}
+.tbl-picker.open .tbl-popover{display:block}
+.tbl-pop-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.02);flex-wrap:wrap}
+.tbl-pop-head input.tbl-search{flex:1;min-width:160px;padding:7px 10px;font-size:13px;border-radius:7px}
+.tbl-pop-body{display:grid;grid-template-columns:1.15fr .85fr;height:250px}
+.tbl-pop-list{overflow-y:auto;padding:6px}
+.tbl-pop-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:7px;transition:background .12s}
+.tbl-pop-row:hover,.tbl-pop-row.previewing{background:rgba(255,255,255,.07)}
+.tbl-pop-row .check-item{flex:1;min-width:0;font-size:13px}
+.tbl-pop-row .tbl-name-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tbl-preview-btn{background:transparent;border:none;color:#71717a;font-size:13px;cursor:pointer;padding:2px 6px;border-radius:4px;line-height:1}
+.tbl-pop-row:hover .tbl-preview-btn,.tbl-pop-row.previewing .tbl-preview-btn{color:#e4e4e7}
+.tbl-schema-pane{border-left:1px solid rgba(255,255,255,.08);padding:10px 12px;overflow-y:auto;background:rgba(255,255,255,.015)}
+.tbl-schema-title{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:4px}
+.tbl-schema-table{font-size:13.5px;font-weight:600;color:#fff;margin-bottom:10px;word-break:break-word}
+.tbl-schema-cols{display:flex;flex-direction:column;gap:5px}
+.tbl-schema-col{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;color:#d4d4d8;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
+@media (max-width:640px){.tbl-pop-body{grid-template-columns:1fr;height:auto}.tbl-pop-list{max-height:180px}.tbl-schema-pane{border-left:none;border-top:1px solid rgba(255,255,255,.08);max-height:140px}}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 .schema-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
@@ -766,16 +782,31 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     state.connections = res.data.connections || [];
     refreshSourceDropdown();
 
+    if(!window._tblPopoverBound){
+      window._tblPopoverBound = true;
+      document.addEventListener("click", function(e){
+        document.querySelectorAll(".tbl-picker.open").forEach(function(p){
+          if(!p.contains(e.target)) p.classList.remove("open");
+        });
+      });
+      document.addEventListener("keydown", function(e){
+        if(e.key === "Escape"){
+          document.querySelectorAll(".tbl-picker.open").forEach(function(p){ p.classList.remove("open"); });
+        }
+      });
+    }
+
     var listEl = document.getElementById("conn-list");
     listEl.innerHTML = "";
     state.connections.forEach(function(conn){
-      var allTables = Object.keys(conn.cached_schema || {});
+      var schemaMap = conn.cached_schema || {};
+      var allTables = Object.keys(schemaMap);
       var hasCustomSelection = Array.isArray(conn.selected_tables) && conn.selected_tables.length > 0;
       var checkedCount = 0;
-      var tableItemsHtml = allTables.map(function(t){
+      var tableItemsHtml = allTables.map(function(t, idx){
         var isChecked = hasCustomSelection ? conn.selected_tables.indexOf(t) >= 0 : true;
         if(isChecked) checkedCount++;
-        return '<label class="check-item"><input type="checkbox" class="tbl-cb" value="'+esc(t)+'" '+(isChecked?"checked":"")+'><span>'+esc(t)+'</span></label>';
+        return '<div class="tbl-pop-row'+(idx===0?" previewing":"")+'" data-tbl="'+esc(t)+'"><label class="check-item"><input type="checkbox" class="tbl-cb" value="'+esc(t)+'" '+(isChecked?"checked":"")+'><span class="tbl-name-txt">'+esc(t)+'</span></label><button type="button" class="tbl-preview-btn" title="Preview columns" aria-label="Preview columns for '+esc(t)+'">&#8250;</button></div>';
       }).join("");
       var allChecked = allTables.length > 0 && checkedCount === allTables.length;
       var div = document.createElement("div");
@@ -783,13 +814,48 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       var fbHtml = (flashConnId === conn.id && flashMsg) ? '<div class="ok-box" style="margin-top:10px">'+esc(flashMsg)+'</div>' : "";
       div.innerHTML = '<div class="row-between"><strong>'+esc(conn.name)+' ('+esc(conn.provider)+')</strong><span class="muted">'+esc(conn.host)+':'+conn.port+' · '+esc(conn.last_status)+'</span></div>' +
         (allTables.length
-          ? '<details class="tbl-dropdown"><summary><span>Permitted Tables (<span class="tbl-count">'+checkedCount+'</span> / '+allTables.length+' selected)</span><span class="tbl-caret">&#9662;</span></summary><div class="tbl-dropdown-body"><div class="tbl-select-all-row"><label class="check-item"><input type="checkbox" class="select-all-tbl" '+(allChecked?"checked":"")+'><span>Select All ('+allTables.length+')</span></label><span class="muted" style="font-size:11.5px">All selected by default</span></div><div class="tbl-dropdown-list">'+tableItemsHtml+'</div></div></details>'
+          ? '<div class="tbl-picker">' +
+              '<button type="button" class="tbl-picker-trigger"><span>Permitted Tables</span><span class="tbl-picker-meta"><span><span class="tbl-count">'+checkedCount+'</span> / '+allTables.length+' selected</span><span class="tbl-picker-caret">&#9662;</span></span></button>' +
+              '<div class="tbl-popover">' +
+                '<div class="tbl-pop-head">' +
+                  '<input type="text" class="tbl-search" placeholder="Search tables...">' +
+                  '<label class="check-item" style="font-weight:600;white-space:nowrap"><input type="checkbox" class="select-all-tbl" '+(allChecked?"checked":"")+'><span>Select All ('+allTables.length+')</span></label>' +
+                '</div>' +
+                '<div class="tbl-pop-body">' +
+                  '<div class="tbl-pop-list">'+tableItemsHtml+'</div>' +
+                  '<div class="tbl-schema-pane"><div class="tbl-schema-title">Schema Preview</div><div class="tbl-schema-table"></div><div class="tbl-schema-cols"></div></div>' +
+                '</div>' +
+              '</div>' +
+            '</div>'
           : '<p class="muted" style="margin:10px 0;font-size:13px">No tables discovered yet. Click Refresh Schema.</p>') +
         '<div class="conn-card-fb">'+fbHtml+'</div>' +
         '<div class="row-between" style="margin-top:10px"><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-solid btn-sm save-tbl">Save Tables</button><button type="button" class="btn btn-ghost btn-sm ref-conn">Refresh Schema</button><button type="button" class="btn btn-ghost btn-sm use-conn">Query Database &rarr;</button></div><button type="button" class="btn btn-ghost btn-sm del-conn">Delete</button></div>';
+      var picker = div.querySelector(".tbl-picker");
+      var trigger = div.querySelector(".tbl-picker-trigger");
+      var searchInput = div.querySelector(".tbl-search");
       var selectAllCb = div.querySelector(".select-all-tbl");
       var tblCbs = [].slice.call(div.querySelectorAll("input.tbl-cb"));
+      var tblRows = [].slice.call(div.querySelectorAll(".tbl-pop-row"));
       var countEl = div.querySelector(".tbl-count");
+      var previewNameEl = div.querySelector(".tbl-schema-table");
+      var previewColsEl = div.querySelector(".tbl-schema-cols");
+
+      function renderSchemaPreview(tblName){
+        if(!previewNameEl || !previewColsEl) return;
+        tblRows.forEach(function(r){ r.classList.toggle("previewing", r.dataset.tbl === tblName); });
+        previewNameEl.textContent = tblName || "Select a table";
+        var cols = (tblName && schemaMap[tblName]) ? schemaMap[tblName] : [];
+        if(!cols.length){
+          previewColsEl.innerHTML = '<span class="muted" style="font-size:12px">No columns cached.</span>';
+          return;
+        }
+        previewColsEl.innerHTML = cols.map(function(c){
+          var colName = typeof c === "string" ? c : (c.column_name || c.column || c.name || "");
+          return colName ? '<div class="tbl-schema-col">'+esc(colName)+'</div>' : "";
+        }).join("");
+      }
+      if(allTables.length) renderSchemaPreview(allTables[0]);
+
       function syncTableCounts(){
         var checked = tblCbs.filter(function(cb){ return cb.checked; }).length;
         if(countEl) countEl.textContent = String(checked);
@@ -799,6 +865,38 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
         }
       }
       syncTableCounts();
+
+      if(trigger && picker){
+        trigger.addEventListener("click", function(e){
+          e.stopPropagation();
+          var wasOpen = picker.classList.contains("open");
+          document.querySelectorAll(".tbl-picker.open").forEach(function(p){ p.classList.remove("open"); });
+          if(!wasOpen){
+            picker.classList.add("open");
+            if(searchInput) searchInput.focus();
+          }
+        });
+      }
+      if(searchInput){
+        searchInput.addEventListener("input", function(){
+          var q = searchInput.value.trim().toLowerCase();
+          tblRows.forEach(function(r){
+            var name = (r.dataset.tbl || "").toLowerCase();
+            r.style.display = (!q || name.indexOf(q) >= 0) ? "" : "none";
+          });
+        });
+      }
+      tblRows.forEach(function(r){
+        r.addEventListener("mouseenter", function(){ renderSchemaPreview(r.dataset.tbl); });
+        var pBtn = r.querySelector(".tbl-preview-btn");
+        if(pBtn){
+          pBtn.addEventListener("click", function(e){
+            e.preventDefault();
+            e.stopPropagation();
+            renderSchemaPreview(r.dataset.tbl);
+          });
+        }
+      });
       if(selectAllCb){
         selectAllCb.addEventListener("change", function(){
           var next = selectAllCb.checked;
