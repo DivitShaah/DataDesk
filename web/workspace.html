@@ -84,8 +84,16 @@ tr:last-child td{border-bottom:none}
 details{border:1px solid var(--border-soft);border-radius:8px;padding:10px 14px;background:rgba(255,255,255,.02)}
 summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px;margin:10px 0}
-.check-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0}
-.check-item input{width:auto}
+.check-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0;cursor:pointer}
+.check-item input{width:auto;accent-color:#f4f4f5;cursor:pointer}
+.tbl-dropdown{margin:12px 0;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,.025);padding:0}
+.tbl-dropdown summary{list-style:none;display:flex;align-items:center;justify-content:space-between;padding:10px 14px;cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5;user-select:none}
+.tbl-dropdown summary::-webkit-details-marker{display:none}
+.tbl-dropdown summary .tbl-caret{color:var(--muted);font-size:12px;transition:transform .16s}
+.tbl-dropdown[open] summary .tbl-caret{transform:rotate(180deg)}
+.tbl-dropdown-body{border-top:1px solid var(--border-soft);padding:10px 14px}
+.tbl-select-all-row{display:flex;align-items:center;justify-content:space-between;padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,.07);font-size:12.5px;font-weight:600;color:#f4f4f5}
+.tbl-dropdown-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;max-height:220px;overflow-y:auto;padding-right:4px}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 .schema-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
@@ -762,15 +770,45 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     listEl.innerHTML = "";
     state.connections.forEach(function(conn){
       var allTables = Object.keys(conn.cached_schema || {});
+      var hasCustomSelection = Array.isArray(conn.selected_tables) && conn.selected_tables.length > 0;
+      var checkedCount = 0;
+      var tableItemsHtml = allTables.map(function(t){
+        var isChecked = hasCustomSelection ? conn.selected_tables.indexOf(t) >= 0 : true;
+        if(isChecked) checkedCount++;
+        return '<label class="check-item"><input type="checkbox" class="tbl-cb" value="'+esc(t)+'" '+(isChecked?"checked":"")+'><span>'+esc(t)+'</span></label>';
+      }).join("");
+      var allChecked = allTables.length > 0 && checkedCount === allTables.length;
       var div = document.createElement("div");
       div.className = "panel";
       var fbHtml = (flashConnId === conn.id && flashMsg) ? '<div class="ok-box" style="margin-top:10px">'+esc(flashMsg)+'</div>' : "";
       div.innerHTML = '<div class="row-between"><strong>'+esc(conn.name)+' ('+esc(conn.provider)+')</strong><span class="muted">'+esc(conn.host)+':'+conn.port+' · '+esc(conn.last_status)+'</span></div>' +
-        '<div class="check-grid">' + allTables.map(function(t){return '<label class="check-item"><input type="checkbox" value="'+esc(t)+'" '+(conn.selected_tables.indexOf(t)>=0?"checked":"")+'>'+esc(t)+'</label>';}).join("") + '</div>' +
+        (allTables.length
+          ? '<details class="tbl-dropdown"><summary><span>Permitted Tables (<span class="tbl-count">'+checkedCount+'</span> / '+allTables.length+' selected)</span><span class="tbl-caret">&#9662;</span></summary><div class="tbl-dropdown-body"><div class="tbl-select-all-row"><label class="check-item"><input type="checkbox" class="select-all-tbl" '+(allChecked?"checked":"")+'><span>Select All ('+allTables.length+')</span></label><span class="muted" style="font-size:11.5px">All selected by default</span></div><div class="tbl-dropdown-list">'+tableItemsHtml+'</div></div></details>'
+          : '<p class="muted" style="margin:10px 0;font-size:13px">No tables discovered yet. Click Refresh Schema.</p>') +
         '<div class="conn-card-fb">'+fbHtml+'</div>' +
         '<div class="row-between" style="margin-top:10px"><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-solid btn-sm save-tbl">Save Tables</button><button type="button" class="btn btn-ghost btn-sm ref-conn">Refresh Schema</button><button type="button" class="btn btn-ghost btn-sm use-conn">Query Database &rarr;</button></div><button type="button" class="btn btn-ghost btn-sm del-conn">Delete</button></div>';
+      var selectAllCb = div.querySelector(".select-all-tbl");
+      var tblCbs = [].slice.call(div.querySelectorAll("input.tbl-cb"));
+      var countEl = div.querySelector(".tbl-count");
+      function syncTableCounts(){
+        var checked = tblCbs.filter(function(cb){ return cb.checked; }).length;
+        if(countEl) countEl.textContent = String(checked);
+        if(selectAllCb){
+          selectAllCb.checked = tblCbs.length > 0 && checked === tblCbs.length;
+          selectAllCb.indeterminate = checked > 0 && checked < tblCbs.length;
+        }
+      }
+      syncTableCounts();
+      if(selectAllCb){
+        selectAllCb.addEventListener("change", function(){
+          var next = selectAllCb.checked;
+          tblCbs.forEach(function(cb){ cb.checked = next; });
+          syncTableCounts();
+        });
+      }
+      tblCbs.forEach(function(cb){ cb.addEventListener("change", syncTableCounts); });
       div.querySelector(".save-tbl").addEventListener("click", async function(){
-        var picked = [].slice.call(div.querySelectorAll("input:checked")).map(function(i){return i.value;});
+        var picked = [].slice.call(div.querySelectorAll("input.tbl-cb:checked")).map(function(i){return i.value;});
         var saveRes = await api("/api/connections/"+conn.id+"/tables", {method:"PUT", body: JSON.stringify({selected_tables: picked})});
         if(saveRes.ok){
           loadConnections(conn.id, "Saved " + picked.length + " permitted table(s). Click \"Query Database\" to start querying.");
