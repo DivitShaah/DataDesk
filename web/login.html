@@ -267,35 +267,26 @@ button,input{font-family:inherit;color:inherit}
     var v2 = v1.cloneNode(true);
     v2.removeAttribute('autoplay');
     v2.style.opacity = '0';
-    v1.style.transition = 'opacity 2.0s ease-in-out, transform 8s ease-in-out';
-    v2.style.transition = 'opacity 2.0s ease-in-out, transform 8s ease-in-out';
+    v1.style.transition = 'opacity 1.15s ease-in-out';
+    v2.style.transition = 'opacity 1.15s ease-in-out';
     v1.parentNode.insertBefore(v2, v1.nextSibling);
     [v1, v2].forEach(function(v){ v.muted=true; v.defaultMuted=true; v.playsInline=true; v.loop=false; });
-    var cur = v1, nxt = v2, fading = false, cycle = 0, targetOp = getComputedStyle(v1).opacity || '1';
-    var offsets = [1.8, 3.1, 0.7, 2.4];
-    var rates = [0.88, 0.96, 0.84, 0.92];
-    cur.style.transform = 'scale(1.04)';
-    cur.playbackRate = rates[0];
+    var cur = v1, nxt = v2, fading = false, targetOp = getComputedStyle(v1).opacity || '1';
     var kick = function(v){ try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
     kick(cur);
     cur.addEventListener('canplay', function(){ kick(cur); }, {once:true});
     document.addEventListener('touchstart', function(){ kick(cur); }, {once:true, passive:true});
     function onTick(){
       if(fading || !cur.duration || isNaN(cur.duration)) return;
-      if(cur.currentTime >= cur.duration - 2.1){
-        fading = true; cycle++;
-        var dur = cur.duration;
-        nxt.currentTime = Math.min(offsets[cycle % offsets.length], Math.max(0, dur - 3.5));
-        nxt.playbackRate = rates[cycle % rates.length];
-        nxt.style.transform = (cycle % 2 === 1 ? 'scaleX(-1) ' : '') + 'scale(1.06)';
-        kick(nxt);
+      if(cur.currentTime >= cur.duration - 1.2){
+        fading = true; nxt.currentTime = 0; kick(nxt);
         nxt.style.opacity = targetOp; cur.style.opacity = '0';
-        setTimeout(function(){ cur.pause(); cur.currentTime = 0; var t = cur; cur = nxt; nxt = t; fading = false; }, 2000);
+        setTimeout(function(){ cur.pause(); cur.currentTime = 0; var t = cur; cur = nxt; nxt = t; fading = false; }, 1150);
       }
     }
     v1.addEventListener('timeupdate', onTick); v2.addEventListener('timeupdate', onTick);
-    v1.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0.5; kick(cur); } });
-    v2.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0.5; kick(cur); } });
+    v1.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
+    v2.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
   })();
   function esc(v){
     return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
