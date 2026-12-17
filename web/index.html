@@ -47,8 +47,9 @@ a{color:inherit;text-decoration:none}
 button,input,select,textarea{font-family:inherit;color:inherit}
 
 .grain{position:fixed;inset:0;z-index:100;pointer-events:none;opacity:0}
-.hero-photo{position:fixed;inset:0;z-index:0;background:#000;overflow:hidden}
-.hero-photo video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:1}
+.hero-photo{position:fixed;inset:0;z-index:0;background:#000;overflow:hidden;pointer-events:none}
+.hero-photo video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:1;pointer-events:none}
+.hero-photo video::-webkit-media-controls,.hero-photo video::-webkit-media-controls-start-playback-button{display:none!important;-webkit-appearance:none}
 .hero-photo::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.04) 45%,rgba(0,0,0,.62) 85%,rgba(0,0,0,.92) 100%);pointer-events:none}
 
 /* First-viewport exact hero frame */
@@ -279,7 +280,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 <body style="background:#000;color:#fff">
 <a class="skip-link" href="#demo">Skip to Public Demo</a>
 <div class="grain"></div>
-<div class="hero-photo"><video autoplay muted loop playsinline preload="metadata" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
+<div class="hero-photo"><video autoplay muted loop playsinline webkit-playsinline preload="auto" disablePictureInPicture aria-hidden="true" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
 
 <!-- HERO VIEWPORT -->
 <div class="page">
@@ -512,6 +513,12 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 <script>
 (function(){
   /* Entrance animations (skip slow stagger on repeat refreshes in same tab) & mobile menu */
+  document.querySelectorAll('.hero-photo video').forEach(function(v){
+    v.muted=true;v.defaultMuted=true;v.playsInline=true;
+    var kick=function(){try{var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(_e){}};
+    kick();v.addEventListener('canplay',kick,{once:true});
+    document.addEventListener('touchstart',kick,{once:true,passive:true});
+  });
   var els=[].slice.call(document.querySelectorAll('.appear,.hero-photo'));
   if(sessionStorage.getItem('nl2sql_hero_seen')){
     els.forEach(function(el){el.classList.add('is-in')});
