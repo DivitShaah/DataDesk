@@ -265,6 +265,32 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(resp.headers["referrer-policy"], "strict-origin-when-cross-origin")
         self.assertIn("frame-ancestors 'none'", resp.headers["content-security-policy"])
 
+    def test_connector_query_languages_and_translation(self):
+        from services.connectors import resolve_target_language
+
+        cat_res = _run(web_app.api_connectors_catalog(_make_request("GET", "/api/connectors")))
+        self.assertEqual(cat_res.status_code, 200)
+        payload = json.loads(cat_res.body.decode("utf-8"))
+        self.assertEqual(len(payload["connectors"]), 19)
+        self.assertTrue(len(payload["dataset_languages"]) >= 3)
+        by_id = {c["id"]: c for c in payload["connectors"]}
+        self.assertTrue(any(l["id"] == "mongodb_mql" for l in by_id["mongodb"]["query_languages"]))
+        self.assertTrue(any(l["id"] == "supabase_js" for l in by_id["supabase"]["query_languages"]))
+        with self.assertRaises(ValueError):
+            resolve_target_language("postgresql", "mongosh")
+
+        lang = resolve_target_language("postgresql", "sqlalchemy")
+        out = web_app._apply_target_language(
+            {"status": "ok", "sql": "SELECT id, name FROM sales LIMIT 5;", "results": []},
+            provider="postgresql",
+            target_lang=lang,
+            question="Show 5 sales",
+        )
+        self.assertEqual(out["query_language"], "sqlalchemy")
+        self.assertEqual(out["query_language_label"], "SQLAlchemy (Python)")
+        self.assertIn("SELECT id, name FROM sales", out["sql"])
+        self.assertTrue(out.get("native_sql"))
+
 
 if __name__ == "__main__":
     unittest.main()

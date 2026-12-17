@@ -65,9 +65,12 @@ from services.connection_service import (
 from services.connectors import (
     CONNECTOR_BY_ID,
     CONNECTOR_CATALOG,
+    DATASET_QUERY_LANGUAGES,
     POSTGRES_WIRE_PROVIDERS,
     execute_connector_readonly_query,
     execute_mongodb_readonly,
+    resolve_target_language,
+    translate_query_to_language,
 )
 from services.dataset_service import (
     DatasetServiceError,
@@ -225,6 +228,41 @@ def _serialize_outcome(outcome: dict[str, Any], *, row_cap: int) -> dict[str, An
         "results": results,
         **top_table,
     }
+
+
+def _apply_target_language(
+    serialized: dict[str, Any],
+    *,
+    provider: str | None,
+    target_lang: dict[str, Any],
+    question: str,
+) -> dict[str, Any]:
+    """Attach selected query language metadata and translate displayed query when non-native."""
+    serialized["query_language"] = target_lang["id"]
+    serialized["query_language_label"] = target_lang["label"]
+    if serialized.get("status") not in ("ok", "partial") or target_lang.get("executable"):
+        return serialized
+
+    if serialized.get("sql"):
+        serialized["native_sql"] = serialized["sql"]
+        serialized["sql"] = translate_query_to_language(
+            serialized["sql"],
+            provider=provider,
+            target_language=target_lang,
+            question=question,
+        )
+    for item in serialized.get("results") or []:
+        if item.get("sql"):
+            item["native_sql"] = item["sql"]
+            item["sql"] = translate_query_to_language(
+                item["sql"],
+                provider=provider,
+                target_language=target_lang,
+                question=item.get("sub_question") or question,
+            )
+        item["query_language"] = target_lang["id"]
+        item["query_language_label"] = target_lang["label"]
+    return serialized
 
 
 def _extract_bearer_tokens(request: Request) -> tuple[str, str]:
@@ -630,7 +668,7 @@ async def api_presentation_query(request: Request) -> JSONResponse:
 
 
 async def api_connectors_catalog(_request: Request) -> JSONResponse:
-    return JSONResponse({"connectors": CONNECTOR_CATALOG})
+    return JSONResponse({"connectors": CONNECTOR_CATALOG, "dataset_languages": DATASET_QUERY_LANGUAGES})
 
 
 async def api_connections_list(request: Request) -> JSONResponse:
@@ -809,6 +847,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
     conn_id = request.path_params["conn_id"]
     body = await request.json()
     question = str(body.get("question") or "")
+    requested_lang = str(body.get("target_language") or "")
 
     try:
         summary, engine, secret, extra = get_owned_connection_context(
@@ -817,6 +856,11 @@ async def api_connections_query(request: Request) -> JSONResponse:
         )
     except ConnectionServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
+
+    try:
+        target_lang = resolve_target_language(summary.provider, requested_lang)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
     permitted = summary.selected_tables or list(summary.cached_schema.keys())
     schema_prompt = format_schema_for_prompt(summary.cached_schema, permitted)
@@ -886,7 +930,12 @@ async def api_connections_query(request: Request) -> JSONResponse:
             ),
             max_rows=MAX_RETURNED_ROWS,
         )
-    serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    serialized = _apply_target_language(
+        _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
+        provider=summary.provider,
+        target_lang=target_lang,
+        question=question,
+    )
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
@@ -981,6 +1030,11 @@ async def api_datasets_query(request: Request) -> JSONResponse:
     dataset_id = request.path_params["dataset_id"]
     body = await request.json()
     question = str(body.get("question") or "")
+    requested_lang = str(body.get("target_language") or "")
+    try:
+        target_lang = resolve_target_language("dataset", requested_lang)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     try:
         engine_factory, schema_prompt, allowed_tables = get_owned_dataset_context(user.user_id, dataset_id)
     except DatasetServiceError as exc:
@@ -999,7 +1053,12 @@ async def api_datasets_query(request: Request) -> JSONResponse:
         ),
         max_rows=MAX_RETURNED_ROWS,
     )
-    serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
+    serialized = _apply_target_language(
+        _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
+        provider="dataset",
+        target_lang=target_lang,
+        question=question,
+    )
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (

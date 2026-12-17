@@ -325,6 +325,204 @@ CONNECTOR_BY_ID: dict[str, dict[str, Any]] = {c["id"]: c for c in CONNECTOR_CATA
 REMOTE_PROVIDERS = frozenset(c["id"] for c in CONNECTOR_CATALOG if c["kind"] == "remote")
 POSTGRES_WIRE_PROVIDERS = frozenset({"postgresql", "supabase", "neon", "redshift"})
 
+DATASET_QUERY_LANGUAGES: list[dict[str, Any]] = [
+    {"id": "sqlite", "label": "SQLite SQL", "executable": True},
+    {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+    {"id": "pandas", "label": "Python (Pandas)", "executable": False},
+    {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+]
+
+_PROVIDER_QUERY_LANGUAGES: dict[str, list[dict[str, Any]]] = {
+    "postgresql": [
+        {"id": "postgres", "label": "PostgreSQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+        {"id": "prisma", "label": "Prisma (TypeScript)", "executable": False},
+    ],
+    "supabase": [
+        {"id": "postgres", "label": "Supabase PostgreSQL", "executable": True},
+        {"id": "supabase_js", "label": "Supabase JS", "executable": False},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+        {"id": "prisma", "label": "Prisma (TypeScript)", "executable": False},
+    ],
+    "neon": [
+        {"id": "postgres", "label": "Neon PostgreSQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+        {"id": "prisma", "label": "Prisma (TypeScript)", "executable": False},
+    ],
+    "mysql": [
+        {"id": "mysql", "label": "MySQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+        {"id": "prisma", "label": "Prisma (TypeScript)", "executable": False},
+    ],
+    "mariadb": [
+        {"id": "mysql", "label": "MariaDB SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+    ],
+    "mssql": [
+        {"id": "tsql", "label": "T-SQL (SQL Server)", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+    ],
+    "oracle": [
+        {"id": "oracle", "label": "Oracle SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+    ],
+    "snowflake": [
+        {"id": "snowflake", "label": "Snowflake SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "pandas", "label": "Python (Snowpark / Pandas)", "executable": False},
+    ],
+    "bigquery": [
+        {"id": "bigquery", "label": "BigQuery Standard SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "pandas", "label": "Python (BigQuery / Pandas)", "executable": False},
+    ],
+    "redshift": [
+        {"id": "redshift", "label": "Redshift SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "sqlalchemy", "label": "SQLAlchemy (Python)", "executable": False},
+    ],
+    "databricks": [
+        {"id": "databricks", "label": "Databricks Spark SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "pandas", "label": "PySpark / Pandas", "executable": False},
+    ],
+    "clickhouse": [
+        {"id": "clickhouse", "label": "ClickHouse SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "pandas", "label": "Python (ClickHouse / Pandas)", "executable": False},
+    ],
+    "duckdb": [
+        {"id": "duckdb", "label": "DuckDB SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "pandas", "label": "Python (DuckDB / Pandas)", "executable": False},
+    ],
+    "turso": [
+        {"id": "sqlite", "label": "LibSQL / SQLite", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "drizzle", "label": "Drizzle ORM (TypeScript)", "executable": False},
+    ],
+    "cloudflare_d1": [
+        {"id": "sqlite", "label": "Cloudflare D1 SQL", "executable": True},
+        {"id": "ansi_sql", "label": "ANSI SQL", "executable": False},
+        {"id": "drizzle", "label": "Drizzle ORM (TypeScript)", "executable": False},
+    ],
+    "csv_excel_sqlite": DATASET_QUERY_LANGUAGES,
+    "json_parquet": DATASET_QUERY_LANGUAGES,
+    "gsheets_url": DATASET_QUERY_LANGUAGES,
+    "mongodb": [
+        {"id": "mongodb_mql", "label": "MongoDB JSON (MQL)", "executable": True},
+        {"id": "mongosh", "label": "MongoDB Shell (mongosh)", "executable": False},
+        {"id": "pymongo", "label": "PyMongo (Python)", "executable": False},
+        {"id": "sql_equiv", "label": "SQL Equivalent", "executable": False},
+    ],
+}
+
+for _conn_entry in CONNECTOR_CATALOG:
+    _conn_entry["query_languages"] = _PROVIDER_QUERY_LANGUAGES.get(
+        _conn_entry["id"],
+        [{"id": str(_conn_entry.get("dialect") or "sql"), "label": f"{_conn_entry['name']} SQL", "executable": True}],
+    )
+
+
+def get_connector_query_languages(provider: str | None) -> list[dict[str, Any]]:
+    """Return allowed output query languages for a connector provider (or dataset)."""
+    if not provider or provider in ("csv", "excel", "xlsx", "sqlite", "dataset"):
+        return list(DATASET_QUERY_LANGUAGES)
+    return list(_PROVIDER_QUERY_LANGUAGES.get(provider, DATASET_QUERY_LANGUAGES))
+
+
+def resolve_target_language(provider: str | None, requested_id: str | None) -> dict[str, Any]:
+    """Validate and resolve a requested output language against the source's allowed list."""
+    options = get_connector_query_languages(provider)
+    req = (requested_id or "").strip().lower()
+    if not req:
+        return options[0]
+    for opt in options:
+        if opt["id"].lower() == req:
+            return opt
+    raise ValueError(f"Unsupported query language '{requested_id}' for source '{provider or 'dataset'}'.")
+
+
+def _deterministic_language_fallback(native_query: str, target_id: str, provider: str | None) -> str:
+    """Offline fallback translation when LLM is unavailable."""
+    q = (native_query or "").strip()
+    if target_id == "ansi_sql":
+        try:
+            import sqlglot
+            src_dialect = (CONNECTOR_BY_ID.get(provider or "", {}).get("dialect") or "postgres")
+            if src_dialect not in ("mongodb",):
+                return sqlglot.transpile(q, read=src_dialect, write="ansi", pretty=True)[0]
+        except Exception:
+            pass
+        return q
+    if target_id == "sqlalchemy":
+        return f'from sqlalchemy import text\n\nstmt = text("""\n{q}\n""")\nwith engine.connect() as conn:\n    rows = conn.execute(stmt).mappings().all()'
+    if target_id == "pandas":
+        return f'import pandas as pd\n\ndf = pd.read_sql_query("""\n{q}\n""", engine)'
+    if target_id == "prisma":
+        return f'const rows = await prisma.$queryRawUnsafe(`\n{q}\n`);'
+    if target_id == "drizzle":
+        return f'import {{ sql }} from "drizzle-orm";\nconst rows = await db.all(sql`\n{q}\n`);'
+    if target_id == "supabase_js":
+        return f'// Execute via Supabase RPC or PostgREST equivalent for:\n// {q.replace(chr(10), " ")}'
+    if target_id in ("mongosh", "pymongo") and provider == "mongodb":
+        try:
+            spec = json.loads(q)
+            coll = spec.get("collection", "collection")
+            if "pipeline" in spec:
+                pipe = json.dumps(spec["pipeline"], indent=2)
+                if target_id == "mongosh":
+                    return f"db.{coll}.aggregate({pipe})"
+                return f'results = list(db["{coll}"].aggregate({pipe}))'
+            flt = json.dumps(spec.get("filter", {}))
+            lim = int(spec.get("limit", 50))
+            if target_id == "mongosh":
+                return f"db.{coll}.find({flt}).limit({lim})"
+            return f'results = list(db["{coll}"].find({flt}).limit({lim}))'
+        except Exception:
+            return q
+    return q
+
+
+def translate_query_to_language(
+    native_query: str,
+    *,
+    provider: str | None,
+    target_language: dict[str, Any],
+    question: str = "",
+) -> str:
+    """Translate an executed native query into the user's chosen target language."""
+    if not native_query or target_language.get("executable"):
+        return native_query
+    target_id = str(target_language.get("id") or "")
+    target_label = str(target_language.get("label") or target_id)
+    try:
+        from backend import complete_chat_with_fallback
+        prompt = (
+            f"Convert the following read-only query (from {provider or 'sqlite'}) into clean, idiomatic {target_label}.\n"
+            f"Original question: {question}\n"
+            f"Original query:\n{native_query}\n\n"
+            f"Return ONLY the {target_label} code without markdown fences or explanations."
+        )
+        converted = complete_chat_with_fallback(
+            "You are an expert database query translator. Output only the requested language code, no markdown fences.",
+            prompt,
+            temperature=0.0,
+        ).strip()
+        converted = re.sub(r"^```[a-zA-Z0-9_-]*\s*|\s*```$", "", converted).strip()
+        if converted:
+            return converted
+    except Exception:
+        pass
+    return _deterministic_language_fallback(native_query, target_id, provider)
+
 _PACKED_PREFIX = '{"__nl2sql_v2":'
 
 

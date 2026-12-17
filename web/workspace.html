@@ -295,7 +295,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         <div class="panel">
           <div class="row-between" style="margin-bottom:12px">
             <span class="muted" id="cust-conn-meta">Select a connection</span>
-            <div style="min-width:220px;flex:1 1 240px;max-width:100%"><select id="cust-conn-select"></select></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;flex:1 1 320px;justify-content:flex-end;max-width:100%">
+              <select id="cust-conn-select" style="flex:1 1 200px;min-width:180px" aria-label="Data source"></select>
+              <select id="cust-lang-select" style="flex:0 1 190px;min-width:150px" aria-label="Query language"></select>
+            </div>
           </div>
           <label class="field-label" for="cust-question">Your question</label>
           <textarea id="cust-question" placeholder="Ask a question about your permitted tables..."></textarea>
@@ -1224,8 +1227,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var summaryHtml = item.summary ? '<div class="section-label">AI Summary (Aggregates Only)</div><div class="summary-box">'+esc(item.summary)+'</div>' : "";
       var truncNote = item.truncated ? '<p class="muted" style="margin-top:6px">Results capped at safety limit ('+(item.row_cap || outcome.row_cap || 100)+' rows).</p>' : "";
       var hasRows = !!(item.rows && item.rows.length && item.columns && item.columns.length);
+      var qLangLabel = item.query_language_label || outcome.query_language_label || "SQL";
       card.innerHTML = header + summaryHtml +
-        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated SQL</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy SQL</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (SQL + Output)</button></div></div>' +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated '+esc(qLangLabel)+'</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy Query</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (Query + Output)</button></div></div>' +
         '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
         (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
         '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Results ('+item.row_count+' row'+(item.row_count===1?"":"s")+')</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div></div>' +
@@ -1234,7 +1238,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         (hasRows ? '<div class="ai-analysis-bar"><span class="muted" style="font-size:13px">Want insights and recommended charts from this output?</span><button type="button" class="btn btn-solid btn-sm ai-analysis-btn">&#10024; AI Analysis</button></div><div class="ai-analysis-slot hidden"></div>' : "");
       card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
         navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
-        e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy SQL"; }, 1200);
+        e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy Query"; }, 1200);
       });
       card.querySelector(".export-pdf-btn").addEventListener("click", function(){
         downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1));
@@ -1424,6 +1428,41 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   var schemaFilterEl = document.getElementById("cust-schema-filter");
   if(schemaFilterEl){ schemaFilterEl.addEventListener("input", renderCustomerSchemaGrid); }
 
+  function getLanguagesForSource(provider){
+    var dsDefault = (connectorState && connectorState.datasetLanguages && connectorState.datasetLanguages.length)
+      ? connectorState.datasetLanguages
+      : [
+          {id: "sqlite", label: "SQLite SQL", executable: true},
+          {id: "ansi_sql", label: "ANSI SQL", executable: false},
+          {id: "pandas", label: "Python (Pandas)", executable: false},
+          {id: "sqlalchemy", label: "SQLAlchemy (Python)", executable: false}
+        ];
+    if(!provider || provider === "dataset") return dsDefault;
+    var catEntry = (connectorState && connectorState.catalog || []).find(function(x){ return x.id === provider; });
+    return (catEntry && catEntry.query_languages && catEntry.query_languages.length) ? catEntry.query_languages : dsDefault;
+  }
+
+  function updateQueryButtonLabel(){
+    var langSel = document.getElementById("cust-lang-select");
+    var btn = document.getElementById("cust-run-btn");
+    if(!btn || btn.disabled) return;
+    var opt = langSel && langSel.options[langSel.selectedIndex];
+    var lbl = opt ? opt.textContent.replace(/\s*\(.*?\)\s*/g, "").trim() : "SQL";
+    btn.textContent = "Generate " + (lbl || "Query");
+  }
+
+  function updateLanguageOptionsForSource(provider){
+    var langSel = document.getElementById("cust-lang-select");
+    if(!langSel) return;
+    var prev = langSel.value;
+    var langs = getLanguagesForSource(provider);
+    langSel.innerHTML = langs.map(function(l){
+      return '<option value="'+esc(l.id)+'">'+esc(l.label)+'</option>';
+    }).join("");
+    if(langs.some(function(l){ return l.id === prev; })) langSel.value = prev;
+    updateQueryButtonLabel();
+  }
+
   function updateSelectedSourceMeta(){
     var val = document.getElementById("cust-conn-select").value;
     var meta = document.getElementById("cust-conn-meta");
@@ -1432,16 +1471,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var c = (state.connections || []).find(function(x){return x.id === id;});
       var cTables = c ? (c.selected_tables.length ? c.selected_tables : Object.keys(c.cached_schema || {})) : [];
       meta.textContent = c ? "Connected as " + c.db_user + " · Permitted tables: " + cTables.length + " · SSL: " + c.sslmode : "Select a data source";
+      updateLanguageOptionsForSource(c ? c.provider : "postgresql");
       renderCustomerSuggestions(cTables, c ? c.cached_schema : {});
       renderCustomerSchema(cTables, c ? c.cached_schema : {});
     } else if(val.indexOf("ds:") === 0){
       var did = val.slice(3);
       var d = (state.datasets || []).find(function(x){return x.id === did;});
       meta.textContent = d ? "Private " + d.source_type.toUpperCase() + " dataset · Tables: " + (d.tables || []).join(", ") : "Select a data source";
+      updateLanguageOptionsForSource("dataset");
       renderCustomerSuggestions(d ? d.tables : [], d ? d.cached_schema : {});
       renderCustomerSchema(d ? d.tables : [], d ? d.cached_schema : {});
     } else {
       meta.textContent = "Add a PostgreSQL/Supabase connection or upload a CSV/Excel/SQLite file in Data Sources.";
+      updateLanguageOptionsForSource("dataset");
       renderCustomerSuggestions([], {});
       renderCustomerSchema([], {});
     }
@@ -1683,18 +1725,20 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     }
     var qEl = document.getElementById("cust-question");
     if(questionText !== undefined) qEl.value = questionText;
+    var langSel = document.getElementById("cust-lang-select");
+    var targetLang = langSel ? langSel.value : "";
     var btn = document.getElementById("cust-run-btn");
-    btn.disabled = true; btn.textContent = "Generating SQL...";
+    btn.disabled = true; btn.textContent = "Generating...";
     var endpoint = selVal.indexOf("ds:") === 0
       ? "/api/datasets/" + selVal.slice(3) + "/query"
       : "/api/connections/" + selVal.slice(3) + "/query";
     try{
-      var res = await api(endpoint, {method:"POST", body: JSON.stringify({question: qEl.value})});
+      var res = await api(endpoint, {method:"POST", body: JSON.stringify({question: qEl.value, target_language: targetLang})});
       renderOutcome(document.getElementById("cust-output"), res.data, function(opt){ runCustomerQuery(opt); });
     } catch(_err){
       document.getElementById("cust-output").innerHTML = '<div class="panel"><div class="error-box">Network error while contacting server. Please try again.</div></div>';
     } finally {
-      btn.disabled = false; btn.textContent = "Generate SQL";
+      btn.disabled = false; updateQueryButtonLabel();
     }
   }
 
@@ -1947,9 +1991,13 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var res = await api("/api/connectors");
     if(!res.ok) return;
     connectorState.catalog = res.data.connectors || [];
+    connectorState.datasetLanguages = res.data.dataset_languages || [];
     renderConnectorGrid();
     renderConnectorForm();
+    updateSelectedSourceMeta();
   }
+  var langSelectEl = document.getElementById("cust-lang-select");
+  if(langSelectEl) langSelectEl.addEventListener("change", updateQueryButtonLabel);
 
   var connSearch = document.getElementById("conn-search-input");
   if(connSearch){
