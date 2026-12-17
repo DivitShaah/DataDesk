@@ -223,6 +223,11 @@ def sign_up(
         raise AuthenticationError(
             "Account creation did not complete. Please verify your details and try again."
         )
+    identities = _extract_attr(user_obj, "identities", None)
+    if isinstance(identities, list) and len(identities) == 0:
+        raise AuthenticationError(
+            "An account with this email already exists. Kindly sign in instead."
+        )
 
     # Best-effort sync of user_profiles + signup audit event if trigger didn't run in a test mock.
     try:

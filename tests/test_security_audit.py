@@ -236,6 +236,24 @@ class SecurityAuditTests(unittest.TestCase):
         self.assertEqual(ex_resp.status_code, 200)
         mock_ex.assert_called_once_with("auth-code-xyz", code_verifier="verifier-123")
 
+    def test_duplicate_signup_returns_existing_account_message(self) -> None:
+        from types import SimpleNamespace
+        from services.auth_service import sign_up
+
+        fake_anon = MagicMock()
+        fake_anon.auth.sign_up.return_value = SimpleNamespace(
+            user=SimpleNamespace(id="existing-id", identities=[]),
+            session=None,
+        )
+        with self.assertRaises(AuthenticationError) as ctx:
+            sign_up(
+                "already@example.com",
+                "Password123!",
+                anon_client_factory=lambda: fake_anon,
+                service_client_factory=lambda: MagicMock(),
+            )
+        self.assertIn("already exists", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
