@@ -131,10 +131,26 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .ai-axis-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .ai-axis-controls label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .ai-axis-controls select{width:auto;min-width:120px;padding:5px 10px;font-size:12.5px;border-radius:7px}
-.ai-visual-canvas{margin-top:10px;background:rgba(6,6,9,.9);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:16px}
+.ai-visual-canvas{position:relative;margin-top:10px;background:rgba(6,6,9,.9);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:16px}
+.ai-tooltip{position:fixed;z-index:250;pointer-events:none;background:rgba(14,14,18,.96);border:1px solid rgba(110,231,183,.35);border-radius:9px;padding:8px 11px;box-shadow:0 12px 30px rgba(0,0,0,.72);font-size:12px;color:#e4e4e7;min-width:140px;backdrop-filter:blur(8px);display:none}
+.ai-tooltip-title{font-weight:600;color:#fff;margin-bottom:3px;font-size:12.5px}
+.ai-tooltip-row{display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums;color:#a4a4ae}
+.ai-tooltip-row strong{color:#6ee7b7}
+.ai-subbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+.ai-pill-group{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.ai-mini-pill{padding:4px 9px;border-radius:6px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);color:#9a9aa4;font-size:11.5px;cursor:pointer;transition:all .14s}
+.ai-mini-pill:hover{color:#fff;border-color:rgba(255,255,255,.28)}
+.ai-mini-pill.active{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.4);font-weight:500}
 .ai-donut-wrap{display:grid;grid-template-columns:220px 1fr;gap:20px;align-items:center}
 .ai-donut-legend{display:flex;flex-direction:column;gap:7px;max-height:220px;overflow-y:auto}
-.ai-legend-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.025)}
+.ai-legend-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;padding:6px 9px;border-radius:7px;background:rgba(255,255,255,.025);border:1px solid transparent;cursor:pointer;transition:background .15s,border-color .15s,opacity .15s}
+.ai-legend-row:hover,.ai-legend-row.active{background:rgba(16,185,129,.1);border-color:rgba(110,231,183,.32)}
+.ai-legend-row.dimmed{opacity:.38}
+.ai-hit{cursor:pointer;transition:opacity .15s,transform .15s}
+.ai-hit.dimmed{opacity:.28}
+tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!important}
+@keyframes aiFadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.ai-anim{animation:aiFadeIn .26s ease-out}
 .ai-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .ai-kpi-card{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);border-radius:9px;padding:12px 14px}
 .ai-kpi-lbl{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
@@ -655,17 +671,33 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     return insights;
   }
 
-  function renderAiVisualHtml(visType, rows, labelCol, metricCol, secondMetric){
+  function getAiTooltip(){
+    var tip = document.getElementById("ai-floating-tooltip");
+    if(!tip){
+      tip = document.createElement("div");
+      tip.id = "ai-floating-tooltip";
+      tip.className = "ai-tooltip";
+      document.body.appendChild(tip);
+    }
+    return tip;
+  }
+
+  function renderAiVisualHtml(visType, origRows, labelCol, metricCol, secondMetric, sortMode, topLimit){
     function toNum(v){
       if(typeof v === "number" && !isNaN(v)) return v;
       if(typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
       return null;
     }
-    if(!metricCol || !rows.length){
+    if(!metricCol || !origRows.length){
       return '<p class="muted" style="font-size:13px">No numeric metric available to plot.</p>';
     }
-    var slice = rows.slice(0, 12);
-    var vals = slice.map(function(r){ return toNum(r[metricCol]) || 0; });
+    var indexed = origRows.map(function(r, idx){ return { r: r, origIdx: idx, val: toNum(r[metricCol]) || 0 }; });
+    if(sortMode === "desc") indexed.sort(function(a,b){ return b.val - a.val; });
+    else if(sortMode === "asc") indexed.sort(function(a,b){ return a.val - b.val; });
+    var cap = topLimit === "all" ? Math.min(indexed.length, 25) : Math.min(indexed.length, Number(topLimit) || 12);
+    var sliceItems = indexed.slice(0, cap);
+    var slice = sliceItems.map(function(x){ return x.r; });
+    var vals = sliceItems.map(function(x){ return x.val; });
     var total = vals.reduce(function(a,b){ return a + b; }, 0);
     var maxVal = Math.max.apply(null, vals);
     var minVal = Math.min.apply(null, vals);
@@ -674,77 +706,86 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     var mid = Math.floor(sortedVals.length / 2);
     var medianVal = sortedVals.length % 2 ? sortedVals[mid] : ((sortedVals[mid - 1] + sortedVals[mid]) / 2);
 
+    function tipAttrs(item){
+      var pct = total > 0 ? ((item.val / total) * 100).toFixed(1) + "%" : "—";
+      var vsAvg = avgVal !== 0 ? (((item.val - avgVal) / Math.abs(avgVal)) * 100) : 0;
+      var vsTxt = (vsAvg >= 0 ? "+" : "") + vsAvg.toFixed(1) + "% vs avg";
+      var lbl = String(item.r[labelCol] !== undefined && item.r[labelCol] !== null ? item.r[labelCol] : "Row");
+      return ' data-orig-idx="'+item.origIdx+'" data-lbl="'+esc(lbl)+'" data-val="'+esc(fmtAiNum(item.val))+'" data-pct="'+esc(pct)+'" data-vsavg="'+esc(vsTxt)+'"';
+    }
+
     if(visType === "kpi"){
-      var topRow = slice.reduce(function(best, r){ return (toNum(r[metricCol]) || 0) >= (toNum(best[metricCol]) || 0) ? r : best; }, slice[0]);
-      var topShare = total > 0 ? (((toNum(topRow[metricCol]) || 0) / total) * 100).toFixed(1) + "%" : "—";
+      var topItem = sliceItems.reduce(function(best, x){ return x.val >= best.val ? x : best; }, sliceItems[0]);
+      var topShare = total > 0 ? ((topItem.val / total) * 100).toFixed(1) + "%" : "—";
       var cards = [
         ["Total " + metricCol, fmtAiNum(total), slice.length + " row(s)"],
-        ["Average", fmtAiNum(avgVal), "Mean across rows"],
+        ["Average", fmtAiNum(avgVal), "Mean across plotted"],
         ["Median", fmtAiNum(medianVal), "Middle value"],
-        ["Peak (" + (topRow[labelCol] || "Top") + ")", fmtAiNum(maxVal), "Top share: " + topShare],
+        ["Peak (" + (topItem.r[labelCol] || "Top") + ")", fmtAiNum(maxVal), "Share: " + topShare],
         ["Minimum", fmtAiNum(minVal), "Lowest observed"]
       ];
-      return '<div class="ai-kpi-grid">' + cards.map(function(c){
+      return '<div class="ai-kpi-grid ai-anim">' + cards.map(function(c){
         return '<div class="ai-kpi-card"><div class="ai-kpi-lbl">'+esc(c[0])+'</div><div class="ai-kpi-val">'+esc(c[1])+'</div><div class="ai-kpi-sub">'+esc(c[2])+'</div></div>';
       }).join("") + '</div>';
     }
 
     if(visType === "donut"){
       var palette = ["#34d399", "#f4f4f6", "#a1a1aa", "#2dd4bf", "#71717a", "#60a5fa", "#52525b", "#e4e4e7"];
-      var posSlice = slice.filter(function(r){ return (toNum(r[metricCol]) || 0) > 0; }).slice(0, 8);
-      var posTotal = posSlice.reduce(function(a,r){ return a + (toNum(r[metricCol]) || 0); }, 0);
-      if(!posSlice.length || posTotal <= 0){
+      var posItems = sliceItems.filter(function(x){ return x.val > 0; }).slice(0, 8);
+      var posTotal = posItems.reduce(function(a,x){ return a + x.val; }, 0);
+      if(!posItems.length || posTotal <= 0){
         return '<p class="muted" style="font-size:13px">Donut chart requires positive values.</p>';
       }
       var radius = 72, circ = 2 * Math.PI * radius, offset = 0;
-      var rings = posSlice.map(function(r, i){
-        var v = toNum(r[metricCol]) || 0;
-        var frac = v / posTotal;
+      var rings = posItems.map(function(x, i){
+        var frac = x.val / posTotal;
         var segLen = frac * circ;
         var col = palette[i % palette.length];
-        var el = '<circle cx="100" cy="100" r="'+radius+'" fill="transparent" stroke="'+col+'" stroke-width="24" stroke-dasharray="'+segLen.toFixed(2)+' '+(circ - segLen).toFixed(2)+'" stroke-dashoffset="'+(-offset).toFixed(2)+'" transform="rotate(-90 100 100)"><title>'+esc(r[labelCol])+': '+esc(fmtAiNum(v))+' ('+(frac*100).toFixed(1)+'%)</title></circle>';
+        var el = '<circle class="ai-hit ai-donut-seg" data-seg-idx="'+i+'"'+tipAttrs(x)+' cx="100" cy="100" r="'+radius+'" fill="transparent" stroke="'+col+'" stroke-width="24" stroke-dasharray="'+segLen.toFixed(2)+' '+(circ - segLen).toFixed(2)+'" stroke-dashoffset="'+(-offset).toFixed(2)+'" transform="rotate(-90 100 100)"/>';
         offset += segLen;
         return el;
       }).join("");
-      var svgDonut = '<svg class="ai-export-svg" viewBox="0 0 200 200" style="width:200px;height:200px;display:block">' +
+      var svgDonut = '<svg class="ai-export-svg ai-anim" viewBox="0 0 200 200" style="width:205px;height:205px;display:block">' +
         '<circle cx="100" cy="100" r="'+radius+'" fill="transparent" stroke="rgba(255,255,255,0.06)" stroke-width="24"/>' +
         rings +
-        '<text x="100" y="96" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="600" font-family="Inter,sans-serif">'+esc(fmtAiNum(posTotal))+'</text>' +
-        '<text x="100" y="114" text-anchor="middle" fill="#8e8e98" font-size="10.5" font-family="Inter,sans-serif">Total '+esc(metricCol)+'</text>' +
+        '<text class="ai-donut-center-val" x="100" y="96" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="600" font-family="Inter,sans-serif">'+esc(fmtAiNum(posTotal))+'</text>' +
+        '<text class="ai-donut-center-lbl" x="100" y="114" text-anchor="middle" fill="#8e8e98" font-size="10.5" font-family="Inter,sans-serif">Total '+esc(metricCol)+'</text>' +
         '</svg>';
-      var legend = posSlice.map(function(r, i){
-        var v = toNum(r[metricCol]) || 0;
-        var pct = ((v / posTotal) * 100).toFixed(1);
+      var legend = posItems.map(function(x, i){
+        var pct = ((x.val / posTotal) * 100).toFixed(1);
         var col = palette[i % palette.length];
-        return '<div class="ai-legend-row"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span style="width:9px;height:9px;border-radius:999px;background:'+col+';flex-shrink:0"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4e4e7">'+esc(r[labelCol])+'</span></span><span style="font-variant-numeric:tabular-nums;color:#a4a4ae;white-space:nowrap"><strong style="color:#fff">'+esc(fmtAiNum(v))+'</strong> · '+pct+'%</span></div>';
+        return '<div class="ai-legend-row ai-hit" data-seg-idx="'+i+'"'+tipAttrs(x)+'><span style="display:flex;align-items:center;gap:8px;min-width:0"><span style="width:9px;height:9px;border-radius:999px;background:'+col+';flex-shrink:0"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4e4e7">'+esc(x.r[labelCol])+'</span></span><span style="font-variant-numeric:tabular-nums;color:#a4a4ae;white-space:nowrap"><strong style="color:#fff">'+esc(fmtAiNum(x.val))+'</strong> · '+pct+'%</span></div>';
       }).join("");
-      return '<div class="ai-donut-wrap"><div>'+svgDonut+'</div><div class="ai-donut-legend">'+legend+'</div></div>';
+      return '<div class="ai-donut-wrap ai-anim"><div>'+svgDonut+'</div><div class="ai-donut-legend">'+legend+'</div></div>';
     }
 
     if(visType === "line"){
-      var w = 620, h = 210, padL = 62, padR = 18, padT = 18, padB = 30;
+      var w = 620, h = 215, padL = 62, padR = 18, padT = 18, padB = 30;
       var zoomed = maxVal > 0 && minVal > 0 && ((maxVal - minVal) / maxVal) < 0.15;
       var lineMin = zoomed ? minVal : Math.min(minVal, 0);
       var span = (maxVal - lineMin) || 1;
       var plotW = w - padL - padR, plotH = h - padT - padB;
-      var pts = slice.map(function(r, i){
-        var x = slice.length === 1 ? padL + plotW / 2 : padL + (i * plotW / (slice.length - 1));
-        var y = padT + plotH - (((toNum(r[metricCol]) || 0) - lineMin) / span) * plotH;
-        return [x, y];
+      var pts = sliceItems.map(function(x, i){
+        var px = sliceItems.length === 1 ? padL + plotW / 2 : padL + (i * plotW / (sliceItems.length - 1));
+        var py = padT + plotH - ((x.val - lineMin) / span) * plotH;
+        return [px, py, x];
       });
       var polyPts = pts.map(function(p){ return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
       var areaPts = (padL.toFixed(1)+","+(padT+plotH).toFixed(1)+" "+polyPts+" "+pts[pts.length-1][0].toFixed(1)+","+(padT+plotH).toFixed(1));
       var midVal = (maxVal + lineMin) / 2;
+      var avgY = padT + plotH - ((avgVal - lineMin) / span) * plotH;
       var grids = [{y: padT, lbl: fmtAiNum(maxVal)}, {y: padT + plotH/2, lbl: fmtAiNum(midVal)}, {y: padT + plotH, lbl: fmtAiNum(lineMin)}].map(function(g){
         return '<line x1="'+padL+'" y1="'+g.y.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+g.y.toFixed(1)+'" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>' +
           '<text x="'+(padL-8)+'" y="'+(g.y+3).toFixed(1)+'" text-anchor="end" fill="#7c7c86" font-size="10.5" font-family="ui-monospace,monospace">'+esc(g.lbl)+'</text>';
       }).join("");
-      var dots = pts.map(function(p, i){
-        return '<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="4.5" fill="#6ee7b7" stroke="#0c0c0f" stroke-width="2"><title>'+esc(slice[i][labelCol])+': '+esc(fmtAiNum(vals[i]))+'</title></circle>';
+      var avgLine = '<line x1="'+padL+'" y1="'+avgY.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+avgY.toFixed(1)+'" stroke="rgba(251,191,36,0.45)" stroke-dasharray="4 4"/>' +
+        '<text x="'+(w-padR-4)+'" y="'+(avgY-4).toFixed(1)+'" text-anchor="end" fill="#fcd34d" font-size="9.5" font-family="ui-monospace,monospace">avg '+esc(fmtAiNum(avgVal))+'</text>';
+      var dots = pts.map(function(p){
+        return '<circle class="ai-hit"'+tipAttrs(p[2])+' cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="5" fill="#6ee7b7" stroke="#0c0c0f" stroke-width="2"/>';
       }).join("");
-      return '<svg class="ai-export-svg" viewBox="0 0 '+w+' '+h+'" style="width:100%;height:215px;display:block;overflow:visible">' +
+      return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+w+' '+h+'" style="width:100%;height:220px;display:block;overflow:visible">' +
         '<defs><linearGradient id="nlAiArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.3"/><stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.01"/></linearGradient></defs>' +
-        grids + '<polygon points="'+areaPts+'" fill="url(#nlAiArea)"/>' +
+        grids + avgLine + '<polygon points="'+areaPts+'" fill="url(#nlAiArea)"/>' +
         '<polyline fill="none" stroke="#6ee7b7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="'+polyPts+'"/>' +
         dots + '</svg>' +
         '<div class="row-between muted" style="font-size:11.5px;padding-left:58px"><span>'+esc(slice[0][labelCol])+'</span><span>'+esc(slice[slice.length-1][labelCol])+'</span></div>';
@@ -753,17 +794,18 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     if(visType === "scatter"){
       var m2 = secondMetric || metricCol;
       var sw = 620, sh = 215, spL = 62, spR = 20, spT = 18, spB = 30;
-      var xs = slice.map(function(r){ return toNum(r[metricCol]) || 0; });
-      var ys = slice.map(function(r){ return toNum(r[m2]) || 0; });
+      var xs = sliceItems.map(function(x){ return x.val; });
+      var ys = sliceItems.map(function(x){ return toNum(x.r[m2]) || 0; });
       var xMin = Math.min.apply(null, xs), xMax = Math.max.apply(null, xs), xSpan = (xMax - xMin) || 1;
       var yMin = Math.min.apply(null, ys), yMax = Math.max.apply(null, ys), ySpan = (yMax - yMin) || 1;
       var pw = sw - spL - spR, ph = sh - spT - spB;
-      var sDots = slice.map(function(r, i){
+      var sDots = sliceItems.map(function(x, i){
         var cx = spL + ((xs[i] - xMin) / xSpan) * pw;
         var cy = spT + ph - ((ys[i] - yMin) / ySpan) * ph;
-        return '<circle cx="'+cx.toFixed(1)+'" cy="'+cy.toFixed(1)+'" r="5.5" fill="#6ee7b7" fill-opacity="0.82" stroke="#0c0c0f" stroke-width="1.5"><title>'+esc(r[labelCol])+': '+esc(metricCol)+'='+esc(fmtAiNum(xs[i]))+', '+esc(m2)+'='+esc(fmtAiNum(ys[i]))+'</title></circle>';
+        var lbl = String(x.r[labelCol] !== undefined && x.r[labelCol] !== null ? x.r[labelCol] : "Row");
+        return '<circle class="ai-hit" data-orig-idx="'+x.origIdx+'" data-lbl="'+esc(lbl)+'" data-val="'+esc(fmtAiNum(xs[i])+' / '+fmtAiNum(ys[i]))+'" data-pct="'+esc(metricCol+' / '+m2)+'" data-vsavg="" cx="'+cx.toFixed(1)+'" cy="'+cy.toFixed(1)+'" r="6" fill="#6ee7b7" fill-opacity="0.82" stroke="#0c0c0f" stroke-width="1.5"/>';
       }).join("");
-      return '<svg class="ai-export-svg" viewBox="0 0 '+sw+' '+sh+'" style="width:100%;height:215px;display:block">' +
+      return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+sw+' '+sh+'" style="width:100%;height:220px;display:block">' +
         '<line x1="'+spL+'" y1="'+(spT+ph)+'" x2="'+(sw-spR)+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.14)"/>' +
         '<line x1="'+spL+'" y1="'+spT+'" x2="'+spL+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.14)"/>' +
         '<text x="'+(spL-8)+'" y="'+(spT+8)+'" text-anchor="end" fill="#7c7c86" font-size="10.5">'+esc(fmtAiNum(yMax))+'</text>' +
@@ -772,35 +814,42 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
         sDots + '</svg>';
     }
 
-    // Default: crisp SVG horizontal Bar Chart
-    var bw = 640, rowH = 28, bPadL = 148, bPadR = 92, bPadT = 8;
-    var bh = bPadT + slice.length * rowH + 8;
+    // Default: crisp interactive SVG horizontal Bar Chart with Avg benchmark line
+    var bw = 640, rowH = 29, bPadL = 148, bPadR = 92, bPadT = 18;
+    var bh = bPadT + sliceItems.length * rowH + 10;
     var zoomedB = maxVal > 0 && minVal > 0 && ((maxVal - minVal) / maxVal) < 0.15;
     var barBase = zoomedB ? minVal * 0.96 : 0;
     var barSpan = (maxVal - barBase) || 1;
     var maxBarW = bw - bPadL - bPadR;
-    var barSvgRows = slice.map(function(r, i){
-      var v = toNum(r[metricCol]) || 0;
+    var avgX = bPadL + Math.max(0, Math.min(maxBarW, ((avgVal - barBase) / barSpan) * maxBarW));
+    var avgGuide = '<line x1="'+avgX.toFixed(1)+'" y1="'+(bPadT-2)+'" x2="'+avgX.toFixed(1)+'" y2="'+(bh-6)+'" stroke="rgba(251,191,36,0.5)" stroke-dasharray="4 3"/>' +
+      '<text x="'+avgX.toFixed(1)+'" y="11" text-anchor="middle" fill="#fcd34d" font-size="9.5" font-family="ui-monospace,monospace">avg '+esc(fmtAiNum(avgVal))+'</text>';
+    var barSvgRows = sliceItems.map(function(x, i){
+      var v = x.val;
       var y = bPadT + i * rowH;
       var wPx = Math.max(10, Math.round(((v - barBase) / barSpan) * maxBarW));
       var isTop = v === maxVal;
-      var lbl = String(r[labelCol] !== undefined && r[labelCol] !== null ? r[labelCol] : "");
+      var lbl = String(x.r[labelCol] !== undefined && x.r[labelCol] !== null ? x.r[labelCol] : "");
       if(lbl.length > 20) lbl = lbl.slice(0, 18) + "…";
-      return '<text x="'+(bPadL-10)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#f4f4f6":"#a4a4ae")+'" font-size="12" font-family="Inter,sans-serif">'+esc(lbl)+'</text>' +
+      return '<g class="ai-hit"'+tipAttrs(x)+'>' +
+        '<text x="'+(bPadL-10)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#f4f4f6":"#a4a4ae")+'" font-size="12" font-family="Inter,sans-serif">'+esc(lbl)+'</text>' +
         '<rect x="'+bPadL+'" y="'+(y+6)+'" width="'+maxBarW+'" height="12" rx="6" fill="rgba(255,255,255,0.06)"/>' +
-        '<rect x="'+bPadL+'" y="'+(y+6)+'" width="'+wPx+'" height="12" rx="6" fill="'+(isTop?"#34d399":"#e4e4e7")+'"><title>'+esc(r[labelCol])+': '+esc(fmtAiNum(v))+'</title></rect>' +
-        '<text x="'+(bw-8)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#6ee7b7":"#e4e4e7")+'" font-size="12" font-weight="'+(isTop?"600":"400")+'" font-family="ui-monospace,monospace">'+esc(fmtAiNum(v))+'</text>';
+        '<rect x="'+bPadL+'" y="'+(y+6)+'" width="'+wPx+'" height="12" rx="6" fill="'+(isTop?"#34d399":"#e4e4e7")+'"/>' +
+        '<text x="'+(bw-8)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#6ee7b7":"#e4e4e7")+'" font-size="12" font-weight="'+(isTop?"600":"400")+'" font-family="ui-monospace,monospace">'+esc(fmtAiNum(v))+'</text>' +
+        '</g>';
     }).join("");
-    return '<svg class="ai-export-svg" viewBox="0 0 '+bw+' '+bh+'" style="width:100%;height:'+bh+'px;display:block">'+barSvgRows+'</svg>';
+    return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+bw+' '+bh+'" style="width:100%;height:'+bh+'px;display:block">'+barSvgRows+avgGuide+'</svg>';
   }
 
-  function renderAiAnalysisPanel(containerEl, columns, rows, chartSpec){
+  function renderAiAnalysisPanel(containerEl, columns, rows, chartSpec, parentCard){
     var info = analyzeResultForVisuals(columns || [], rows || [], chartSpec);
     var stateVis = {
       type: info.recType,
       labelCol: info.defaultLabel,
       metricCol: info.defaultMetric,
-      secondMetric: info.secondMetric
+      secondMetric: info.secondMetric,
+      sortMode: "orig",
+      topLimit: "12"
     };
     var visTypes = [
       { id: "bar", label: "Bar" },
@@ -829,7 +878,9 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
               '<strong style="font-size:15px;color:#fff">&#10024; AI Analysis</strong>' +
               '<span class="ai-rec-badge">Recommended: '+esc(typeNames[info.recType] || info.recType)+' &mdash; '+esc(info.recReason)+'</span>' +
             '</div>' +
-            '<div style="display:flex;gap:8px">' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+              '<button type="button" class="btn btn-ghost btn-sm ai-copy-insights">Copy Insights</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm ai-dl-png">Export PNG</button>' +
               '<button type="button" class="btn btn-ghost btn-sm ai-dl-svg">Download SVG</button>' +
               '<button type="button" class="btn btn-ghost btn-sm ai-close-btn">Hide</button>' +
             '</div>' +
@@ -848,11 +899,89 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
               '<label>Metric <select class="ai-sel-metric">'+metricOpts+'</select></label>' +
             '</div>' +
           '</div>' +
-          '<div class="ai-visual-canvas">'+renderAiVisualHtml(stateVis.type, rows || [], stateVis.labelCol, stateVis.metricCol, stateVis.secondMetric)+'</div>' +
+          '<div class="ai-subbar">' +
+            '<div class="ai-pill-group">' +
+              '<span class="muted" style="font-size:11.5px;margin-right:4px">Sort:</span>' +
+              '<button type="button" class="ai-mini-pill ai-sort-btn'+(stateVis.sortMode==="orig"?" active":"")+'" data-sort="orig">SQL Order</button>' +
+              '<button type="button" class="ai-mini-pill ai-sort-btn'+(stateVis.sortMode==="desc"?" active":"")+'" data-sort="desc">Highest &darr;</button>' +
+              '<button type="button" class="ai-mini-pill ai-sort-btn'+(stateVis.sortMode==="asc"?" active":"")+'" data-sort="asc">Lowest &uarr;</button>' +
+            '</div>' +
+            '<div class="ai-pill-group">' +
+              '<span class="muted" style="font-size:11.5px;margin-right:4px">Show:</span>' +
+              '<button type="button" class="ai-mini-pill ai-top-btn'+(stateVis.topLimit==="5"?" active":"")+'" data-top="5">Top 5</button>' +
+              '<button type="button" class="ai-mini-pill ai-top-btn'+(stateVis.topLimit==="8"?" active":"")+'" data-top="8">Top 8</button>' +
+              '<button type="button" class="ai-mini-pill ai-top-btn'+(stateVis.topLimit==="12"?" active":"")+'" data-top="12">Top 12</button>' +
+              '<button type="button" class="ai-mini-pill ai-top-btn'+(stateVis.topLimit==="all"?" active":"")+'" data-top="all">All</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ai-visual-canvas">'+renderAiVisualHtml(stateVis.type, rows || [], stateVis.labelCol, stateVis.metricCol, stateVis.secondMetric, stateVis.sortMode, stateVis.topLimit)+'</div>' +
+          '<p class="muted" style="font-size:11.5px;margin-top:8px">Tip: Hover any element for details, or click to highlight its row in the Results table above.</p>' +
         '</div>';
 
+      var tip = getAiTooltip();
+      var defaultCenterVal = containerEl.querySelector(".ai-donut-center-val");
+      var defaultCenterLbl = containerEl.querySelector(".ai-donut-center-lbl");
+      var origCenterVal = defaultCenterVal ? defaultCenterVal.textContent : "";
+      var origCenterLbl = defaultCenterLbl ? defaultCenterLbl.textContent : "";
+
+      containerEl.querySelectorAll(".ai-hit").forEach(function(el){
+        el.addEventListener("mousemove", function(ev){
+          var lbl = el.dataset.lbl || "";
+          var val = el.dataset.val || "";
+          var pct = el.dataset.pct || "";
+          var vs = el.dataset.vsavg || "";
+          tip.innerHTML = '<div class="ai-tooltip-title">'+esc(lbl)+'</div>' +
+            '<div class="ai-tooltip-row"><span>Value</span><strong>'+esc(val)+'</strong></div>' +
+            (pct ? '<div class="ai-tooltip-row"><span>Share</span><span>'+esc(pct)+'</span></div>' : '') +
+            (vs ? '<div class="ai-tooltip-row"><span>Delta</span><span>'+esc(vs)+'</span></div>' : '');
+          tip.style.display = "block";
+          tip.style.left = Math.min(window.innerWidth - 190, ev.clientX + 14) + "px";
+          tip.style.top = Math.max(12, ev.clientY - 12) + "px";
+        });
+        el.addEventListener("mouseenter", function(){
+          if(el.dataset.segIdx !== undefined){
+            var idx = el.dataset.segIdx;
+            containerEl.querySelectorAll("[data-seg-idx]").forEach(function(other){
+              other.classList.toggle("dimmed", other.dataset.segIdx !== idx);
+              other.classList.toggle("active", other.dataset.segIdx === idx);
+            });
+            if(defaultCenterVal && defaultCenterLbl){
+              defaultCenterVal.textContent = el.dataset.val || origCenterVal;
+              defaultCenterLbl.textContent = (el.dataset.lbl || "") + " (" + (el.dataset.pct || "") + ")";
+            }
+          }
+        });
+        el.addEventListener("mouseleave", function(){
+          tip.style.display = "none";
+          if(el.dataset.segIdx !== undefined){
+            containerEl.querySelectorAll("[data-seg-idx]").forEach(function(other){
+              other.classList.remove("dimmed", "active");
+            });
+            if(defaultCenterVal && defaultCenterLbl){
+              defaultCenterVal.textContent = origCenterVal;
+              defaultCenterLbl.textContent = origCenterLbl;
+            }
+          }
+        });
+        el.addEventListener("click", function(){
+          if(!parentCard || el.dataset.origIdx === undefined) return;
+          var trs = parentCard.querySelectorAll("tbody tr");
+          var targetRow = trs[Number(el.dataset.origIdx)];
+          if(!targetRow) return;
+          trs.forEach(function(r){ r.classList.remove("row-highlight"); });
+          targetRow.classList.add("row-highlight");
+          targetRow.scrollIntoView({behavior: "smooth", block: "center"});
+        });
+      });
+
       containerEl.querySelectorAll(".ai-vis-tab").forEach(function(btn){
-        btn.addEventListener("click", function(){ stateVis.type = btn.dataset.vis; paint(); });
+        btn.addEventListener("click", function(){ tip.style.display = "none"; stateVis.type = btn.dataset.vis; paint(); });
+      });
+      containerEl.querySelectorAll(".ai-sort-btn").forEach(function(btn){
+        btn.addEventListener("click", function(){ stateVis.sortMode = btn.dataset.sort; paint(); });
+      });
+      containerEl.querySelectorAll(".ai-top-btn").forEach(function(btn){
+        btn.addEventListener("click", function(){ stateVis.topLimit = btn.dataset.top; paint(); });
       });
       var selL = containerEl.querySelector(".ai-sel-label");
       var selM = containerEl.querySelector(".ai-sel-metric");
@@ -862,6 +991,40 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
         stateVis.secondMetric = info.numCols.find(function(c){ return c !== selM.value; }) || selM.value;
         paint();
       });
+      var copyBtn = containerEl.querySelector(".ai-copy-insights");
+      if(copyBtn){
+        copyBtn.addEventListener("click", function(){
+          var txt = "AI Analysis (" + (typeNames[info.recType] || info.recType) + ")\n- " + insights.join("\n- ");
+          navigator.clipboard && navigator.clipboard.writeText(txt);
+          copyBtn.textContent = "Copied";
+          setTimeout(function(){ copyBtn.textContent = "Copy Insights"; }, 1200);
+        });
+      }
+      var dlPngBtn = containerEl.querySelector(".ai-dl-png");
+      if(dlPngBtn){
+        dlPngBtn.addEventListener("click", function(){
+          var svgEl = containerEl.querySelector(".ai-export-svg");
+          if(!svgEl){ alert("Switch to Bar, Line, Donut, or Scatter to export PNG."); return; }
+          var vb = svgEl.viewBox.baseVal;
+          var wPx = (vb && vb.width ? vb.width : 640) * 2;
+          var hPx = (vb && vb.height ? vb.height : 240) * 2;
+          var xml = new XMLSerializer().serializeToString(svgEl);
+          var img = new Image();
+          img.onload = function(){
+            var canvas = document.createElement("canvas");
+            canvas.width = wPx; canvas.height = hPx;
+            var ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#09090d";
+            ctx.fillRect(0, 0, wPx, hPx);
+            ctx.drawImage(img, 0, 0, wPx, hPx);
+            var a = document.createElement("a");
+            a.href = canvas.toDataURL("image/png");
+            a.download = "nl2sql_ai_visual_" + stateVis.type + ".png";
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          };
+          img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+        });
+      }
       var dlBtn = containerEl.querySelector(".ai-dl-svg");
       if(dlBtn){
         dlBtn.addEventListener("click", function(){
@@ -877,7 +1040,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       }
       var closeBtn = containerEl.querySelector(".ai-close-btn");
       if(closeBtn){
-        closeBtn.addEventListener("click", function(){ containerEl.classList.add("hidden"); });
+        closeBtn.addEventListener("click", function(){ tip.style.display = "none"; containerEl.classList.add("hidden"); });
       }
     }
     paint();
@@ -954,7 +1117,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
             return;
           }
           if(!aiSlot.dataset.rendered){
-            renderAiAnalysisPanel(aiSlot, item.columns, item.rows, item.chart_spec);
+            renderAiAnalysisPanel(aiSlot, item.columns, item.rows, item.chart_spec, card);
             aiSlot.dataset.rendered = "1";
           }
           aiSlot.classList.remove("hidden");
