@@ -54,5 +54,34 @@ a{color:inherit;text-decoration:none}
     <p class="message">The path may be broken, but your <em>queries</em> aren&#8217;t. Let&#8217;s get you back</p>
   </section>
 </main>
+<script>
+(function(){
+  var v1 = document.querySelector('video.bg-video');
+  if(!v1) return;
+  var v2 = v1.cloneNode(true);
+  v2.removeAttribute('autoplay');
+  v2.style.opacity = '0';
+  v1.style.transition = 'opacity 1.15s ease-in-out';
+  v2.style.transition = 'opacity 1.15s ease-in-out';
+  v1.parentNode.insertBefore(v2, v1.nextSibling);
+  [v1, v2].forEach(function(v){ v.muted=true; v.defaultMuted=true; v.playsInline=true; v.loop=false; });
+  var cur = v1, nxt = v2, fading = false, targetOp = getComputedStyle(v1).opacity || '1';
+  var kick = function(v){ try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
+  kick(cur);
+  cur.addEventListener('canplay', function(){ kick(cur); }, {once:true});
+  document.addEventListener('touchstart', function(){ kick(cur); }, {once:true, passive:true});
+  function onTick(){
+    if(fading || !cur.duration || isNaN(cur.duration)) return;
+    if(cur.currentTime >= cur.duration - 1.2){
+      fading = true; nxt.currentTime = 0; kick(nxt);
+      nxt.style.opacity = targetOp; cur.style.opacity = '0';
+      setTimeout(function(){ cur.pause(); cur.currentTime = 0; var t = cur; cur = nxt; nxt = t; fading = false; }, 1150);
+    }
+  }
+  v1.addEventListener('timeupdate', onTick); v2.addEventListener('timeupdate', onTick);
+  v1.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
+  v2.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
+})();
+</script>
 </body>
 </html>
