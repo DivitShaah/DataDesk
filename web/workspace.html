@@ -229,7 +229,6 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
               <h2 style="font-size:19px;font-weight:500;margin-bottom:4px">Connect a Data Source</h2>
               <p class="muted" style="font-size:13.5px">Choose from 19 relational databases, cloud warehouses, edge SQLite, files, or NoSQL. Credentials are encrypted with Fernet.</p>
             </div>
-            <span class="muted" id="conn-catalog-count" style="font-size:12.5px">19 connectors</span>
           </div>
           <div class="conn-toolbar">
             <input type="text" id="conn-search-input" placeholder="Search 19 connectors..." aria-label="Search connectors">
@@ -1043,8 +1042,6 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       if(q && (c.name + " " + c.subtitle + " " + c.category).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
-    var countEl = document.getElementById("conn-catalog-count");
-    if(countEl) countEl.textContent = items.length + " of " + (connectorState.catalog || []).length + " connectors";
     grid.innerHTML = "";
     items.forEach(function(c){
       var card = document.createElement("button");
