@@ -34,6 +34,7 @@ from services.auth_service import (
     AuthenticationError,
     AuthenticatedUser,
     exchange_oauth_code,
+    get_oauth_flow,
     get_oauth_url,
     login,
     logout,
@@ -539,8 +540,19 @@ async def api_auth_oauth_start(request: Request) -> JSONResponse:
     provider = request.path_params["provider"]
     redirect_to = _public_base_url(request) + "/login"
     try:
-        url = get_oauth_url(provider, redirect_to=redirect_to)
-        return JSONResponse({"url": url})
+        url, code_verifier = get_oauth_flow(provider, redirect_to=redirect_to)
+        resp = JSONResponse({"url": url})
+        if code_verifier:
+            resp.set_cookie(
+                "nl2sql_pkce_verifier",
+                code_verifier,
+                max_age=600,
+                httponly=True,
+                secure=_is_https_request(request),
+                samesite="lax",
+                path="/",
+            )
+        return resp
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -548,9 +560,12 @@ async def api_auth_oauth_start(request: Request) -> JSONResponse:
 async def api_auth_oauth_exchange(request: Request) -> JSONResponse:
     body = await request.json()
     code = str(body.get("code") or "").strip()
+    code_verifier = (request.cookies.get("nl2sql_pkce_verifier") or "").strip()
     try:
-        user = exchange_oauth_code(code)
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
+        user = exchange_oauth_code(code, code_verifier=code_verifier)
+        resp = _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
+        resp.delete_cookie("nl2sql_pkce_verifier", path="/")
+        return resp
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 

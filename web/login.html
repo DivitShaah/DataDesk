@@ -288,7 +288,8 @@ button,input{font-family:inherit;color:inherit}
     if(overlay) overlay.classList.remove("hidden");
     fetch("/api/auth/oauth/exchange", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
       body: JSON.stringify({code: authCode})
     }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
       .then(function(res){
@@ -311,7 +312,8 @@ button,input{font-family:inherit;color:inherit}
       history.replaceState(null, "", window.location.pathname + window.location.search);
       fetch("/api/auth/session", {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
+        credentials: "same-origin",
+        headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
         body: JSON.stringify({access_token: hashToken, refresh_token: hashRefresh})
       }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
         if(d && d.user){
@@ -459,7 +461,7 @@ button,input{font-family:inherit;color:inherit}
 
   async function startOAuth(provider){
     var fb = document.getElementById("auth-feedback"); fb.innerHTML = "";
-    var res = await fetch("/api/auth/oauth/" + provider);
+    var res = await fetch("/api/auth/oauth/" + provider, {credentials: "same-origin"});
     var data = await res.json().catch(function(){return {};});
     if(!res.ok || !data.url){
       fb.innerHTML = '<div class="error-box">'+esc(data.error || ("Could not start " + provider + " sign-in."))+'</div>';

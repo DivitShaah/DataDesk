@@ -210,6 +210,32 @@ class SecurityAuditTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertIn("Terms", resp.json()["error"])
 
+    def test_oauth_pkce_verifier_cookie_roundtrip(self) -> None:
+        from unittest.mock import patch
+        fake_user = AuthenticatedUser(
+            user_id="u-oauth",
+            email="g@example.com",
+            full_name="G User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="acc-g",
+            refresh_token="ref-g",
+        )
+        with patch("web_app.get_oauth_flow", return_value=("https://accounts.google.com/o/oauth2", "verifier-123")):
+            start_resp = self.client.get("/api/auth/oauth/google")
+        self.assertEqual(start_resp.status_code, 200)
+        self.assertIn("nl2sql_pkce_verifier", start_resp.cookies)
+
+        with patch("web_app.exchange_oauth_code", return_value=fake_user) as mock_ex:
+            ex_resp = self.client.post(
+                "/api/auth/oauth/exchange",
+                json={"code": "auth-code-xyz"},
+                headers={"X-Requested-With": "fetch"},
+            )
+        self.assertEqual(ex_resp.status_code, 200)
+        mock_ex.assert_called_once_with("auth-code-xyz", code_verifier="verifier-123")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -532,13 +532,13 @@ def _check_supabase_provider_enabled(provider: str) -> bool | None:
     return None
 
 
-def get_oauth_url(
+def get_oauth_flow(
     provider: str,
     *,
     redirect_to: str,
     anon_client_factory: Callable[[], Any] = create_anon_client,
-) -> str:
-    """Return the Supabase OAuth authorization URL for Google or Apple sign-in."""
+) -> tuple[str, str]:
+    """Return (oauth_url, pkce_code_verifier) for Google or Apple sign-in."""
     norm = (provider or "").strip().lower()
     if norm not in ("google", "apple"):
         raise AuthenticationError("Unsupported OAuth provider. Choose Google or Apple.")
@@ -563,12 +563,38 @@ def get_oauth_url(
     url = _extract_attr(resp, "url", "")
     if not url:
         raise AuthenticationError(f"Supabase did not return a {norm.title()} sign-in URL.")
-    return str(url)
+    code_verifier = ""
+    try:
+        storage = getattr(anon.auth, "_storage", None)
+        storage_key = getattr(anon.auth, "_storage_key", "supabase.auth.token")
+        if storage is not None:
+            raw_v = storage.get_item(f"{storage_key}-code-verifier")
+            if raw_v:
+                code_verifier = str(raw_v).partition("/")[0]
+    except Exception:
+        code_verifier = ""
+    return str(url), code_verifier
+
+
+def get_oauth_url(
+    provider: str,
+    *,
+    redirect_to: str,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+) -> str:
+    """Return the Supabase OAuth authorization URL for Google or Apple sign-in."""
+    url, _ = get_oauth_flow(
+        provider,
+        redirect_to=redirect_to,
+        anon_client_factory=anon_client_factory,
+    )
+    return url
 
 
 def exchange_oauth_code(
     auth_code: str,
     *,
+    code_verifier: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> AuthenticatedUser:
@@ -577,7 +603,10 @@ def exchange_oauth_code(
         raise AuthenticationError("Missing OAuth authorization code.")
     try:
         anon = anon_client_factory()
-        result = anon.auth.exchange_code_for_session({"auth_code": auth_code})
+        params: dict[str, Any] = {"auth_code": auth_code}
+        if code_verifier:
+            params["code_verifier"] = code_verifier
+        result = anon.auth.exchange_code_for_session(params)
     except SupabaseConfigError:
         raise
     except Exception as exc:
