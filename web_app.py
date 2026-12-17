@@ -450,8 +450,24 @@ async def api_export_pdf(request: Request) -> Response:
     rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
     sql_text = str(body.get("sql") or "")[:4000]
     query_label = str(body.get("query_label") or "SQL Query")[:80]
+    chart_png_bytes: bytes | None = None
+    raw_chart = str(body.get("chart_image") or "")
+    if raw_chart.startswith("data:image/png;base64,") and len(raw_chart) <= 2_000_000:
+        import base64
+        try:
+            decoded = base64.b64decode(raw_chart.split(",", 1)[1], validate=True)
+            if decoded.startswith(b"\x89PNG\r\n\x1a\n"):
+                chart_png_bytes = decoded
+        except Exception:
+            chart_png_bytes = None
     filename = sanitize_filename(str(body.get("filename") or "nl2sql_report")) + ".pdf"
-    pdf_bytes = dataframe_to_pdf_bytes(columns, rows, sql_text=sql_text, query_label=query_label)
+    pdf_bytes = dataframe_to_pdf_bytes(
+        columns,
+        rows,
+        sql_text=sql_text,
+        query_label=query_label,
+        chart_png_bytes=chart_png_bytes,
+    )
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

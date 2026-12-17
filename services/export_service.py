@@ -108,8 +108,9 @@ def dataframe_to_pdf_bytes(
     rows: list[dict[str, Any]],
     sql_text: str = "",
     query_label: str = "SQL Query",
+    chart_png_bytes: bytes | None = None,
 ) -> bytes:
-    """Render strictly the generated query and output table into a downloadable PDF."""
+    """Render the generated query, output table, and optional chart image into a downloadable PDF."""
     from fpdf import FPDF
     from fpdf.fonts import FontFace
 
@@ -164,6 +165,13 @@ def dataframe_to_pdf_bytes(
             trow = table.row()
             for col in columns:
                 trow.cell(_pdf_safe(row_dict.get(col)))
+
+    if chart_png_bytes and chart_png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        pdf.ln(6)
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(24, 24, 27)
+        pdf.cell(0, 7, "Visual Analysis", new_x="LMARGIN", new_y="NEXT")
+        pdf.image(io.BytesIO(chart_png_bytes), w=min(pdf.epw, 175))
 
     return bytes(pdf.output())
 

@@ -475,11 +475,42 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
   }
 
-  async function downloadPdf(columns, rows, sqlText, filename, queryLabel){
+  function svgElementToPngDataUrl(svgEl){
+    return new Promise(function(resolve){
+      if(!svgEl){ resolve(""); return; }
+      var vb = svgEl.viewBox && svgEl.viewBox.baseVal;
+      var wPx = (vb && vb.width ? vb.width : 640) * 2;
+      var hPx = (vb && vb.height ? vb.height : 240) * 2;
+      var xml = new XMLSerializer().serializeToString(svgEl);
+      var img = new Image();
+      img.onload = function(){
+        try{
+          var canvas = document.createElement("canvas");
+          canvas.width = wPx; canvas.height = hPx;
+          var ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#0d0d12";
+          ctx.fillRect(0, 0, wPx, hPx);
+          ctx.drawImage(img, 0, 0, wPx, hPx);
+          resolve(canvas.toDataURL("image/png"));
+        } catch(_e){ resolve(""); }
+      };
+      img.onerror = function(){ resolve(""); };
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+    });
+  }
+
+  async function downloadPdf(columns, rows, sqlText, filename, queryLabel, chartPngDataUrl){
     var res = await fetch("/api/export/pdf", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", query_label: queryLabel || "SQL Query", filename: filename || "nl2sql_report"})
+      body: JSON.stringify({
+        columns: columns || [],
+        rows: rows || [],
+        sql: sqlText || "",
+        query_label: queryLabel || "SQL Query",
+        chart_image: chartPngDataUrl || "",
+        filename: filename || "nl2sql_report"
+      })
     });
     if(!res.ok) return;
     var blob = await res.blob();
@@ -1229,7 +1260,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var hasRows = !!(item.rows && item.rows.length && item.columns && item.columns.length);
       var qLangLabel = item.query_language_label || outcome.query_language_label || "SQL";
       card.innerHTML = header + summaryHtml +
-        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated '+esc(qLangLabel)+'</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy Query</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (Query + Output)</button></div></div>' +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated '+esc(qLangLabel)+'</span><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        (hasRows ? '<label class="check-item" style="font-size:12px;color:#a4a4ae;gap:5px"><input type="checkbox" class="pdf-inc-chart"><span>Include Chart</span></label>' : '') +
+        '<button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy Query</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (Query + Output)</button></div></div>' +
         '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
         (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
         '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Results ('+item.row_count+' row'+(item.row_count===1?"":"s")+')</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div></div>' +
@@ -1240,8 +1273,24 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
         e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy Query"; }, 1200);
       });
-      card.querySelector(".export-pdf-btn").addEventListener("click", function(){
-        downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1), qLangLabel);
+      card.querySelector(".export-pdf-btn").addEventListener("click", async function(){
+        var incCb = card.querySelector(".pdf-inc-chart");
+        var chartDataUrl = "";
+        if(incCb && incCb.checked && hasRows){
+          var aiSlotEl = card.querySelector(".ai-analysis-slot");
+          if(aiSlotEl && !aiSlotEl.dataset.rendered){
+            renderAiAnalysisPanel(aiSlotEl, item.columns, item.rows, item.chart_spec, card);
+            aiSlotEl.dataset.rendered = "1";
+          }
+          var svgEl = aiSlotEl ? aiSlotEl.querySelector(".ai-export-svg") : null;
+          if(!svgEl && aiSlotEl){
+            var barTab = aiSlotEl.querySelector('.ai-vis-tab[data-vis="bar"]');
+            if(barTab) barTab.click();
+            svgEl = aiSlotEl.querySelector(".ai-export-svg");
+          }
+          chartDataUrl = await svgElementToPngDataUrl(svgEl);
+        }
+        downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1), qLangLabel, chartDataUrl);
       });
       card.querySelector(".export-csv-btn").addEventListener("click", function(){
         downloadCsv(item.columns || [], item.rows || [], "nl2sql_data_" + (idx + 1) + ".csv");
