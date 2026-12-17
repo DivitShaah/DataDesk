@@ -117,6 +117,30 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 @media (max-width:640px){.tbl-pop-body{grid-template-columns:1fr;height:auto}.tbl-pop-list{max-height:180px}.tbl-schema-pane{border-left:none;border-top:1px solid rgba(255,255,255,.08);max-height:140px}}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
+.ai-analysis-bar{margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ai-analysis-panel{margin-top:14px;background:rgba(10,10,14,.94);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:18px}
+.ai-rec-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:500;background:rgba(16,185,129,.12);color:#6ee7b7;border:1px solid rgba(110,231,183,.3)}
+.ai-insights-box{margin:12px 0;padding:12px 14px;border-radius:9px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08)}
+.ai-insights-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:5px;font-size:13px;color:#d4d4d8;line-height:1.5}
+.ai-controls-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0}
+.ai-vis-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.ai-vis-tab{padding:6px 12px;border-radius:8px;border:1px solid var(--border-soft);background:rgba(255,255,255,.04);color:#a4a4ae;font-size:12.5px;font-weight:500;cursor:pointer;transition:all .15s}
+.ai-vis-tab:hover:not(:disabled){color:#fff;border-color:rgba(255,255,255,.32)}
+.ai-vis-tab.active{background:rgba(16,185,129,.14);color:#6ee7b7;border-color:rgba(110,231,183,.48)}
+.ai-vis-tab:disabled{opacity:.4;cursor:not-allowed}
+.ai-axis-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ai-axis-controls label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.ai-axis-controls select{width:auto;min-width:120px;padding:5px 10px;font-size:12.5px;border-radius:7px}
+.ai-visual-canvas{margin-top:10px;background:rgba(6,6,9,.9);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:16px}
+.ai-donut-wrap{display:grid;grid-template-columns:220px 1fr;gap:20px;align-items:center}
+.ai-donut-legend{display:flex;flex-direction:column;gap:7px;max-height:220px;overflow-y:auto}
+.ai-legend-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.025)}
+.ai-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.ai-kpi-card{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);border-radius:9px;padding:12px 14px}
+.ai-kpi-lbl{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.ai-kpi-val{font-size:20px;font-weight:600;color:#fff;margin-top:4px;font-variant-numeric:tabular-nums}
+.ai-kpi-sub{font-size:11.5px;color:#6ee7b7;margin-top:2px}
+@media (max-width:640px){.ai-donut-wrap{grid-template-columns:1fr;justify-items:center}.ai-donut-legend{width:100%}}
 .schema-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
 .conn-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:14px 0}
 .conn-toolbar input{max-width:280px;padding:8px 12px;font-size:13.5px}
@@ -532,6 +556,333 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       '</div></div>'+kpiHtml+bodyHtml+'</div>';
   }
 
+  function fmtAiNum(n){
+    if(n === null || n === undefined || isNaN(n)) return "0";
+    return Number(n).toLocaleString(undefined, {maximumFractionDigits: 2});
+  }
+
+  function analyzeResultForVisuals(columns, rows, chartSpec){
+    function toNum(v){
+      if(typeof v === "number" && !isNaN(v)) return v;
+      if(typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
+      return null;
+    }
+    var numCols = columns.filter(function(c){
+      return rows.some(function(r){ return toNum(r[c]) !== null; });
+    });
+    var metricCols = numCols.filter(function(c){ return !/(^id$|_id$)/i.test(c); });
+    if(!metricCols.length) metricCols = numCols.slice();
+    var dateCols = columns.filter(function(c){
+      if(toNum(rows[0] && rows[0][c]) !== null) return false;
+      if(/(date|time|month|year|day|week|quarter|created|updated)/i.test(c)) return true;
+      var v = rows[0] && rows[0][c];
+      return typeof v === "string" && /^\d{4}-\d{2}(-\d{2})?/.test(v.trim());
+    });
+    var labelCols = columns.filter(function(c){ return metricCols.indexOf(c) < 0; });
+    var defaultLabel = (chartSpec && chartSpec.label_col && columns.indexOf(chartSpec.label_col) >= 0)
+      ? chartSpec.label_col
+      : (dateCols[0] || labelCols[0] || columns[0] || "");
+    var defaultMetric = (chartSpec && chartSpec.value_col && metricCols.indexOf(chartSpec.value_col) >= 0)
+      ? chartSpec.value_col
+      : (metricCols[0] || "");
+    var secondMetric = metricCols.find(function(c){ return c !== defaultMetric; }) || defaultMetric;
+
+    var recType = "bar";
+    var recReason = "Comparing categories across " + (defaultMetric || "rows");
+    if(!defaultMetric || rows.length < 2){
+      recType = "kpi";
+      recReason = "Single-row or summary metrics";
+    } else if(dateCols.indexOf(defaultLabel) >= 0 && rows.length >= 3){
+      recType = "line";
+      recReason = "Time-series trend detected on " + defaultLabel;
+    } else {
+      var vals = rows.slice(0, 12).map(function(r){ return toNum(r[defaultMetric]) || 0; });
+      var allPos = vals.every(function(v){ return v > 0; });
+      var isAvg = /avg|mean|rate|pct|percent|ratio|score/i.test(defaultMetric);
+      if(rows.length <= 6 && allPos && !isAvg){
+        recType = "donut";
+        recReason = rows.length + " categories showing share of total";
+      } else if(metricCols.length >= 2 && !labelCols.length && rows.length >= 4){
+        recType = "scatter";
+        recReason = "Comparing two numeric metrics";
+      } else {
+        recType = "bar";
+        recReason = "Ranked comparison across " + Math.min(rows.length, 12) + " " + defaultLabel + " entries";
+      }
+    }
+    return {
+      numCols: metricCols,
+      labelCols: columns.slice(),
+      defaultLabel: defaultLabel,
+      defaultMetric: defaultMetric,
+      secondMetric: secondMetric,
+      recType: recType,
+      recReason: recReason
+    };
+  }
+
+  function buildAiInsights(rows, labelCol, metricCol){
+    if(!rows || !rows.length) return ["No rows returned to analyze."];
+    if(!metricCol){
+      return ["Returned " + rows.length + " row(s) across " + Object.keys(rows[0] || {}).length + " column(s)."];
+    }
+    var pairs = rows.map(function(r){
+      var v = r[metricCol];
+      var num = (typeof v === "number" && !isNaN(v)) ? v : (typeof v === "string" && v.trim() !== "" && !isNaN(Number(v)) ? Number(v) : null);
+      return num === null ? null : { label: String(r[labelCol] !== undefined && r[labelCol] !== null ? r[labelCol] : "Row"), val: num };
+    }).filter(Boolean);
+    if(!pairs.length) return ["Selected metric column has no numeric values."];
+
+    var sorted = pairs.slice().sort(function(a,b){ return b.val - a.val; });
+    var total = pairs.reduce(function(acc, p){ return acc + p.val; }, 0);
+    var avg = total / pairs.length;
+    var top = sorted[0];
+    var bottom = sorted[sorted.length - 1];
+    var insights = [];
+    if(total > 0 && pairs.length > 1){
+      var topShare = (top.val / total) * 100;
+      insights.push(top.label + " leads " + metricCol + " at " + fmtAiNum(top.val) + " (" + topShare.toFixed(1) + "% of total " + fmtAiNum(total) + ").");
+      if(sorted.length >= 3){
+        var top2Share = ((sorted[0].val + sorted[1].val) / total) * 100;
+        insights.push("Top 2 (" + sorted[0].label + ", " + sorted[1].label + ") account for " + top2Share.toFixed(1) + "% of the total.");
+      }
+    } else {
+      insights.push("Peak " + metricCol + " is " + fmtAiNum(top.val) + " (" + top.label + "), with an average of " + fmtAiNum(avg) + ".");
+    }
+    if(pairs.length > 1){
+      insights.push("Range spans from " + fmtAiNum(bottom.val) + " (" + bottom.label + ") to " + fmtAiNum(top.val) + " (" + top.label + ") across " + pairs.length + " rows.");
+    }
+    return insights;
+  }
+
+  function renderAiVisualHtml(visType, rows, labelCol, metricCol, secondMetric){
+    function toNum(v){
+      if(typeof v === "number" && !isNaN(v)) return v;
+      if(typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
+      return null;
+    }
+    if(!metricCol || !rows.length){
+      return '<p class="muted" style="font-size:13px">No numeric metric available to plot.</p>';
+    }
+    var slice = rows.slice(0, 12);
+    var vals = slice.map(function(r){ return toNum(r[metricCol]) || 0; });
+    var total = vals.reduce(function(a,b){ return a + b; }, 0);
+    var maxVal = Math.max.apply(null, vals);
+    var minVal = Math.min.apply(null, vals);
+    var avgVal = total / (vals.length || 1);
+    var sortedVals = vals.slice().sort(function(a,b){ return a - b; });
+    var mid = Math.floor(sortedVals.length / 2);
+    var medianVal = sortedVals.length % 2 ? sortedVals[mid] : ((sortedVals[mid - 1] + sortedVals[mid]) / 2);
+
+    if(visType === "kpi"){
+      var topRow = slice.reduce(function(best, r){ return (toNum(r[metricCol]) || 0) >= (toNum(best[metricCol]) || 0) ? r : best; }, slice[0]);
+      var topShare = total > 0 ? (((toNum(topRow[metricCol]) || 0) / total) * 100).toFixed(1) + "%" : "—";
+      var cards = [
+        ["Total " + metricCol, fmtAiNum(total), slice.length + " row(s)"],
+        ["Average", fmtAiNum(avgVal), "Mean across rows"],
+        ["Median", fmtAiNum(medianVal), "Middle value"],
+        ["Peak (" + (topRow[labelCol] || "Top") + ")", fmtAiNum(maxVal), "Top share: " + topShare],
+        ["Minimum", fmtAiNum(minVal), "Lowest observed"]
+      ];
+      return '<div class="ai-kpi-grid">' + cards.map(function(c){
+        return '<div class="ai-kpi-card"><div class="ai-kpi-lbl">'+esc(c[0])+'</div><div class="ai-kpi-val">'+esc(c[1])+'</div><div class="ai-kpi-sub">'+esc(c[2])+'</div></div>';
+      }).join("") + '</div>';
+    }
+
+    if(visType === "donut"){
+      var palette = ["#34d399", "#f4f4f6", "#a1a1aa", "#2dd4bf", "#71717a", "#60a5fa", "#52525b", "#e4e4e7"];
+      var posSlice = slice.filter(function(r){ return (toNum(r[metricCol]) || 0) > 0; }).slice(0, 8);
+      var posTotal = posSlice.reduce(function(a,r){ return a + (toNum(r[metricCol]) || 0); }, 0);
+      if(!posSlice.length || posTotal <= 0){
+        return '<p class="muted" style="font-size:13px">Donut chart requires positive values.</p>';
+      }
+      var radius = 72, circ = 2 * Math.PI * radius, offset = 0;
+      var rings = posSlice.map(function(r, i){
+        var v = toNum(r[metricCol]) || 0;
+        var frac = v / posTotal;
+        var segLen = frac * circ;
+        var col = palette[i % palette.length];
+        var el = '<circle cx="100" cy="100" r="'+radius+'" fill="transparent" stroke="'+col+'" stroke-width="24" stroke-dasharray="'+segLen.toFixed(2)+' '+(circ - segLen).toFixed(2)+'" stroke-dashoffset="'+(-offset).toFixed(2)+'" transform="rotate(-90 100 100)"><title>'+esc(r[labelCol])+': '+esc(fmtAiNum(v))+' ('+(frac*100).toFixed(1)+'%)</title></circle>';
+        offset += segLen;
+        return el;
+      }).join("");
+      var svgDonut = '<svg class="ai-export-svg" viewBox="0 0 200 200" style="width:200px;height:200px;display:block">' +
+        '<circle cx="100" cy="100" r="'+radius+'" fill="transparent" stroke="rgba(255,255,255,0.06)" stroke-width="24"/>' +
+        rings +
+        '<text x="100" y="96" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="600" font-family="Inter,sans-serif">'+esc(fmtAiNum(posTotal))+'</text>' +
+        '<text x="100" y="114" text-anchor="middle" fill="#8e8e98" font-size="10.5" font-family="Inter,sans-serif">Total '+esc(metricCol)+'</text>' +
+        '</svg>';
+      var legend = posSlice.map(function(r, i){
+        var v = toNum(r[metricCol]) || 0;
+        var pct = ((v / posTotal) * 100).toFixed(1);
+        var col = palette[i % palette.length];
+        return '<div class="ai-legend-row"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span style="width:9px;height:9px;border-radius:999px;background:'+col+';flex-shrink:0"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4e4e7">'+esc(r[labelCol])+'</span></span><span style="font-variant-numeric:tabular-nums;color:#a4a4ae;white-space:nowrap"><strong style="color:#fff">'+esc(fmtAiNum(v))+'</strong> · '+pct+'%</span></div>';
+      }).join("");
+      return '<div class="ai-donut-wrap"><div>'+svgDonut+'</div><div class="ai-donut-legend">'+legend+'</div></div>';
+    }
+
+    if(visType === "line"){
+      var w = 620, h = 210, padL = 62, padR = 18, padT = 18, padB = 30;
+      var zoomed = maxVal > 0 && minVal > 0 && ((maxVal - minVal) / maxVal) < 0.15;
+      var lineMin = zoomed ? minVal : Math.min(minVal, 0);
+      var span = (maxVal - lineMin) || 1;
+      var plotW = w - padL - padR, plotH = h - padT - padB;
+      var pts = slice.map(function(r, i){
+        var x = slice.length === 1 ? padL + plotW / 2 : padL + (i * plotW / (slice.length - 1));
+        var y = padT + plotH - (((toNum(r[metricCol]) || 0) - lineMin) / span) * plotH;
+        return [x, y];
+      });
+      var polyPts = pts.map(function(p){ return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
+      var areaPts = (padL.toFixed(1)+","+(padT+plotH).toFixed(1)+" "+polyPts+" "+pts[pts.length-1][0].toFixed(1)+","+(padT+plotH).toFixed(1));
+      var midVal = (maxVal + lineMin) / 2;
+      var grids = [{y: padT, lbl: fmtAiNum(maxVal)}, {y: padT + plotH/2, lbl: fmtAiNum(midVal)}, {y: padT + plotH, lbl: fmtAiNum(lineMin)}].map(function(g){
+        return '<line x1="'+padL+'" y1="'+g.y.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+g.y.toFixed(1)+'" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>' +
+          '<text x="'+(padL-8)+'" y="'+(g.y+3).toFixed(1)+'" text-anchor="end" fill="#7c7c86" font-size="10.5" font-family="ui-monospace,monospace">'+esc(g.lbl)+'</text>';
+      }).join("");
+      var dots = pts.map(function(p, i){
+        return '<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="4.5" fill="#6ee7b7" stroke="#0c0c0f" stroke-width="2"><title>'+esc(slice[i][labelCol])+': '+esc(fmtAiNum(vals[i]))+'</title></circle>';
+      }).join("");
+      return '<svg class="ai-export-svg" viewBox="0 0 '+w+' '+h+'" style="width:100%;height:215px;display:block;overflow:visible">' +
+        '<defs><linearGradient id="nlAiArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.3"/><stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.01"/></linearGradient></defs>' +
+        grids + '<polygon points="'+areaPts+'" fill="url(#nlAiArea)"/>' +
+        '<polyline fill="none" stroke="#6ee7b7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="'+polyPts+'"/>' +
+        dots + '</svg>' +
+        '<div class="row-between muted" style="font-size:11.5px;padding-left:58px"><span>'+esc(slice[0][labelCol])+'</span><span>'+esc(slice[slice.length-1][labelCol])+'</span></div>';
+    }
+
+    if(visType === "scatter"){
+      var m2 = secondMetric || metricCol;
+      var sw = 620, sh = 215, spL = 62, spR = 20, spT = 18, spB = 30;
+      var xs = slice.map(function(r){ return toNum(r[metricCol]) || 0; });
+      var ys = slice.map(function(r){ return toNum(r[m2]) || 0; });
+      var xMin = Math.min.apply(null, xs), xMax = Math.max.apply(null, xs), xSpan = (xMax - xMin) || 1;
+      var yMin = Math.min.apply(null, ys), yMax = Math.max.apply(null, ys), ySpan = (yMax - yMin) || 1;
+      var pw = sw - spL - spR, ph = sh - spT - spB;
+      var sDots = slice.map(function(r, i){
+        var cx = spL + ((xs[i] - xMin) / xSpan) * pw;
+        var cy = spT + ph - ((ys[i] - yMin) / ySpan) * ph;
+        return '<circle cx="'+cx.toFixed(1)+'" cy="'+cy.toFixed(1)+'" r="5.5" fill="#6ee7b7" fill-opacity="0.82" stroke="#0c0c0f" stroke-width="1.5"><title>'+esc(r[labelCol])+': '+esc(metricCol)+'='+esc(fmtAiNum(xs[i]))+', '+esc(m2)+'='+esc(fmtAiNum(ys[i]))+'</title></circle>';
+      }).join("");
+      return '<svg class="ai-export-svg" viewBox="0 0 '+sw+' '+sh+'" style="width:100%;height:215px;display:block">' +
+        '<line x1="'+spL+'" y1="'+(spT+ph)+'" x2="'+(sw-spR)+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.14)"/>' +
+        '<line x1="'+spL+'" y1="'+spT+'" x2="'+spL+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.14)"/>' +
+        '<text x="'+(spL-8)+'" y="'+(spT+8)+'" text-anchor="end" fill="#7c7c86" font-size="10.5">'+esc(fmtAiNum(yMax))+'</text>' +
+        '<text x="'+(spL-8)+'" y="'+(spT+ph)+'" text-anchor="end" fill="#7c7c86" font-size="10.5">'+esc(fmtAiNum(yMin))+'</text>' +
+        '<text x="'+(sw/2)+'" y="'+(sh-6)+'" text-anchor="middle" fill="#8e8e98" font-size="11">'+esc(metricCol)+' vs '+esc(m2)+'</text>' +
+        sDots + '</svg>';
+    }
+
+    // Default: crisp SVG horizontal Bar Chart
+    var bw = 640, rowH = 28, bPadL = 148, bPadR = 92, bPadT = 8;
+    var bh = bPadT + slice.length * rowH + 8;
+    var zoomedB = maxVal > 0 && minVal > 0 && ((maxVal - minVal) / maxVal) < 0.15;
+    var barBase = zoomedB ? minVal * 0.96 : 0;
+    var barSpan = (maxVal - barBase) || 1;
+    var maxBarW = bw - bPadL - bPadR;
+    var barSvgRows = slice.map(function(r, i){
+      var v = toNum(r[metricCol]) || 0;
+      var y = bPadT + i * rowH;
+      var wPx = Math.max(10, Math.round(((v - barBase) / barSpan) * maxBarW));
+      var isTop = v === maxVal;
+      var lbl = String(r[labelCol] !== undefined && r[labelCol] !== null ? r[labelCol] : "");
+      if(lbl.length > 20) lbl = lbl.slice(0, 18) + "…";
+      return '<text x="'+(bPadL-10)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#f4f4f6":"#a4a4ae")+'" font-size="12" font-family="Inter,sans-serif">'+esc(lbl)+'</text>' +
+        '<rect x="'+bPadL+'" y="'+(y+6)+'" width="'+maxBarW+'" height="12" rx="6" fill="rgba(255,255,255,0.06)"/>' +
+        '<rect x="'+bPadL+'" y="'+(y+6)+'" width="'+wPx+'" height="12" rx="6" fill="'+(isTop?"#34d399":"#e4e4e7")+'"><title>'+esc(r[labelCol])+': '+esc(fmtAiNum(v))+'</title></rect>' +
+        '<text x="'+(bw-8)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#6ee7b7":"#e4e4e7")+'" font-size="12" font-weight="'+(isTop?"600":"400")+'" font-family="ui-monospace,monospace">'+esc(fmtAiNum(v))+'</text>';
+    }).join("");
+    return '<svg class="ai-export-svg" viewBox="0 0 '+bw+' '+bh+'" style="width:100%;height:'+bh+'px;display:block">'+barSvgRows+'</svg>';
+  }
+
+  function renderAiAnalysisPanel(containerEl, columns, rows, chartSpec){
+    var info = analyzeResultForVisuals(columns || [], rows || [], chartSpec);
+    var stateVis = {
+      type: info.recType,
+      labelCol: info.defaultLabel,
+      metricCol: info.defaultMetric,
+      secondMetric: info.secondMetric
+    };
+    var visTypes = [
+      { id: "bar", label: "Bar" },
+      { id: "line", label: "Line / Area" },
+      { id: "donut", label: "Donut" },
+      { id: "kpi", label: "KPI Cards" },
+      { id: "scatter", label: "Scatter", disabled: info.numCols.length < 2 }
+    ];
+    var typeNames = { bar: "Bar Chart", line: "Line / Area Chart", donut: "Donut Chart", kpi: "KPI Cards", scatter: "Scatter Plot" };
+
+    function paint(){
+      var insights = buildAiInsights(rows || [], stateVis.labelCol, stateVis.metricCol);
+      var labelOpts = info.labelCols.map(function(c){
+        return '<option value="'+esc(c)+'"'+(c===stateVis.labelCol?' selected':'')+'>'+esc(c)+'</option>';
+      }).join("");
+      var metricOpts = info.numCols.length
+        ? info.numCols.map(function(c){
+            return '<option value="'+esc(c)+'"'+(c===stateVis.metricCol?' selected':'')+'>'+esc(c)+'</option>';
+          }).join("")
+        : '<option value="">None</option>';
+
+      containerEl.innerHTML =
+        '<div class="ai-analysis-panel">' +
+          '<div class="row-between">' +
+            '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+              '<strong style="font-size:15px;color:#fff">&#10024; AI Analysis</strong>' +
+              '<span class="ai-rec-badge">Recommended: '+esc(typeNames[info.recType] || info.recType)+' &mdash; '+esc(info.recReason)+'</span>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px">' +
+              '<button type="button" class="btn btn-ghost btn-sm ai-dl-svg">Download SVG</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm ai-close-btn">Hide</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ai-insights-box"><ul class="ai-insights-list">' +
+            insights.map(function(t){ return '<li>'+esc(t)+'</li>'; }).join("") +
+          '</ul></div>' +
+          '<div class="ai-controls-bar">' +
+            '<div class="ai-vis-tabs">' +
+              visTypes.map(function(vt){
+                return '<button type="button" class="ai-vis-tab'+(stateVis.type===vt.id?' active':'')+'" data-vis="'+vt.id+'"'+(vt.disabled?' disabled title="Needs 2+ numeric columns"':'')+'>'+vt.label+'</button>';
+              }).join("") +
+            '</div>' +
+            '<div class="ai-axis-controls">' +
+              '<label>Label <select class="ai-sel-label">'+labelOpts+'</select></label>' +
+              '<label>Metric <select class="ai-sel-metric">'+metricOpts+'</select></label>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ai-visual-canvas">'+renderAiVisualHtml(stateVis.type, rows || [], stateVis.labelCol, stateVis.metricCol, stateVis.secondMetric)+'</div>' +
+        '</div>';
+
+      containerEl.querySelectorAll(".ai-vis-tab").forEach(function(btn){
+        btn.addEventListener("click", function(){ stateVis.type = btn.dataset.vis; paint(); });
+      });
+      var selL = containerEl.querySelector(".ai-sel-label");
+      var selM = containerEl.querySelector(".ai-sel-metric");
+      if(selL) selL.addEventListener("change", function(){ stateVis.labelCol = selL.value; paint(); });
+      if(selM) selM.addEventListener("change", function(){
+        stateVis.metricCol = selM.value;
+        stateVis.secondMetric = info.numCols.find(function(c){ return c !== selM.value; }) || selM.value;
+        paint();
+      });
+      var dlBtn = containerEl.querySelector(".ai-dl-svg");
+      if(dlBtn){
+        dlBtn.addEventListener("click", function(){
+          var svgEl = containerEl.querySelector(".ai-export-svg");
+          if(!svgEl){ alert("Switch to Bar, Line, Donut, or Scatter to export SVG."); return; }
+          var xml = new XMLSerializer().serializeToString(svgEl);
+          var blob = new Blob([xml], {type: "image/svg+xml;charset=utf-8"});
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "nl2sql_ai_visual_" + stateVis.type + ".svg";
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        });
+      }
+      var closeBtn = containerEl.querySelector(".ai-close-btn");
+      if(closeBtn){
+        closeBtn.addEventListener("click", function(){ containerEl.classList.add("hidden"); });
+      }
+    }
+    paint();
+  }
+
   function renderTableHtml(columns, rows){
     if(!columns || !columns.length) return '<p class="muted">No columns returned.</p>';
     var thead = "<thead><tr>" + columns.map(function(c){return "<th>"+esc(c)+"</th>";}).join("") + "</tr></thead>";
@@ -572,15 +923,15 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       var header = items.length > 1 ? '<div class="section-label" style="margin-top:0">Question '+(idx+1)+': '+esc(item.sub_question)+'</div>' : "";
       var summaryHtml = item.summary ? '<div class="section-label">AI Summary (Aggregates Only)</div><div class="summary-box">'+esc(item.summary)+'</div>' : "";
       var truncNote = item.truncated ? '<p class="muted" style="margin-top:6px">Results capped at safety limit ('+(item.row_cap || outcome.row_cap || 100)+' rows).</p>' : "";
-      var chartHtml = renderAutoChart(item.columns, item.rows, item.chart_spec);
+      var hasRows = !!(item.rows && item.rows.length && item.columns && item.columns.length);
       card.innerHTML = header + summaryHtml +
         '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated SQL</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy SQL</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (SQL + Output)</button></div></div>' +
         '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
         (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
-        '<div class="chart-slot">'+chartHtml+'</div>' +
         '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Results ('+item.row_count+' row'+(item.row_count===1?"":"s")+')</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div></div>' +
         truncNote +
-        renderTableHtml(item.columns, item.rows);
+        renderTableHtml(item.columns, item.rows) +
+        (hasRows ? '<div class="ai-analysis-bar"><span class="muted" style="font-size:13px">Want insights and recommended charts from this output?</span><button type="button" class="btn btn-solid btn-sm ai-analysis-btn">&#10024; AI Analysis</button></div><div class="ai-analysis-slot hidden"></div>' : "");
       card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
         navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
         e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy SQL"; }, 1200);
@@ -594,15 +945,22 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       card.querySelector(".export-xlsx-btn").addEventListener("click", function(){
         downloadExcel(item.columns || [], item.rows || [], "", "nl2sql_data_" + (idx + 1));
       });
-      function bindChartModes(){
-        card.querySelectorAll(".chart-mode-btn").forEach(function(b){
-          b.addEventListener("click", function(){
-            card.querySelector(".chart-slot").innerHTML = renderAutoChart(item.columns, item.rows, item.chart_spec, b.dataset.mode);
-            bindChartModes();
-          });
+      var aiBtn = card.querySelector(".ai-analysis-btn");
+      var aiSlot = card.querySelector(".ai-analysis-slot");
+      if(aiBtn && aiSlot){
+        aiBtn.addEventListener("click", function(){
+          if(!aiSlot.classList.contains("hidden")){
+            aiSlot.classList.add("hidden");
+            return;
+          }
+          if(!aiSlot.dataset.rendered){
+            renderAiAnalysisPanel(aiSlot, item.columns, item.rows, item.chart_spec);
+            aiSlot.dataset.rendered = "1";
+          }
+          aiSlot.classList.remove("hidden");
+          if(aiSlot.scrollIntoView) aiSlot.scrollIntoView({behavior: "smooth", block: "nearest"});
         });
       }
-      bindChartModes();
       containerEl.appendChild(card);
     });
     if(items.length && containerEl.scrollIntoView){
