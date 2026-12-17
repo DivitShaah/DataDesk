@@ -92,12 +92,11 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .tbl-picker-meta{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px;font-weight:400}
 .tbl-picker-caret{transition:transform .16s;font-size:11px}
 .tbl-picker.open .tbl-picker-caret{transform:rotate(180deg)}
-.tbl-popover{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:60;background:#121216;border:1px solid rgba(255,255,255,.16);border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.78);overflow:hidden;display:none}
+.tbl-popover{margin-top:8px;background:#121216;border:1px solid rgba(255,255,255,.16);border-radius:12px;box-shadow:0 14px 36px rgba(0,0,0,.55);overflow:hidden;display:none}
 .tbl-picker.open .tbl-popover{display:block}
-.tbl-picker.open-up .tbl-popover{top:auto;bottom:calc(100% + 6px)}
 .tbl-pop-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.02);flex-wrap:wrap}
 .tbl-pop-head input.tbl-search{flex:1;min-width:160px;padding:7px 10px;font-size:13px;border-radius:7px}
-.tbl-pop-body{display:grid;grid-template-columns:1.15fr .85fr;height:250px}
+.tbl-pop-body{display:grid;grid-template-columns:1.15fr .85fr;height:280px}
 .tbl-pop-list,.tbl-schema-pane{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.2) transparent}
 .tbl-pop-list::-webkit-scrollbar,.tbl-schema-pane::-webkit-scrollbar{width:6px}
 .tbl-pop-list::-webkit-scrollbar-track,.tbl-schema-pane::-webkit-scrollbar-track{background:transparent}
@@ -876,14 +875,8 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
         trigger.addEventListener("click", function(e){
           e.stopPropagation();
           var wasOpen = picker.classList.contains("open");
-          document.querySelectorAll(".tbl-picker.open").forEach(function(p){ p.classList.remove("open", "open-up"); });
+          document.querySelectorAll(".tbl-picker.open").forEach(function(p){ p.classList.remove("open"); });
           if(!wasOpen){
-            var rect = trigger.getBoundingClientRect();
-            var spaceBelow = window.innerHeight - rect.bottom;
-            var spaceAbove = rect.top;
-            if(spaceBelow < 320 && spaceAbove > spaceBelow){
-              picker.classList.add("open-up");
-            }
             picker.classList.add("open");
             if(searchInput) searchInput.focus();
           }
