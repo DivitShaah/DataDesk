@@ -1,0 +1,946 @@
+"""Unified 19-connector catalog, dialect mapping, schema discovery, and read-only execution."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import re
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+import pandas as pd
+
+from services.security import SSRFValidationError, validate_remote_host_ssrf
+from services.sql_validation import parse_read_only_select
+
+logger = logging.getLogger(__name__)
+
+# Complete 19-connector catalog driving both backend validation and the dynamic UI.
+CONNECTOR_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "postgresql",
+        "name": "PostgreSQL",
+        "category": "relational",
+        "kind": "remote",
+        "dialect": "postgres",
+        "subtitle": "Standard PostgreSQL over TLS",
+        "default_port": 5432,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Analytics DB"},
+            {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "db.example.com"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 5432},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "default": "postgres"},
+            {"key": "db_user", "label": "Read-Only Username", "type": "text", "required": True, "placeholder": "readonly_user"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "sslmode", "label": "SSL Mode", "type": "select", "options": ["require", "verify-ca", "verify-full"], "default": "require"},
+        ],
+    },
+    {
+        "id": "supabase",
+        "name": "Supabase",
+        "category": "relational",
+        "kind": "remote",
+        "dialect": "postgres",
+        "subtitle": "Managed Postgres via Session Pooler",
+        "default_port": 5432,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Supabase Prod"},
+            {"key": "host", "label": "Pooler Host", "type": "text", "required": True, "placeholder": "aws-0-ap-south-1.pooler.supabase.com"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 5432},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "default": "postgres"},
+            {"key": "db_user", "label": "Pooler Username", "type": "text", "required": True, "placeholder": "postgres.<project-ref>"},
+            {"key": "password", "label": "Database Password", "type": "password", "required": True},
+            {"key": "sslmode", "label": "SSL Mode", "type": "select", "options": ["require", "verify-ca", "verify-full"], "default": "require"},
+        ],
+    },
+    {
+        "id": "neon",
+        "name": "Neon",
+        "category": "relational",
+        "kind": "remote",
+        "dialect": "postgres",
+        "subtitle": "Serverless Cloud PostgreSQL",
+        "default_port": 5432,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Neon Analytics"},
+            {"key": "host", "label": "Endpoint Host", "type": "text", "required": True, "placeholder": "ep-cool-darkness-123.us-east-2.aws.neon.tech"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 5432},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "default": "neondb"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "neondb_owner"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "sslmode", "label": "SSL Mode", "type": "select", "options": ["require", "verify-full"], "default": "require"},
+        ],
+    },
+    {
+        "id": "mysql",
+        "name": "MySQL",
+        "category": "relational",
+        "kind": "remote",
+        "dialect": "mysql",
+        "subtitle": "MySQL 8.x / AWS RDS / PlanetScale",
+        "default_port": 3306,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "MySQL Prod"},
+            {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "mysql.example.com"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 3306},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "placeholder": "app_db"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "readonly"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "sslmode", "label": "TLS Mode", "type": "select", "options": ["require", "preferred"], "default": "require"},
+        ],
+    },
+    {
+        "id": "mariadb",
+        "name": "MariaDB",
+        "category": "relational",
+        "kind": "remote",
+        "dialect": "mysql",
+        "subtitle": "MariaDB Server & SkySQL",
+        "default_port": 3306,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "MariaDB Reporting"},
+            {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "mariadb.example.com"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 3306},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "placeholder": "reporting"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "reader"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "sslmode", "label": "TLS Mode", "type": "select", "options": ["require", "preferred"], "default": "require"},
+        ],
+    },
+    {
+        "id": "mssql",
+        "name": "SQL Server",
+        "category": "relational",
+        "kind": "remote",
+        "dialect": "tsql",
+        "subtitle": "Microsoft SQL Server & Azure SQL",
+        "default_port": 1433,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Azure SQL"},
+            {"key": "host", "label": "Server Host", "type": "text", "required": True, "placeholder": "myserver.database.windows.net"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 1433},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "placeholder": "SalesDW"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "sqlreader"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "sslmode", "label": "Encrypt", "type": "select", "options": ["require", "verify-full"], "default": "require"},
+        ],
+    },
+    {
+        "id": "oracle",
+        "name": "Oracle Database",
+        "category": "relational",
+        "kind": "remote",
+        "dialect": "oracle",
+        "subtitle": "Oracle Autonomous / Thin Mode",
+        "default_port": 1521,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Oracle ERP"},
+            {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "ora.example.com"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 1521},
+            {"key": "dbname", "label": "Service Name", "type": "text", "required": True, "placeholder": "ORCLPDB1"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "READ_USER"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+        ],
+    },
+    {
+        "id": "snowflake",
+        "name": "Snowflake",
+        "category": "warehouse",
+        "kind": "remote",
+        "dialect": "snowflake",
+        "subtitle": "Cloud Data Warehouse (SQL API / SDK)",
+        "default_port": 443,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Snowflake Prod"},
+            {"key": "host", "label": "Account Identifier", "type": "text", "required": True, "placeholder": "myorg-account123"},
+            {"key": "warehouse", "label": "Warehouse", "type": "text", "required": True, "placeholder": "COMPUTE_WH"},
+            {"key": "dbname", "label": "Database", "type": "text", "required": True, "placeholder": "ANALYTICS"},
+            {"key": "schema_name", "label": "Schema", "type": "text", "required": True, "default": "PUBLIC"},
+            {"key": "role", "label": "Role (optional)", "type": "text", "required": False, "placeholder": "ANALYST"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "svc_nl2sql"},
+            {"key": "password", "label": "Password / PAT", "type": "password", "required": True},
+        ],
+    },
+    {
+        "id": "bigquery",
+        "name": "Google BigQuery",
+        "category": "warehouse",
+        "kind": "remote",
+        "dialect": "bigquery",
+        "subtitle": "GCP Serverless Warehouse (REST API)",
+        "default_port": 443,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "BigQuery Prod"},
+            {"key": "dbname", "label": "GCP Project ID", "type": "text", "required": True, "placeholder": "my-gcp-project-123"},
+            {"key": "schema_name", "label": "Dataset ID (optional)", "type": "text", "required": False, "placeholder": "analytics"},
+            {"key": "password", "label": "Service Account JSON", "type": "textarea", "required": True, "placeholder": "{\"type\":\"service_account\", ...}"},
+        ],
+    },
+    {
+        "id": "redshift",
+        "name": "Amazon Redshift",
+        "category": "warehouse",
+        "kind": "remote",
+        "dialect": "redshift",
+        "subtitle": "AWS Redshift Cluster / Serverless",
+        "default_port": 5439,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Redshift DW"},
+            {"key": "host", "label": "Cluster / Workgroup Host", "type": "text", "required": True, "placeholder": "wg.123.us-east-1.redshift-serverless.amazonaws.com"},
+            {"key": "port", "label": "Port", "type": "number", "required": True, "default": 5439},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "default": "dev"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "awsuser"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+            {"key": "sslmode", "label": "SSL Mode", "type": "select", "options": ["require", "verify-ca"], "default": "require"},
+        ],
+    },
+    {
+        "id": "databricks",
+        "name": "Databricks SQL",
+        "category": "warehouse",
+        "kind": "remote",
+        "dialect": "databricks",
+        "subtitle": "Lakehouse SQL Warehouse (REST API)",
+        "default_port": 443,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Databricks Lakehouse"},
+            {"key": "host", "label": "Server Hostname", "type": "text", "required": True, "placeholder": "adb-123456.azuredatabricks.net"},
+            {"key": "http_path", "label": "HTTP Path", "type": "text", "required": True, "placeholder": "/sql/1.0/warehouses/abc123"},
+            {"key": "dbname", "label": "Catalog", "type": "text", "required": True, "default": "hive_metastore"},
+            {"key": "schema_name", "label": "Schema", "type": "text", "required": True, "default": "default"},
+            {"key": "password", "label": "Personal Access Token", "type": "password", "required": True},
+        ],
+    },
+    {
+        "id": "clickhouse",
+        "name": "ClickHouse",
+        "category": "warehouse",
+        "kind": "remote",
+        "dialect": "clickhouse",
+        "subtitle": "Real-Time Analytical DB (HTTPS)",
+        "default_port": 8443,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "ClickHouse Events"},
+            {"key": "host", "label": "Host", "type": "text", "required": True, "placeholder": "xyz.us-east-1.aws.clickhouse.cloud"},
+            {"key": "port", "label": "HTTPS Port", "type": "number", "required": True, "default": 8443},
+            {"key": "dbname", "label": "Database", "type": "text", "required": True, "default": "default"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "default": "default"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+        ],
+    },
+    {
+        "id": "duckdb",
+        "name": "DuckDB / MotherDuck",
+        "category": "warehouse",
+        "kind": "remote",
+        "dialect": "duckdb",
+        "subtitle": "MotherDuck Cloud Analytical SQL",
+        "default_port": 443,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "MotherDuck"},
+            {"key": "dbname", "label": "MotherDuck Database", "type": "text", "required": True, "default": "my_db"},
+            {"key": "password", "label": "MotherDuck Service Token", "type": "password", "required": True},
+        ],
+    },
+    {
+        "id": "turso",
+        "name": "Turso (libSQL)",
+        "category": "edge",
+        "kind": "remote",
+        "dialect": "sqlite",
+        "subtitle": "Edge SQLite over libSQL HTTPS",
+        "default_port": 443,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Turso Edge DB"},
+            {"key": "host", "label": "Database URL", "type": "text", "required": True, "placeholder": "libsql://mydb-org.turso.io"},
+            {"key": "password", "label": "Auth Token", "type": "password", "required": True},
+        ],
+    },
+    {
+        "id": "cloudflare_d1",
+        "name": "Cloudflare D1",
+        "category": "edge",
+        "kind": "remote",
+        "dialect": "sqlite",
+        "subtitle": "Serverless Edge SQLite (REST API)",
+        "default_port": 443,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Cloudflare D1"},
+            {"key": "account_id", "label": "Account ID", "type": "text", "required": True, "placeholder": "32-char Cloudflare Account ID"},
+            {"key": "dbname", "label": "Database ID (UUID)", "type": "text", "required": True, "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"},
+            {"key": "password", "label": "API Token", "type": "password", "required": True},
+        ],
+    },
+    {
+        "id": "csv_excel_sqlite",
+        "name": "CSV / Excel / SQLite",
+        "category": "files",
+        "kind": "upload",
+        "dialect": "sqlite",
+        "subtitle": "Upload .csv, .xlsx, .db, or .sqlite",
+        "accept": ".csv,.xlsx,.db,.sqlite",
+    },
+    {
+        "id": "json_parquet",
+        "name": "JSON / NDJSON / Parquet",
+        "category": "files",
+        "kind": "upload",
+        "dialect": "sqlite",
+        "subtitle": "Upload .json, .ndjson, or .parquet",
+        "accept": ".json,.ndjson,.parquet",
+    },
+    {
+        "id": "gsheets_url",
+        "name": "Google Sheets / CSV URL",
+        "category": "files",
+        "kind": "url_import",
+        "dialect": "sqlite",
+        "subtitle": "Import public Google Sheet or CSV link",
+    },
+    {
+        "id": "mongodb",
+        "name": "MongoDB / Atlas",
+        "category": "nosql",
+        "kind": "remote",
+        "dialect": "mongodb",
+        "subtitle": "Document DB (Read-Only MQL Pipelines)",
+        "default_port": 27017,
+        "fields": [
+            {"key": "name", "label": "Connection Name", "type": "text", "required": True, "placeholder": "Mongo Atlas"},
+            {"key": "host", "label": "Host or Atlas SRV Host", "type": "text", "required": True, "placeholder": "cluster0.abcde.mongodb.net"},
+            {"key": "port", "label": "Port (ignored for .mongodb.net SRV)", "type": "number", "required": True, "default": 27017},
+            {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "placeholder": "sample_analytics"},
+            {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "readonly"},
+            {"key": "password", "label": "Password", "type": "password", "required": True},
+        ],
+    },
+]
+
+CONNECTOR_BY_ID: dict[str, dict[str, Any]] = {c["id"]: c for c in CONNECTOR_CATALOG}
+REMOTE_PROVIDERS = frozenset(c["id"] for c in CONNECTOR_CATALOG if c["kind"] == "remote")
+POSTGRES_WIRE_PROVIDERS = frozenset({"postgresql", "supabase", "neon", "redshift"})
+
+_PACKED_PREFIX = '{"__nl2sql_v2":'
+
+
+def pack_connector_secret(password: str, extra: dict[str, Any] | None = None) -> str:
+    """Pack password/token + provider-specific extra fields into one encrypted string."""
+    clean_extra = {k: v for k, v in (extra or {}).items() if v not in (None, "")}
+    if not clean_extra:
+        return password
+    return json.dumps({"__nl2sql_v2": 1, "secret": password, "extra": clean_extra}, separators=(",", ":"))
+
+
+def unpack_connector_secret(raw: str) -> tuple[str, dict[str, Any]]:
+    """Unpack a legacy plain password or v2 JSON secret envelope."""
+    if raw and raw.startswith(_PACKED_PREFIX):
+        try:
+            obj = json.loads(raw)
+            return str(obj.get("secret") or ""), dict(obj.get("extra") or {})
+        except Exception:
+            pass
+    return raw, {}
+
+
+def _extract_hostname(raw_host: str) -> str:
+    text = (raw_host or "").strip()
+    if "://" in text:
+        parsed = urllib.parse.urlparse(text)
+        return (parsed.hostname or "").strip()
+    return text
+
+
+def _ssrf_check_host(host: str) -> list[str]:
+    clean = _extract_hostname(host)
+    return validate_remote_host_ssrf(clean)
+
+
+def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: str, sslmode: str):
+    import pymysql
+
+    resolved = _ssrf_check_host(host)
+    target_host = resolved[0] if resolved else host
+    ssl_arg = {"ssl": {}} if sslmode in ("require", "verify-ca", "verify-full") else None
+    return pymysql.connect(
+        host=target_host,
+        port=int(port),
+        user=db_user,
+        password=password,
+        database=dbname,
+        connect_timeout=8,
+        read_timeout=10,
+        write_timeout=10,
+        ssl=ssl_arg["ssl"] if ssl_arg else None,
+        cursorclass=pymysql.cursors.Cursor,
+    )
+
+
+def _mssql_connect(host: str, port: int, dbname: str, db_user: str, password: str):
+    import pytds
+
+    resolved = _ssrf_check_host(host)
+    target_host = resolved[0] if resolved else host
+    return pytds.connect(
+        server=target_host,
+        port=int(port),
+        database=dbname,
+        user=db_user,
+        password=password,
+        timeout=10,
+        login_timeout=10,
+        cafile=None,
+    )
+
+
+def _oracle_connect(host: str, port: int, service_name: str, db_user: str, password: str):
+    import oracledb
+
+    resolved = _ssrf_check_host(host)
+    target_host = resolved[0] if resolved else host
+    dsn = oracledb.makedsn(target_host, int(port), service_name=service_name)
+    return oracledb.connect(user=db_user, password=password, dsn=dsn)
+
+
+def _clickhouse_query(host: str, port: int, dbname: str, db_user: str, password: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
+    _ssrf_check_host(host)
+    scheme = "http" if int(port) in (80, 8123) else "https"
+    qs = urllib.parse.urlencode({"database": dbname, "default_format": "JSON"})
+    url = f"{scheme}://{_extract_hostname(host)}:{int(port)}/?{qs}"
+    auth = base64.b64encode(f"{db_user}:{password}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        url,
+        data=sql.encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Basic {auth}", "Content-Type": "text/plain"},
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    cols = [str(m["name"]) for m in payload.get("meta", [])]
+    rows = list(payload.get("data", []))
+    return cols, rows
+
+
+def _turso_query(db_url: str, auth_token: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
+    parsed = urllib.parse.urlparse((db_url or "").strip())
+    host = parsed.hostname or ""
+    _ssrf_check_host(host)
+    https_url = f"https://{host}/v2/pipeline"
+    body = json.dumps({"requests": [{"type": "execute", "stmt": {"sql": sql}}, {"type": "close"}]}).encode("utf-8")
+    req = urllib.request.Request(
+        https_url,
+        data=body,
+        method="POST",
+        headers={"Authorization": f"Bearer {auth_token}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    res_item = ((payload.get("results") or [{}])[0].get("response") or {}).get("result") or {}
+    cols = [str(c.get("name") or "") for c in res_item.get("cols", [])]
+    out_rows: list[dict[str, Any]] = []
+    for raw_r in res_item.get("rows", []):
+        row_dict: dict[str, Any] = {}
+        for idx, col in enumerate(cols):
+            cell = raw_r[idx] if idx < len(raw_r) else {}
+            row_dict[col] = cell.get("value") if isinstance(cell, dict) else cell
+        out_rows.append(row_dict)
+    return cols, out_rows
+
+
+def _cloudflare_d1_query(account_id: str, db_id: str, api_token: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
+    clean_acct = re.sub(r"[^A-Za-z0-9_-]", "", account_id or "")
+    clean_db = re.sub(r"[^A-Za-z0-9_-]", "", db_id or "")
+    if not clean_acct or not clean_db:
+        raise ValueError("Cloudflare Account ID and Database ID are required.")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{clean_acct}/d1/database/{clean_db}/query"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({"sql": sql}).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    first = (payload.get("result") or [{}])[0]
+    rows = list(first.get("results") or [])
+    cols = list(rows[0].keys()) if rows else []
+    return cols, rows
+
+
+def _databricks_query(host: str, http_path: str, token: str, catalog: str, schema_name: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
+    _ssrf_check_host(host)
+    clean_host = _extract_hostname(host)
+    wh_id = (http_path or "").strip().rstrip("/").split("/")[-1]
+    if not wh_id:
+        raise ValueError("Databricks HTTP Path must end with the SQL Warehouse ID.")
+    url = f"https://{clean_host}/api/2.0/sql/statements"
+    body = {
+        "statement": sql,
+        "warehouse_id": wh_id,
+        "catalog": catalog or "hive_metastore",
+        "schema": schema_name or "default",
+        "wait_timeout": "20s",
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    manifest = payload.get("manifest") or {}
+    cols = [str(c.get("name") or "") for c in (manifest.get("schema") or {}).get("columns", [])]
+    data_array = (payload.get("result") or {}).get("data_array") or []
+    rows = [dict(zip(cols, r)) for r in data_array]
+    return cols, rows
+
+
+def _bigquery_access_token(sa_json_str: str) -> str:
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    sa = json.loads(sa_json_str)
+    client_email = sa["client_email"]
+    private_key_pem = sa["private_key"].encode("utf-8")
+    now = int(time.time())
+    hdr = base64.urlsafe_b64encode(json.dumps({"alg": "RS256", "typ": "JWT"}).encode()).rstrip(b"=")
+    claims = base64.urlsafe_b64encode(
+        json.dumps(
+            {
+                "iss": client_email,
+                "scope": "https://www.googleapis.com/auth/bigquery.readonly",
+                "aud": "https://oauth2.googleapis.com/token",
+                "iat": now,
+                "exp": now + 3600,
+            }
+        ).encode()
+    ).rstrip(b"=")
+    signing_input = hdr + b"." + claims
+    priv_key = serialization.load_pem_private_key(private_key_pem, password=None)
+    sig = base64.urlsafe_b64encode(priv_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())).rstrip(b"=")
+    assertion = (signing_input + b"." + sig).decode("ascii")
+    form = urllib.parse.urlencode(
+        {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": assertion}
+    ).encode("utf-8")
+    req = urllib.request.Request("https://oauth2.googleapis.com/token", data=form, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return str(json.loads(resp.read().decode("utf-8"))["access_token"])
+
+
+def _bigquery_query(project_id: str, sa_json_str: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
+    token = _bigquery_access_token(sa_json_str)
+    clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", project_id or "")
+    url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/queries"
+    body = json.dumps({"query": sql, "useLegacySql": False, "timeoutMs": 15000}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    fields = (payload.get("schema") or {}).get("fields", [])
+    cols = [str(f.get("name") or "") for f in fields]
+    out_rows: list[dict[str, Any]] = []
+    for r in payload.get("rows", []):
+        vals = [c.get("v") for c in r.get("f", [])]
+        out_rows.append(dict(zip(cols, vals)))
+    return cols, out_rows
+
+
+def _snowflake_connect(account: str, user: str, password: str, warehouse: str, database: str, schema_name: str, role: str):
+    try:
+        import snowflake.connector
+    except ImportError as exc:
+        raise RuntimeError(
+            "Snowflake driver (snowflake-connector-python) is not installed on this server."
+        ) from exc
+    kwargs: dict[str, Any] = {
+        "account": account,
+        "user": user,
+        "password": password,
+        "warehouse": warehouse,
+        "database": database,
+        "schema": schema_name or "PUBLIC",
+        "login_timeout": 10,
+    }
+    if role:
+        kwargs["role"] = role
+    return snowflake.connector.connect(**kwargs)
+
+
+def _mongo_client(host: str, port: int, db_user: str, password: str):
+    import pymongo
+
+    clean_host = _extract_hostname(host)
+    if clean_host.endswith(".mongodb.net"):
+        uri = f"mongodb+srv://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{clean_host}/?retryWrites=true&w=majority"
+    else:
+        resolved = _ssrf_check_host(clean_host)
+        target = resolved[0] if resolved else clean_host
+        uri = f"mongodb://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{target}:{int(port)}/"
+    return pymongo.MongoClient(uri, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000)
+
+
+def test_connector_connection(
+    *,
+    provider: str,
+    host: str = "",
+    port: int = 0,
+    dbname: str = "",
+    db_user: str = "",
+    password: str = "",
+    sslmode: str = "require",
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Validate inputs + SSRF rules and execute a minimal read-only connectivity check."""
+    extra = extra or {}
+    if provider in ("mysql", "mariadb"):
+        conn = _mysql_connect(host, port or 3306, dbname, db_user, password, sslmode)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        finally:
+            conn.close()
+    elif provider == "mssql":
+        conn = _mssql_connect(host, port or 1433, dbname, db_user, password)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT 1")
+            cur.fetchone()
+        finally:
+            conn.close()
+    elif provider == "oracle":
+        conn = _oracle_connect(host, port or 1521, dbname, db_user, password)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT 1 FROM DUAL")
+            cur.fetchone()
+        finally:
+            conn.close()
+    elif provider == "clickhouse":
+        _clickhouse_query(host, port or 8443, dbname or "default", db_user or "default", password, "SELECT 1")
+    elif provider == "turso":
+        _turso_query(host, password, "SELECT 1")
+    elif provider == "cloudflare_d1":
+        _cloudflare_d1_query(str(extra.get("account_id") or ""), dbname, password, "SELECT 1")
+    elif provider == "databricks":
+        _databricks_query(host, str(extra.get("http_path") or ""), password, dbname or "hive_metastore", str(extra.get("schema_name") or "default"), "SELECT 1")
+    elif provider == "bigquery":
+        _bigquery_query(dbname, password, "SELECT 1")
+    elif provider == "duckdb":
+        import duckdb
+
+        conn = duckdb.connect(f"md:{dbname}?motherduck_token={urllib.parse.quote_plus(password)}")
+        try:
+            conn.execute("SELECT 1").fetchall()
+        finally:
+            conn.close()
+    elif provider == "snowflake":
+        conn = _snowflake_connect(host, db_user, password, str(extra.get("warehouse") or ""), dbname, str(extra.get("schema_name") or "PUBLIC"), str(extra.get("role") or ""))
+        try:
+            conn.cursor().execute("SELECT 1").fetchone()
+        finally:
+            conn.close()
+    elif provider == "mongodb":
+        client = _mongo_client(host, port or 27017, db_user, password)
+        try:
+            client.admin.command("ping")
+        finally:
+            client.close()
+    else:
+        raise ValueError(f"Unsupported connector provider: {provider}")
+
+
+def discover_connector_schema(
+    *,
+    provider: str,
+    host: str = "",
+    port: int = 0,
+    dbname: str = "",
+    db_user: str = "",
+    password: str = "",
+    sslmode: str = "require",
+    extra: dict[str, Any] | None = None,
+) -> dict[str, list[dict[str, str]]]:
+    """Introspect tables/collections and columns for non-Postgres connectors."""
+    extra = extra or {}
+    schema: dict[str, list[dict[str, str]]] = {}
+
+    if provider in ("mysql", "mariadb"):
+        conn = _mysql_connect(host, port or 3306, dbname, db_user, password, sslmode)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                    "WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME, ORDINAL_POSITION",
+                    (dbname,),
+                )
+                for tbl, col, dt in cur.fetchall():
+                    schema.setdefault(str(tbl), []).append({"column": str(col), "type": str(dt)})
+        finally:
+            conn.close()
+
+    elif provider == "mssql":
+        conn = _mssql_connect(host, port or 1433, dbname, db_user, password)
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                "ORDER BY TABLE_NAME, ORDINAL_POSITION"
+            )
+            for tbl, col, dt in cur.fetchall():
+                schema.setdefault(str(tbl), []).append({"column": str(col), "type": str(dt)})
+        finally:
+            conn.close()
+
+    elif provider == "oracle":
+        conn = _oracle_connect(host, port or 1521, dbname, db_user, password)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM USER_TAB_COLUMNS ORDER BY TABLE_NAME, COLUMN_ID")
+            for tbl, col, dt in cur.fetchall():
+                schema.setdefault(str(tbl), []).append({"column": str(col), "type": str(dt)})
+        finally:
+            conn.close()
+
+    elif provider == "clickhouse":
+        _cols, rows = _clickhouse_query(
+            host, port or 8443, dbname or "default", db_user or "default", password,
+            f"SELECT table, name, type FROM system.columns WHERE database = '{(dbname or 'default').replace(chr(39), '')}' ORDER BY table, position",
+        )
+        for r in rows:
+            schema.setdefault(str(r["table"]), []).append({"column": str(r["name"]), "type": str(r["type"])})
+
+    elif provider == "turso":
+        _, tbl_rows = _turso_query(host, password, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        for tr in tbl_rows:
+            tname = str(tr.get("name") or "")
+            if not tname:
+                continue
+            _, col_rows = _turso_query(host, password, f'PRAGMA table_info("{tname.replace(chr(34), "")}")')
+            schema[tname] = [{"column": str(c.get("name") or ""), "type": str(c.get("type") or "TEXT")} for c in col_rows]
+
+    elif provider == "cloudflare_d1":
+        acct = str(extra.get("account_id") or "")
+        _, tbl_rows = _cloudflare_d1_query(acct, dbname, password, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        for tr in tbl_rows:
+            tname = str(tr.get("name") or "")
+            if not tname:
+                continue
+            _, col_rows = _cloudflare_d1_query(acct, dbname, password, f'PRAGMA table_info("{tname.replace(chr(34), "")}")')
+            schema[tname] = [{"column": str(c.get("name") or ""), "type": str(c.get("type") or "TEXT")} for c in col_rows]
+
+    elif provider == "databricks":
+        cat = str(dbname or "hive_metastore")
+        sch = str(extra.get("schema_name") or "default")
+        _, rows = _databricks_query(
+            host, str(extra.get("http_path") or ""), password, cat, sch,
+            f"SELECT table_name, column_name, data_type FROM {cat}.information_schema.columns WHERE table_schema = '{sch.replace(chr(39), '')}' ORDER BY table_name, ordinal_position",
+        )
+        for r in rows:
+            schema.setdefault(str(r["table_name"]), []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+
+    elif provider == "bigquery":
+        ds = str(extra.get("schema_name") or "").strip()
+        if ds:
+            sql = f"SELECT table_name, column_name, data_type FROM `{dbname}.{ds}.INFORMATION_SCHEMA.COLUMNS` ORDER BY table_name, ordinal_position"
+            _, rows = _bigquery_query(dbname, password, sql)
+            for r in rows:
+                schema.setdefault(f"{ds}.{r['table_name']}", []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+        else:
+            _, ds_rows = _bigquery_query(dbname, password, f"SELECT schema_name FROM `{dbname}.INFORMATION_SCHEMA.SCHEMATA` LIMIT 15")
+            for dr in ds_rows:
+                dname = str(dr.get("schema_name") or "")
+                if not dname:
+                    continue
+                _, rows = _bigquery_query(dbname, password, f"SELECT table_name, column_name, data_type FROM `{dbname}.{dname}.INFORMATION_SCHEMA.COLUMNS` ORDER BY table_name, ordinal_position")
+                for r in rows:
+                    schema.setdefault(f"{dname}.{r['table_name']}", []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+
+    elif provider == "duckdb":
+        import duckdb
+
+        conn = duckdb.connect(f"md:{dbname}?motherduck_token={urllib.parse.quote_plus(password)}")
+        try:
+            for tbl, col, dt in conn.execute(
+                "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' ORDER BY table_name, ordinal_position"
+            ).fetchall():
+                schema.setdefault(str(tbl), []).append({"column": str(col), "type": str(dt)})
+        finally:
+            conn.close()
+
+    elif provider == "snowflake":
+        conn = _snowflake_connect(host, db_user, password, str(extra.get("warehouse") or ""), dbname, str(extra.get("schema_name") or "PUBLIC"), str(extra.get("role") or ""))
+        try:
+            cur = conn.cursor()
+            sch = str(extra.get("schema_name") or "PUBLIC").upper()
+            cur.execute(
+                "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME, ORDINAL_POSITION",
+                (sch,),
+            )
+            for tbl, col, dt in cur.fetchall():
+                schema.setdefault(str(tbl), []).append({"column": str(col), "type": str(dt)})
+        finally:
+            conn.close()
+
+    elif provider == "mongodb":
+        client = _mongo_client(host, port or 27017, db_user, password)
+        try:
+            db = client[dbname]
+            for coll_name in sorted(db.list_collection_names()):
+                sample = db[coll_name].find_one() or {}
+                schema[coll_name] = [{"column": str(k), "type": type(v).__name__} for k, v in sample.items()] or [{"column": "_id", "type": "ObjectId"}]
+        finally:
+            client.close()
+
+    return schema
+
+
+def execute_connector_readonly_query(
+    *,
+    provider: str,
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    password: str,
+    sslmode: str,
+    extra: dict[str, Any],
+    sql: str,
+    allowed_tables: frozenset[str],
+    max_rows: int = 1000,
+) -> pd.DataFrame:
+    """Validate and execute a single read-only SELECT query on any non-Postgres SQL connector."""
+    meta = CONNECTOR_BY_ID.get(provider) or {}
+    dialect = str(meta.get("dialect") or "postgres")
+
+    if provider == "mongodb":
+        return execute_mongodb_readonly(
+            host=host, port=port, dbname=dbname, db_user=db_user, password=password,
+            query_json=sql, allowed_collections=allowed_tables, max_rows=max_rows,
+        )
+
+    ast = parse_read_only_select(sql, allowed_tables=allowed_tables, dialect=dialect)
+    normalized_sql = ast.sql(dialect=dialect)
+    wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS nl2sql_res LIMIT {int(max_rows)}"
+
+    if provider in ("mysql", "mariadb"):
+        conn = _mysql_connect(host, port or 3306, dbname, db_user, password, sslmode)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SET SESSION TRANSACTION READ ONLY")
+                cur.execute(wrapped_sql)
+                cols = [d[0] for d in cur.description] if cur.description else []
+                return pd.DataFrame(cur.fetchall(), columns=cols)
+        finally:
+            conn.close()
+
+    if provider == "mssql":
+        conn = _mssql_connect(host, port or 1433, dbname, db_user, password)
+        try:
+            cur = conn.cursor()
+            cur.execute(f"SELECT TOP {int(max_rows)} * FROM ({normalized_sql}) AS nl2sql_res")
+            cols = [d[0] for d in cur.description] if cur.description else []
+            return pd.DataFrame(cur.fetchall(), columns=cols)
+        finally:
+            conn.close()
+
+    if provider == "oracle":
+        conn = _oracle_connect(host, port or 1521, dbname, db_user, password)
+        try:
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM ({normalized_sql}) WHERE ROWNUM <= {int(max_rows)}")
+            cols = [d[0] for d in cur.description] if cur.description else []
+            return pd.DataFrame(cur.fetchall(), columns=cols)
+        finally:
+            conn.close()
+
+    if provider == "clickhouse":
+        cols, rows = _clickhouse_query(host, port or 8443, dbname or "default", db_user or "default", password, wrapped_sql)
+        return pd.DataFrame(rows, columns=cols)
+
+    if provider == "turso":
+        cols, rows = _turso_query(host, password, wrapped_sql)
+        return pd.DataFrame(rows, columns=cols)
+
+    if provider == "cloudflare_d1":
+        cols, rows = _cloudflare_d1_query(str(extra.get("account_id") or ""), dbname, password, wrapped_sql)
+        return pd.DataFrame(rows, columns=cols)
+
+    if provider == "databricks":
+        cols, rows = _databricks_query(host, str(extra.get("http_path") or ""), password, dbname or "hive_metastore", str(extra.get("schema_name") or "default"), wrapped_sql)
+        return pd.DataFrame(rows, columns=cols)
+
+    if provider == "bigquery":
+        cols, rows = _bigquery_query(dbname, password, wrapped_sql)
+        return pd.DataFrame(rows, columns=cols)
+
+    if provider == "duckdb":
+        import duckdb
+
+        conn = duckdb.connect(f"md:{dbname}?motherduck_token={urllib.parse.quote_plus(password)}", read_only=True)
+        try:
+            rel = conn.execute(wrapped_sql)
+            cols = [d[0] for d in rel.description] if rel.description else []
+            return pd.DataFrame(rel.fetchall(), columns=cols)
+        finally:
+            conn.close()
+
+    if provider == "snowflake":
+        conn = _snowflake_connect(host, db_user, password, str(extra.get("warehouse") or ""), dbname, str(extra.get("schema_name") or "PUBLIC"), str(extra.get("role") or ""))
+        try:
+            cur = conn.cursor()
+            cur.execute(wrapped_sql)
+            cols = [d[0] for d in cur.description] if cur.description else []
+            return pd.DataFrame(cur.fetchall(), columns=cols)
+        finally:
+            conn.close()
+
+    raise ValueError(f"Unsupported connector provider: {provider}")
+
+
+def execute_mongodb_readonly(
+    *,
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    password: str,
+    query_json: str,
+    allowed_collections: frozenset[str],
+    max_rows: int = 200,
+) -> pd.DataFrame:
+    """Execute a read-only MongoDB find or aggregation pipeline safely."""
+    spec = json.loads(query_json)
+    coll = str(spec.get("collection") or "")
+    if coll not in allowed_collections:
+        raise ValueError(f"Collection '{coll}' is not permitted.")
+
+    client = _mongo_client(host, port or 27017, db_user, password)
+    try:
+        db = client[dbname]
+        if "pipeline" in spec and isinstance(spec["pipeline"], list):
+            for stage in spec["pipeline"]:
+                if isinstance(stage, dict) and any(k in stage for k in ("$out", "$merge")):
+                    raise ValueError("Write aggregation stages ($out, $merge) are blocked.")
+            pipeline = list(spec["pipeline"]) + [{"$limit": min(int(spec.get("limit") or max_rows), max_rows)}]
+            docs = list(db[coll].aggregate(pipeline))
+        else:
+            filt = spec.get("filter") if isinstance(spec.get("filter"), dict) else {}
+            proj = spec.get("projection") if isinstance(spec.get("projection"), dict) else None
+            limit = min(int(spec.get("limit") or max_rows), max_rows)
+            docs = list(db[coll].find(filt, proj).limit(limit))
+        for d in docs:
+            if "_id" in d:
+                d["_id"] = str(d["_id"])
+        return pd.DataFrame(docs)
+    finally:
+        client.close()

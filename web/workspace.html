@@ -89,6 +89,20 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 .schema-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px}
+.conn-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:14px 0}
+.conn-toolbar input{max-width:280px;padding:8px 12px;font-size:13.5px}
+.conn-cats{display:flex;gap:6px;flex-wrap:wrap}
+.conn-cat-btn{padding:6px 12px;border-radius:999px;border:1px solid var(--border-soft);background:rgba(255,255,255,.04);color:#b4b4bc;font-size:12.5px;cursor:pointer;transition:all .16s}
+.conn-cat-btn:hover{color:#fff;border-color:rgba(255,255,255,.35)}
+.conn-cat-btn.active{background:#fff;color:#111;border-color:#fff;font-weight:500}
+.connector-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:10px;margin:12px 0 4px}
+.connector-card{display:flex;flex-direction:column;gap:6px;text-align:left;padding:13px 14px;border-radius:12px;background:rgba(8,8,12,.86);border:1px solid var(--border-soft);cursor:pointer;transition:border-color .18s,background .18s,transform .14s}
+.connector-card:hover{border-color:rgba(255,255,255,.34);background:rgba(18,18,24,.92)}
+.connector-card.active{border-color:rgba(255,255,255,.88);background:rgba(26,26,34,.96);box-shadow:0 0 0 1px rgba(255,255,255,.22)}
+.connector-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.connector-card-name{font-size:14px;font-weight:600;color:#fff}
+.connector-card-cat{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#8e8e98;background:rgba(255,255,255,.06);padding:2px 7px;border-radius:999px}
+.connector-card-sub{font-size:12px;color:#9a9aa4;line-height:1.4}
 .schema-toolbar input{max-width:300px;padding:8px 11px;font-size:13px}
 .schema-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:12px}
 .schema-card{background:rgba(8,8,11,.88);border:1px solid var(--border-soft);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;user-select:none;-webkit-user-select:none;cursor:default}
@@ -210,40 +224,59 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 
       <div id="cust-tab-connections" class="hidden">
         <div class="panel">
-          <h2 style="font-size:18px;font-weight:500;margin-bottom:6px">Import CSV, Excel (.xlsx), or SQLite (.db)</h2>
-          <p class="muted" style="margin-bottom:14px">Upload a spreadsheet or SQLite snapshot (up to 15 MB) into your private, read-only workspace. Only your account can access it.</p>
+          <div class="row-between">
+            <div>
+              <h2 style="font-size:19px;font-weight:500;margin-bottom:4px">Connect a Data Source</h2>
+              <p class="muted" style="font-size:13.5px">Choose from 19 relational databases, cloud warehouses, edge SQLite, files, or NoSQL. Credentials are encrypted with Fernet.</p>
+            </div>
+            <span class="muted" id="conn-catalog-count" style="font-size:12.5px">19 connectors</span>
+          </div>
+          <div class="conn-toolbar">
+            <input type="text" id="conn-search-input" placeholder="Search 19 connectors..." aria-label="Search connectors">
+            <div class="conn-cats" id="conn-cat-pills">
+              <button type="button" class="conn-cat-btn active" data-cat="all">All</button>
+              <button type="button" class="conn-cat-btn" data-cat="relational">Relational</button>
+              <button type="button" class="conn-cat-btn" data-cat="warehouse">Warehouses</button>
+              <button type="button" class="conn-cat-btn" data-cat="edge">Edge</button>
+              <button type="button" class="conn-cat-btn" data-cat="files">Files &amp; URLs</button>
+              <button type="button" class="conn-cat-btn" data-cat="nosql">NoSQL</button>
+            </div>
+          </div>
+          <div class="connector-grid" id="connector-grid"></div>
+        </div>
+
+        <div class="panel" id="dynamic-connector-panel">
+          <h2 id="dyn-conn-title" style="font-size:18px;font-weight:500;margin-bottom:4px">Connect PostgreSQL</h2>
+          <p id="dyn-conn-sub" class="muted" style="margin-bottom:14px">Enter your connector details below.</p>
+          <div id="conn-feedback" style="margin-bottom:12px"></div>
           <div id="ds-feedback" style="margin-bottom:12px"></div>
-          <form id="form-upload-ds">
+
+          <form id="form-add-conn">
+            <div class="grid-2" id="dyn-conn-fields" style="margin-bottom:14px"></div>
+            <div class="row-between">
+              <button type="button" id="conn-test-btn" class="btn btn-ghost">Test Connection</button>
+              <button type="submit" class="btn btn-solid" id="conn-save-btn">Save &amp; Discover Schema</button>
+            </div>
+          </form>
+
+          <form id="form-upload-ds" class="hidden">
             <div class="grid-2" style="margin-bottom:12px">
               <div><label class="field-label" for="ds-name">Dataset Name (optional)</label><input type="text" id="ds-name" placeholder="Sales Q4 Sheet"></div>
-              <div><label class="field-label" for="ds-file">File (.csv, .xlsx, .db, .sqlite)</label><input type="file" id="ds-file" accept=".csv,.xlsx,.db,.sqlite" required></div>
+              <div><label class="field-label" for="ds-file" id="ds-file-label">File (.csv, .xlsx, .db, .sqlite)</label><input type="file" id="ds-file" accept=".csv,.xlsx,.db,.sqlite" required></div>
             </div>
             <button type="submit" class="btn btn-solid" id="ds-upload-btn">Upload &amp; Discover Tables</button>
           </form>
-        </div>
-        <div id="ds-list"></div>
 
-        <div class="panel">
-          <h2 style="font-size:18px;font-weight:500;margin-bottom:6px">Connect PostgreSQL or Supabase</h2>
-          <p class="muted" style="margin-bottom:14px">Use a read-only database user. Private/local IPs are blocked (SSRF guard) and passwords are encrypted with Fernet.</p>
-          <div id="conn-feedback" style="margin-bottom:12px"></div>
-          <form id="form-add-conn">
+          <form id="form-import-url" class="hidden">
             <div class="grid-2" style="margin-bottom:12px">
-              <div><label class="field-label">Connection Name</label><input type="text" id="c-name" required placeholder="Analytics DB"></div>
-              <div><label class="field-label">Provider</label><select id="c-provider"><option value="postgresql">postgresql</option><option value="supabase">supabase</option></select></div>
-              <div><label class="field-label">Host</label><input type="text" id="c-host" required placeholder="db.example.com"></div>
-              <div><label class="field-label">Port</label><input type="number" id="c-port" value="5432" min="1" max="65535" required></div>
-              <div><label class="field-label">Database Name</label><input type="text" id="c-dbname" value="postgres" required></div>
-              <div><label class="field-label">Read-Only Username</label><input type="text" id="c-user" required placeholder="readonly_user"></div>
-              <div><label class="field-label">Password</label><input type="password" id="c-pass" required></div>
-              <div><label class="field-label">SSL Mode</label><select id="c-ssl"><option value="require">require</option><option value="verify-ca">verify-ca</option><option value="verify-full">verify-full</option></select></div>
+              <div><label class="field-label" for="url-ds-name">Dataset Name (optional)</label><input type="text" id="url-ds-name" placeholder="Q4 Revenue Sheet"></div>
+              <div><label class="field-label" for="url-ds-link">Public Google Sheet or CSV URL (https://)</label><input type="url" id="url-ds-link" required placeholder="https://docs.google.com/spreadsheets/d/..."></div>
             </div>
-            <div class="row-between">
-              <button type="button" id="conn-test-btn" class="btn btn-ghost">Test Connection</button>
-              <button type="submit" class="btn btn-solid">Save &amp; Discover Schema</button>
-            </div>
+            <button type="submit" class="btn btn-solid" id="url-import-btn">Import Sheet / CSV</button>
           </form>
         </div>
+
+        <div id="ds-list"></div>
         <div id="conn-list"></div>
       </div>
 
@@ -927,7 +960,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       }
 
       if(state.user.role !== "demo"){
-        Promise.all([loadConnections(), loadDatasets()]);
+        Promise.all([loadConnectorsCatalog(), loadConnections(), loadDatasets()]);
         var savedTab = sessionStorage.getItem("nl2sql_ws_tab");
         if(savedTab){
           var tabBtn = document.querySelector('[data-cust-tab="' + savedTab + '"]');
@@ -998,31 +1031,138 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     });
   });
 
+  var connectorState = { catalog: [], activeId: "postgresql", category: "all", query: "" };
+
+  function renderConnectorGrid(){
+    var grid = document.getElementById("connector-grid");
+    if(!grid) return;
+    var q = (connectorState.query || "").trim().toLowerCase();
+    var cat = connectorState.category || "all";
+    var items = (connectorState.catalog || []).filter(function(c){
+      if(cat !== "all" && c.category !== cat) return false;
+      if(q && (c.name + " " + c.subtitle + " " + c.category).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+    var countEl = document.getElementById("conn-catalog-count");
+    if(countEl) countEl.textContent = items.length + " of " + (connectorState.catalog || []).length + " connectors";
+    grid.innerHTML = "";
+    items.forEach(function(c){
+      var card = document.createElement("button");
+      card.type = "button";
+      card.className = "connector-card" + (c.id === connectorState.activeId ? " active" : "");
+      card.innerHTML = '<div class="connector-card-top"><span class="connector-card-name">'+esc(c.name)+'</span><span class="connector-card-cat">'+esc(c.category)+'</span></div>' +
+        '<div class="connector-card-sub">'+esc(c.subtitle)+'</div>';
+      card.addEventListener("click", function(){
+        connectorState.activeId = c.id;
+        renderConnectorGrid();
+        renderConnectorForm();
+      });
+      grid.appendChild(card);
+    });
+    if(!items.length){
+      grid.innerHTML = '<p class="muted" style="grid-column:1/-1">No connectors match your search.</p>';
+    }
+  }
+
+  function renderConnectorForm(){
+    var c = (connectorState.catalog || []).find(function(x){ return x.id === connectorState.activeId; });
+    if(!c) return;
+    document.getElementById("dyn-conn-title").textContent = "Connect " + c.name;
+    document.getElementById("dyn-conn-sub").textContent = c.subtitle + " — Credentials are encrypted server-side with Fernet.";
+    document.getElementById("conn-feedback").innerHTML = "";
+    document.getElementById("ds-feedback").innerHTML = "";
+
+    var formRemote = document.getElementById("form-add-conn");
+    var formUpload = document.getElementById("form-upload-ds");
+    var formUrl = document.getElementById("form-import-url");
+    formRemote.classList.toggle("hidden", c.kind !== "remote");
+    formUpload.classList.toggle("hidden", c.kind !== "upload");
+    formUrl.classList.toggle("hidden", c.kind !== "url_import");
+
+    if(c.kind === "upload"){
+      var fInput = document.getElementById("ds-file");
+      var fLbl = document.getElementById("ds-file-label");
+      fInput.accept = c.accept || ".csv,.xlsx,.db,.sqlite";
+      fLbl.textContent = "File (" + (c.accept || ".csv, .xlsx") + ")";
+      return;
+    }
+    if(c.kind !== "remote") return;
+
+    var container = document.getElementById("dyn-conn-fields");
+    container.innerHTML = "";
+    (c.fields || []).forEach(function(f){
+      var wrap = document.createElement("div");
+      if(f.type === "textarea") wrap.style.gridColumn = "1 / -1";
+      var reqAttr = f.required ? " required" : "";
+      var valAttr = f.default !== undefined ? ' value="'+esc(f.default)+'"' : "";
+      var phAttr = f.placeholder ? ' placeholder="'+esc(f.placeholder)+'"' : "";
+      var ctrl = "";
+      if(f.type === "select"){
+        ctrl = '<select data-ckey="'+esc(f.key)+'">' + (f.options || []).map(function(opt){
+          return '<option value="'+esc(opt)+'"'+(opt === f.default ? " selected" : "")+'>'+esc(opt)+'</option>';
+        }).join("") + '</select>';
+      } else if(f.type === "textarea"){
+        ctrl = '<textarea data-ckey="'+esc(f.key)+'" style="min-height:84px"'+reqAttr+phAttr+'></textarea>';
+      } else if(f.type === "number"){
+        ctrl = '<input type="number" data-ckey="'+esc(f.key)+'" min="1" max="65535"'+reqAttr+valAttr+phAttr+'>';
+      } else {
+        ctrl = '<input type="'+esc(f.type || "text")+'" data-ckey="'+esc(f.key)+'"'+reqAttr+valAttr+phAttr+'>';
+      }
+      wrap.innerHTML = '<label class="field-label">'+esc(f.label)+'</label>' + ctrl;
+      container.appendChild(wrap);
+    });
+  }
+
+  async function loadConnectorsCatalog(){
+    var res = await api("/api/connectors");
+    if(!res.ok) return;
+    connectorState.catalog = res.data.connectors || [];
+    renderConnectorGrid();
+    renderConnectorForm();
+  }
+
+  var connSearch = document.getElementById("conn-search-input");
+  if(connSearch){
+    connSearch.addEventListener("input", function(){
+      connectorState.query = connSearch.value;
+      renderConnectorGrid();
+    });
+  }
+  document.querySelectorAll("#conn-cat-pills .conn-cat-btn").forEach(function(b){
+    b.addEventListener("click", function(){
+      document.querySelectorAll("#conn-cat-pills .conn-cat-btn").forEach(function(x){ x.classList.toggle("active", x===b); });
+      connectorState.category = b.dataset.cat;
+      renderConnectorGrid();
+    });
+  });
+
   function readConnPayload(){
-    return {
-      name: document.getElementById("c-name").value,
-      provider: document.getElementById("c-provider").value,
-      host: document.getElementById("c-host").value,
-      port: Number(document.getElementById("c-port").value),
-      dbname: document.getElementById("c-dbname").value,
-      db_user: document.getElementById("c-user").value,
-      password: document.getElementById("c-pass").value,
-      sslmode: document.getElementById("c-ssl").value
-    };
+    var payload = { provider: connectorState.activeId };
+    document.querySelectorAll("#dyn-conn-fields [data-ckey]").forEach(function(el){
+      var k = el.dataset.ckey;
+      payload[k] = el.type === "number" ? Number(el.value || 0) : el.value;
+    });
+    return payload;
   }
   document.getElementById("conn-test-btn").addEventListener("click", async function(){
     var fb = document.getElementById("conn-feedback"); fb.innerHTML = "";
-    var res = await api("/api/connections/test", {method:"POST", body: JSON.stringify(readConnPayload())});
-    fb.innerHTML = res.ok
-      ? '<div class="ok-box">'+esc(res.data.message)+'</div>'
-      : '<div class="error-box">'+esc(res.data.error || "Connection test failed.")+'</div>';
+    var btn = document.getElementById("conn-test-btn");
+    btn.disabled = true; btn.textContent = "Testing...";
+    try{
+      var res = await api("/api/connections/test", {method:"POST", body: JSON.stringify(readConnPayload())});
+      fb.innerHTML = res.ok
+        ? '<div class="ok-box">'+esc(res.data.message)+'</div>'
+        : '<div class="error-box">'+esc(res.data.error || "Connection test failed.")+'</div>';
+    } finally {
+      btn.disabled = false; btn.textContent = "Test Connection";
+    }
   });
   document.getElementById("form-upload-ds").addEventListener("submit", async function(e){
     e.preventDefault();
     var fb = document.getElementById("ds-feedback"); fb.innerHTML = "";
     var fileInput = document.getElementById("ds-file");
     var file = fileInput.files && fileInput.files[0];
-    if(!file){ fb.innerHTML = '<div class="error-box">Choose a .csv, .xlsx, .db, or .sqlite file first.</div>'; return; }
+    if(!file){ fb.innerHTML = '<div class="error-box">Choose a supported file first.</div>'; return; }
     var btn = document.getElementById("ds-upload-btn");
     btn.disabled = true; btn.textContent = "Uploading...";
     try{
@@ -1053,14 +1193,47 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     }
   });
 
+  document.getElementById("form-import-url").addEventListener("submit", async function(e){
+    e.preventDefault();
+    var fb = document.getElementById("ds-feedback"); fb.innerHTML = "";
+    var btn = document.getElementById("url-import-btn");
+    btn.disabled = true; btn.textContent = "Importing...";
+    try{
+      var res = await api("/api/datasets/import-url", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("url-ds-name").value,
+          url: document.getElementById("url-ds-link").value
+        })
+      });
+      if(!res.ok){
+        fb.innerHTML = '<div class="error-box">'+esc(res.data.error || "Import failed.")+'</div>';
+        return;
+      }
+      document.getElementById("url-ds-name").value = "";
+      document.getElementById("url-ds-link").value = "";
+      fb.innerHTML = '<div class="ok-box">Imported '+esc(res.data.dataset.name)+' ('+(res.data.dataset.tables || []).join(", ")+').</div>';
+      loadDatasets();
+    } finally {
+      btn.disabled = false; btn.textContent = "Import Sheet / CSV";
+    }
+  });
+
   document.getElementById("form-add-conn").addEventListener("submit", async function(e){
     e.preventDefault();
     var fb = document.getElementById("conn-feedback"); fb.innerHTML = "";
-    var res = await api("/api/connections", {method:"POST", body: JSON.stringify(readConnPayload())});
-    if(!res.ok){ fb.innerHTML = '<div class="error-box">'+esc(res.data.error || "Save failed.")+"</div>"; return; }
-    document.getElementById("c-pass").value = "";
-    fb.innerHTML = '<div class="ok-box">Connection saved and schema discovered.</div>';
-    loadConnections();
+    var btn = document.getElementById("conn-save-btn");
+    btn.disabled = true; btn.textContent = "Connecting...";
+    try{
+      var res = await api("/api/connections", {method:"POST", body: JSON.stringify(readConnPayload())});
+      if(!res.ok){ fb.innerHTML = '<div class="error-box">'+esc(res.data.error || "Save failed.")+"</div>"; return; }
+      var pwEl = document.querySelector('#dyn-conn-fields [data-ckey="password"]');
+      if(pwEl) pwEl.value = "";
+      fb.innerHTML = '<div class="ok-box">Connection saved and schema discovered.</div>';
+      loadConnections();
+    } finally {
+      btn.disabled = false; btn.textContent = "Save & Discover Schema";
+    }
   });
 
   init();

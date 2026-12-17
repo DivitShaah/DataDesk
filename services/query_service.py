@@ -130,7 +130,7 @@ def process_intelligent_question(
     if _DESTRUCTIVE_INTENT_RE.search(question):
         return {"status": "blocked", "language": detect_language(question)}
 
-    sql_dialect = "sqlite" if dialect.lower() == "sqlite" else "postgres"
+    sql_dialect = "postgres" if dialect.lower() in ("postgresql", "postgres") else dialect.lower()
 
     try:
         plan = generate_ai_plan(

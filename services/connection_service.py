@@ -14,6 +14,15 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Engine
 
 from services.auth_service import write_audit_log
+from services.connectors import (
+    CONNECTOR_BY_ID,
+    POSTGRES_WIRE_PROVIDERS,
+    REMOTE_PROVIDERS,
+    discover_connector_schema,
+    pack_connector_secret,
+    test_connector_connection,
+    unpack_connector_secret,
+)
 from services.security import (
     SSRFValidationError,
     decrypt_secret,
@@ -23,8 +32,8 @@ from services.security import (
 )
 from services.supabase_client import create_service_client
 
-ALLOWED_PROVIDERS = frozenset({"postgresql", "supabase"})
-ALLOWED_SSLMODES = frozenset({"require", "verify-ca", "verify-full"})
+ALLOWED_PROVIDERS = REMOTE_PROVIDERS
+ALLOWED_SSLMODES = frozenset({"require", "verify-ca", "verify-full", "preferred"})
 MAX_TABLES_IN_PROMPT = 40
 MAX_COLUMNS_PER_TABLE_IN_PROMPT = 30
 
@@ -77,16 +86,36 @@ def validate_connection_inputs(
 
     cleaned_provider = (provider or "postgresql").strip().lower()
     if cleaned_provider not in ALLOWED_PROVIDERS:
-        raise ConnectionServiceError("Provider must be PostgreSQL or Supabase.")
+        raise ConnectionServiceError(f"Unsupported provider: {cleaned_provider}")
+
+    meta = CONNECTOR_BY_ID.get(cleaned_provider) or {}
+    default_port = int(meta.get("default_port") or 5432)
 
     cleaned_host = (host or "").strip()
-    try:
-        validate_remote_host_ssrf(cleaned_host)
-    except SSRFValidationError as exc:
-        raise ConnectionServiceError(str(exc)) from exc
+    if cleaned_provider == "bigquery" and not cleaned_host:
+        cleaned_host = "bigquery.googleapis.com"
+    elif cleaned_provider == "duckdb" and not cleaned_host:
+        cleaned_host = "api.motherduck.com"
+    elif cleaned_provider == "cloudflare_d1" and not cleaned_host:
+        cleaned_host = "api.cloudflare.com"
+
+    # SSRF validation for network hostnames (skip account-ID / SRV-only cloud providers)
+    if cleaned_provider not in ("snowflake", "bigquery", "duckdb", "cloudflare_d1"):
+        host_to_check = cleaned_host
+        if "://" in host_to_check:
+            import urllib.parse as _up
+
+            host_to_check = (_up.urlparse(host_to_check).hostname or "").strip()
+        if not (cleaned_provider == "mongodb" and host_to_check.endswith(".mongodb.net")):
+            try:
+                validate_remote_host_ssrf(host_to_check)
+            except SSRFValidationError as exc:
+                raise ConnectionServiceError(str(exc)) from exc
+    elif not cleaned_host:
+        raise ConnectionServiceError("Host / Account identifier is required.")
 
     try:
-        port_int = int(port)
+        port_int = int(port) if port not in (None, "", 0) else default_port
     except (TypeError, ValueError) as exc:
         raise ConnectionServiceError("Port must be a number between 1 and 65535.") from exc
     if not 1 <= port_int <= 65535:
@@ -94,16 +123,18 @@ def validate_connection_inputs(
 
     cleaned_dbname = (dbname or "").strip()
     if not cleaned_dbname or len(cleaned_dbname) > 120:
-        raise ConnectionServiceError("Database name is required.")
+        raise ConnectionServiceError("Database / Project name is required.")
 
     cleaned_user = (db_user or "").strip()
+    if not cleaned_user and cleaned_provider in ("bigquery", "databricks", "duckdb", "turso", "cloudflare_d1"):
+        cleaned_user = "-"
     if not cleaned_user or len(cleaned_user) > 120:
         raise ConnectionServiceError("Database username is required.")
 
     cleaned_ssl = (sslmode or "require").strip().lower()
     if cleaned_ssl not in ALLOWED_SSLMODES:
         raise ConnectionServiceError(
-            "SSL mode must be one of: require, verify-ca, verify-full."
+            "SSL mode must be one of: require, verify-ca, verify-full, preferred."
         )
 
     return {
@@ -219,30 +250,53 @@ def dispose_tenant_engines(user_id: str, connection_id: str | None = None) -> in
 
 def test_postgres_connection(
     *,
-    host: str,
-    port: int,
-    dbname: str,
-    db_user: str,
-    password: str,
+    provider: str = "postgresql",
+    host: str = "",
+    port: int = 5432,
+    dbname: str = "",
+    db_user: str = "",
+    password: str = "",
     sslmode: str = "require",
+    extra: dict[str, Any] | None = None,
 ) -> None:
-    """Verify live read-only connectivity (`SELECT 1`) and dispose temporary engine."""
-    validate_connection_inputs(
+    """Verify live read-only connectivity (`SELECT 1` or ping) for any remote provider."""
+    validated = validate_connection_inputs(
         name="connection-test",
-        provider="postgresql",
+        provider=provider,
         host=host,
         port=port,
         dbname=dbname,
         db_user=db_user,
         sslmode=sslmode,
     )
+    if validated["provider"] not in POSTGRES_WIRE_PROVIDERS:
+        try:
+            test_connector_connection(
+                provider=validated["provider"],
+                host=validated["host"],
+                port=validated["port"],
+                dbname=validated["dbname"],
+                db_user=validated["db_user"],
+                password=password,
+                sslmode=validated["sslmode"],
+                extra=extra,
+            )
+            return
+        except ConnectionServiceError:
+            raise
+        except Exception as exc:
+            logger.warning("Connector test failed (%s): %s", validated["provider"], exc.__class__.__name__)
+            raise ConnectionServiceError(
+                f"Could not connect to {validated['provider']}. Verify host, credentials, and network access."
+            ) from exc
+
     engine = build_customer_postgres_engine(
-        host=host,
-        port=port,
-        dbname=dbname,
-        db_user=db_user,
+        host=validated["host"],
+        port=validated["port"],
+        dbname=validated["dbname"],
+        db_user=validated["db_user"],
         password=password,
-        sslmode=sslmode,
+        sslmode=validated["sslmode"],
     )
     try:
         with engine.connect() as conn:
@@ -356,17 +410,18 @@ def save_user_connection(
     user_email: str,
     name: str,
     provider: str,
-    host: str,
-    port: int,
-    dbname: str,
-    db_user: str,
-    password: str,
+    host: str = "",
+    port: int = 0,
+    dbname: str = "",
+    db_user: str = "",
+    password: str = "",
     sslmode: str = "require",
+    extra: dict[str, Any] | None = None,
     discover_schema: bool = True,
     encryption_key: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> ConnectionSummary:
-    """Validate, encrypt password, test connectivity, discover schema, and save connection."""
+    """Validate, encrypt credentials, test connectivity, discover schema, and save connection."""
     validated = validate_connection_inputs(
         name=name,
         provider=provider,
@@ -377,9 +432,10 @@ def save_user_connection(
         sslmode=sslmode,
     )
     if not password:
-        raise ConnectionServiceError("Database password is required.")
+        raise ConnectionServiceError("Database password or API token is required.")
 
-    encrypted = encrypt_secret(password, encryption_key=encryption_key)
+    packed_secret = pack_connector_secret(password, extra)
+    encrypted = encrypt_secret(packed_secret, encryption_key=encryption_key)
 
     schema_map: dict[str, list[dict[str, str]]] = {}
     selected: list[str] = []
@@ -387,31 +443,57 @@ def save_user_connection(
     tested_at: str | None = None
 
     if discover_schema:
-        engine = build_customer_postgres_engine(
-            host=validated["host"],
-            port=validated["port"],
-            dbname=validated["dbname"],
-            db_user=validated["db_user"],
-            password=password,
-            sslmode=validated["sslmode"],
-        )
-        try:
-            schema_map = discover_public_schema(engine)
-            selected = list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
-            status = "ok"
-            tested_at = datetime.now(timezone.utc).isoformat()
-        except Exception as exc:
-            logger.warning(
-                "Schema discovery failed during save for user_id=%s host=%s: %s",
-                user_id,
-                mask_host(validated["host"]),
-                exc.__class__.__name__,
+        if validated["provider"] in POSTGRES_WIRE_PROVIDERS:
+            engine = build_customer_postgres_engine(
+                host=validated["host"],
+                port=validated["port"],
+                dbname=validated["dbname"],
+                db_user=validated["db_user"],
+                password=password,
+                sslmode=validated["sslmode"],
             )
-            raise ConnectionServiceError(
-                "Could not connect or inspect schema on that database. Verify credentials and SSL settings."
-            ) from exc
-        finally:
-            engine.dispose()
+            try:
+                schema_map = discover_public_schema(engine)
+                selected = list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
+                status = "ok"
+                tested_at = datetime.now(timezone.utc).isoformat()
+            except Exception as exc:
+                logger.warning(
+                    "Schema discovery failed during save for user_id=%s host=%s: %s",
+                    user_id,
+                    mask_host(validated["host"]),
+                    exc.__class__.__name__,
+                )
+                raise ConnectionServiceError(
+                    "Could not connect or inspect schema on that database. Verify credentials and SSL settings."
+                ) from exc
+            finally:
+                engine.dispose()
+        else:
+            try:
+                schema_map = discover_connector_schema(
+                    provider=validated["provider"],
+                    host=validated["host"],
+                    port=validated["port"],
+                    dbname=validated["dbname"],
+                    db_user=validated["db_user"],
+                    password=password,
+                    sslmode=validated["sslmode"],
+                    extra=extra,
+                )
+                selected = list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
+                status = "ok"
+                tested_at = datetime.now(timezone.utc).isoformat()
+            except Exception as exc:
+                logger.warning(
+                    "Schema discovery failed (%s) for user_id=%s: %s",
+                    validated["provider"],
+                    user_id,
+                    exc.__class__.__name__,
+                )
+                raise ConnectionServiceError(
+                    f"Could not connect or inspect schema on {validated['provider']}. Verify credentials and access."
+                ) from exc
 
     payload = {
         "user_id": user_id,
@@ -482,19 +564,34 @@ def refresh_connection_schema(
         raise ConnectionServiceError("Database connection not found.")
 
     row = rows[0]
-    engine = get_tenant_engine(
-        user_id=user_id,
-        connection_id=str(row["id"]),
-        host=str(row["host"]),
-        port=int(row["port"]),
-        dbname=str(row["dbname"]),
-        db_user=str(row["db_user"]),
-        encrypted_password=str(row["encrypted_password"]),
-        sslmode=str(row.get("sslmode", "require")),
-        encryption_key=encryption_key,
-    )
+    provider = str(row.get("provider") or "postgresql").lower()
     try:
-        schema_map = discover_public_schema(engine)
+        if provider in POSTGRES_WIRE_PROVIDERS:
+            engine = get_tenant_engine(
+                user_id=user_id,
+                connection_id=str(row["id"]),
+                host=str(row["host"]),
+                port=int(row["port"]),
+                dbname=str(row["dbname"]),
+                db_user=str(row["db_user"]),
+                encrypted_password=str(row["encrypted_password"]),
+                sslmode=str(row.get("sslmode", "require")),
+                encryption_key=encryption_key,
+            )
+            schema_map = discover_public_schema(engine)
+        else:
+            raw_secret = decrypt_secret(str(row["encrypted_password"]), encryption_key=encryption_key)
+            secret, extra = unpack_connector_secret(raw_secret)
+            schema_map = discover_connector_schema(
+                provider=provider,
+                host=str(row["host"]),
+                port=int(row["port"]),
+                dbname=str(row["dbname"]),
+                db_user=str(row["db_user"]),
+                password=secret,
+                sslmode=str(row.get("sslmode", "require")),
+                extra=extra,
+            )
         existing_selected = [
             t for t in (row.get("selected_tables") or []) if t in schema_map
         ]
@@ -579,6 +676,46 @@ def get_owned_connection_engine(
         encryption_key=encryption_key,
     )
     return _row_to_summary(row), engine
+
+
+def get_owned_connection_context(
+    *,
+    user_id: str,
+    connection_id: str,
+    encryption_key: str | None = None,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> tuple[ConnectionSummary, Engine | None, str, dict[str, Any]]:
+    """Fetch any owned connection (Postgres-wire or non-Postgres connector) for querying."""
+    client = service_client_factory()
+    response = (
+        client.table("user_connections")
+        .select("*")
+        .eq("id", connection_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(response, "data", None) or []
+    if not rows:
+        raise ConnectionServiceError("Database connection not found or access denied.")
+    row = rows[0]
+    summary = _row_to_summary(row)
+    if summary.provider in POSTGRES_WIRE_PROVIDERS:
+        engine = get_tenant_engine(
+            user_id=user_id,
+            connection_id=summary.id,
+            host=summary.host,
+            port=summary.port,
+            dbname=summary.dbname,
+            db_user=summary.db_user,
+            encrypted_password=str(row["encrypted_password"]),
+            sslmode=summary.sslmode,
+            encryption_key=encryption_key,
+        )
+        return summary, engine, "", {}
+    raw_secret = decrypt_secret(str(row["encrypted_password"]), encryption_key=encryption_key)
+    secret, extra = unpack_connector_secret(raw_secret)
+    return summary, None, secret, extra
 
 
 def delete_user_connection(

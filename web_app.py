@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime
 import decimal
+import json
 import logging
 import uuid
 from functools import lru_cache
@@ -53,6 +54,7 @@ from services.connection_service import (
     ConnectionServiceError,
     delete_user_connection,
     format_schema_for_prompt,
+    get_owned_connection_context,
     get_owned_connection_engine,
     list_user_connections,
     refresh_connection_schema,
@@ -60,11 +62,19 @@ from services.connection_service import (
     test_postgres_connection,
     update_selected_tables,
 )
+from services.connectors import (
+    CONNECTOR_BY_ID,
+    CONNECTOR_CATALOG,
+    POSTGRES_WIRE_PROVIDERS,
+    execute_connector_readonly_query,
+    execute_mongodb_readonly,
+)
 from services.dataset_service import (
     DatasetServiceError,
     delete_user_dataset,
     execute_readonly_sqlite_query,
     get_owned_dataset_context,
+    import_url_dataset,
     list_user_datasets,
     upload_user_dataset,
 )
@@ -619,6 +629,10 @@ async def api_presentation_query(request: Request) -> JSONResponse:
     return JSONResponse(serialized, background=bg_task)
 
 
+async def api_connectors_catalog(_request: Request) -> JSONResponse:
+    return JSONResponse({"connectors": CONNECTOR_CATALOG})
+
+
 async def api_connections_list(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
@@ -659,16 +673,19 @@ async def api_connections_test(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
     body = await request.json()
+    extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
     try:
         test_postgres_connection(
+            provider=str(body.get("provider") or "postgresql"),
             host=str(body.get("host") or ""),
-            port=int(body.get("port") or 5432),
+            port=int(body.get("port") or 0),
             dbname=str(body.get("dbname") or ""),
             db_user=str(body.get("db_user") or ""),
             password=str(body.get("password") or ""),
             sslmode=str(body.get("sslmode") or "require"),
+            extra=extra,
         )
-        return JSONResponse({"status": "ok", "message": "Connection test passed (SELECT 1)."})
+        return JSONResponse({"status": "ok", "message": "Connection test passed."})
     except (ConnectionServiceError, ValueError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -683,6 +700,7 @@ async def api_connections_create(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
     body = await request.json()
+    extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
     try:
         summary = save_user_connection(
             user_id=user.user_id,
@@ -690,11 +708,12 @@ async def api_connections_create(request: Request) -> JSONResponse:
             name=str(body.get("name") or ""),
             provider=str(body.get("provider") or "postgresql"),
             host=str(body.get("host") or ""),
-            port=int(body.get("port") or 5432),
+            port=int(body.get("port") or 0),
             dbname=str(body.get("dbname") or ""),
             db_user=str(body.get("db_user") or ""),
             password=str(body.get("password") or ""),
             sslmode=str(body.get("sslmode") or "require"),
+            extra=extra,
             discover_schema=True,
         )
         return JSONResponse(
@@ -792,7 +811,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
     question = str(body.get("question") or "")
 
     try:
-        summary, engine = get_owned_connection_engine(
+        summary, engine, secret, extra = get_owned_connection_context(
             user_id=user.user_id,
             connection_id=conn_id,
         )
@@ -801,13 +820,69 @@ async def api_connections_query(request: Request) -> JSONResponse:
 
     permitted = summary.selected_tables or list(summary.cached_schema.keys())
     schema_prompt = format_schema_for_prompt(summary.cached_schema, permitted)
-    outcome = process_custom_postgres_question(
-        question,
-        lambda: engine,
-        schema_text=schema_prompt,
-        allowed_tables=frozenset(permitted),
-        max_rows=MAX_RETURNED_ROWS,
-    )
+    meta = CONNECTOR_BY_ID.get(summary.provider) or {}
+    dialect = str(meta.get("dialect") or "postgres")
+
+    if summary.provider in POSTGRES_WIRE_PROVIDERS and engine is not None:
+        outcome = process_intelligent_question(
+            question,
+            lambda: engine,
+            schema_text=schema_prompt,
+            allowed_tables=frozenset(permitted),
+            dialect=dialect,
+            max_rows=MAX_RETURNED_ROWS,
+        )
+    elif summary.provider == "mongodb":
+        from backend import complete_chat_with_fallback
+        from services.ai_intelligence import compute_aggregate_summary_stats, _offline_aggregate_summary
+        try:
+            sys_p = (
+                "You translate natural-language questions into read-only MongoDB JSON queries.\n"
+                f"{schema_prompt}\n"
+                'Reply with JSON only: {"collection": "...", "filter": {}, "limit": 50, "explanation": "..."}'
+                ' or {"collection": "...", "pipeline": [...], "explanation": "..."}. Never use $out or $merge.'
+            )
+            raw = complete_chat_with_fallback(sys_p, question, temperature=0.0)
+            spec = json.loads(raw)
+            df = execute_mongodb_readonly(
+                host=summary.host, port=summary.port, dbname=summary.dbname,
+                db_user=summary.db_user, password=secret, query_json=json.dumps(spec),
+                allowed_collections=frozenset(permitted), max_rows=MAX_RETURNED_ROWS,
+            )
+            outcome = {
+                "status": "ok",
+                "language": "en",
+                "sql": json.dumps({k: v for k, v in spec.items() if k != "explanation"}, indent=2),
+                "explanation": str(spec.get("explanation") or "Read-only MongoDB query executed."),
+                "summary": _offline_aggregate_summary(compute_aggregate_summary_stats(df), "en"),
+                "df": df,
+            }
+        except Exception as exc:
+            logger.warning("MongoDB query failed: %s", exc.__class__.__name__)
+            outcome = {"status": "sql_error", "language": "en"}
+    else:
+        allowed_frozenset = frozenset(permitted)
+        outcome = process_intelligent_question(
+            question,
+            lambda: None,
+            schema_text=schema_prompt,
+            allowed_tables=allowed_frozenset,
+            dialect=dialect,
+            executor_fn=lambda _eng, sql_q, _params, max_rows=MAX_RETURNED_ROWS: execute_connector_readonly_query(
+                provider=summary.provider,
+                host=summary.host,
+                port=summary.port,
+                dbname=summary.dbname,
+                db_user=summary.db_user,
+                password=secret,
+                sslmode=summary.sslmode,
+                extra=extra,
+                sql=sql_q,
+                allowed_tables=allowed_frozenset,
+                max_rows=max_rows,
+            ),
+            max_rows=MAX_RETURNED_ROWS,
+        )
     serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
@@ -861,6 +936,26 @@ async def api_datasets_upload(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception:
         return JSONResponse({"error": "Invalid uploaded file payload."}, status_code=400)
+
+
+async def api_datasets_import_url(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="ds_url")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    body = await request.json()
+    try:
+        record = import_url_dataset(
+            user.user_id,
+            str(body.get("url") or ""),
+            dataset_name=str(body.get("name") or ""),
+        )
+        return JSONResponse({"dataset": record})
+    except DatasetServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def api_datasets_delete(request: Request) -> JSONResponse:
@@ -993,6 +1088,7 @@ routes = [
     Route("/api/auth/oauth/{provider}", api_auth_oauth_start, methods=["GET"]),
     Route("/api/workspace/history", api_workspace_history, methods=["GET"]),
     Route("/api/workspace/presentation/query", api_presentation_query, methods=["POST"]),
+    Route("/api/connectors", api_connectors_catalog, methods=["GET"]),
     Route("/api/connections", api_connections_list, methods=["GET"]),
     Route("/api/connections/test", api_connections_test, methods=["POST"]),
     Route("/api/connections", api_connections_create, methods=["POST"]),
@@ -1002,6 +1098,7 @@ routes = [
     Route("/api/connections/{conn_id}/query", api_connections_query, methods=["POST"]),
     Route("/api/datasets", api_datasets_list, methods=["GET"]),
     Route("/api/datasets/upload", api_datasets_upload, methods=["POST"]),
+    Route("/api/datasets/import-url", api_datasets_import_url, methods=["POST"]),
     Route("/api/datasets/{dataset_id}", api_datasets_delete, methods=["DELETE"]),
     Route("/api/datasets/{dataset_id}/query", api_datasets_query, methods=["POST"]),
     Route("/api/admin/overview", api_admin_overview, methods=["GET"]),

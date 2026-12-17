@@ -22,7 +22,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 USER_DATASETS_DIR = BASE_DIR / "data" / "user_datasets"
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 MAX_IMPORT_ROWS = 50_000
-ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".db", ".sqlite"}
+ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".db", ".sqlite", ".json", ".ndjson", ".parquet"}
 
 
 class DatasetServiceError(RuntimeError):
@@ -171,6 +171,47 @@ def upload_user_dataset(
             if not wrote_any:
                 raise DatasetServiceError("Excel workbook sheets contain no columns.")
 
+        elif ext in (".json", ".ndjson"):
+            df = pd.read_json(io.BytesIO(raw_bytes), lines=(ext == ".ndjson"))
+            if len(df) > MAX_IMPORT_ROWS:
+                df = df.head(MAX_IMPORT_ROWS)
+            if df.empty and len(df.columns) == 0:
+                raise DatasetServiceError("JSON file contains no columns.")
+            for col in df.columns:
+                if df[col].apply(lambda v: isinstance(v, (dict, list))).any():
+                    df[col] = df[col].apply(lambda v: json.dumps(v) if isinstance(v, (dict, list)) else v)
+            df.columns = _dedupe_names([str(c) for c in df.columns], fallback="col")
+            table_name = _sanitize_identifier(stem, fallback="json_table")
+            conn = sqlite3.connect(str(db_path))
+            try:
+                df.to_sql(table_name, conn, if_exists="replace", index=False)
+                conn.commit()
+            finally:
+                conn.close()
+
+        elif ext == ".parquet":
+            import duckdb
+            import tempfile
+
+            with tempfile.NamedTemporaryFile(suffix=".parquet", delete=True) as tmp_pq:
+                tmp_pq.write(raw_bytes)
+                tmp_pq.flush()
+                dcon = duckdb.connect(":memory:")
+                try:
+                    df = dcon.execute(f"SELECT * FROM read_parquet(?) LIMIT {MAX_IMPORT_ROWS}", [tmp_pq.name]).fetchdf()
+                finally:
+                    dcon.close()
+            if len(df.columns) == 0:
+                raise DatasetServiceError("Parquet file contains no columns.")
+            df.columns = _dedupe_names([str(c) for c in df.columns], fallback="col")
+            table_name = _sanitize_identifier(stem, fallback="parquet_table")
+            conn = sqlite3.connect(str(db_path))
+            try:
+                df.to_sql(table_name, conn, if_exists="replace", index=False)
+                conn.commit()
+            finally:
+                conn.close()
+
         else:
             if not raw_bytes.startswith(b"SQLite format 3\x00"):
                 raise DatasetServiceError("Invalid SQLite file header.")
@@ -279,3 +320,43 @@ def get_owned_dataset_context(
         return create_readonly_sqlite_engine(db_path)
 
     return _engine_factory, schema_text, allowed_tables
+
+
+def import_url_dataset(
+    user_id: str,
+    url: str,
+    dataset_name: str = "",
+) -> dict[str, Any]:
+    """Download a public Google Sheet or remote CSV URL (SSRF-checked) into a private SQLite DB."""
+    import urllib.parse
+    import urllib.request
+    from services.security import SSRFValidationError, validate_remote_host_ssrf
+
+    cleaned_url = (url or "").strip()
+    parsed = urllib.parse.urlparse(cleaned_url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise DatasetServiceError("Enter a valid https:// Google Sheets or CSV URL.")
+
+    try:
+        validate_remote_host_ssrf(parsed.hostname)
+    except SSRFValidationError as exc:
+        raise DatasetServiceError(str(exc)) from exc
+
+    # Convert standard Google Sheets link -> CSV export link automatically
+    sheet_match = re.match(r"^/spreadsheets/d/([A-Za-z0-9_-]+)", parsed.path or "")
+    if parsed.hostname == "docs.google.com" and sheet_match:
+        sheet_id = sheet_match.group(1)
+        cleaned_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
+
+    req = urllib.request.Request(cleaned_url, headers={"User-Agent": "NL2SQL.ai/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_bytes = resp.read(MAX_UPLOAD_BYTES + 1)
+    except Exception as exc:
+        raise DatasetServiceError(f"Could not fetch URL: {exc}") from exc
+
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise DatasetServiceError("Remote CSV exceeds the 15 MB import limit.")
+
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", (dataset_name or parsed.path.split("/")[-1] or "sheet_data")).strip("_") or "sheet_data"
+    return upload_user_dataset(user_id, f"{stem}.csv", raw_bytes, dataset_name=dataset_name or stem)
