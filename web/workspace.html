@@ -133,6 +133,11 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .connector-card-cat{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#8e8e98;background:rgba(255,255,255,.06);padding:2px 7px;border-radius:999px}
 .connector-card-sub{font-size:12px;color:#9a9aa4;line-height:1.4}
 .schema-toolbar input{max-width:300px;padding:8px 11px;font-size:13px}
+.schema-explorer{margin-top:10px;border:1px solid rgba(255,255,255,.12);border-radius:10px;background:#101014;overflow:hidden}
+.schema-tbl-row{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border:none;border-radius:7px;background:transparent;color:#d4d4d8;font-size:13px;text-align:left;cursor:pointer;transition:background .12s,color .12s}
+.schema-tbl-row:hover,.schema-tbl-row.active{background:rgba(255,255,255,.08);color:#fff}
+.schema-tbl-row .schema-row-arrow{color:#71717a;font-size:13px}
+.schema-tbl-row:hover .schema-row-arrow,.schema-tbl-row.active .schema-row-arrow{color:#e4e4e7}
 .schema-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:12px}
 .schema-card{background:rgba(8,8,11,.88);border:1px solid var(--border-soft);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;user-select:none;-webkit-user-select:none;cursor:default}
 .schema-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:7px;border-bottom:1px solid var(--border-soft)}
@@ -236,7 +241,16 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
             <input type="text" id="cust-schema-filter" placeholder="Filter tables or columns..." aria-label="Filter tables or columns">
             <span class="muted" style="font-size:12px">Available tables &amp; columns (read-only reference)</span>
           </div>
-          <div class="schema-grid" id="cust-schema-grid"></div>
+          <div class="schema-explorer">
+            <div class="tbl-pop-body">
+              <div class="tbl-pop-list" id="cust-schema-list"></div>
+              <div class="tbl-schema-pane">
+                <div class="tbl-schema-title">Columns</div>
+                <div class="tbl-schema-table" id="cust-schema-preview-tbl">Select a table</div>
+                <div class="tbl-schema-cols" id="cust-schema-preview-cols"></div>
+              </div>
+            </div>
+          </div>
         </details>
         <div class="panel">
           <div class="row-between" style="margin-bottom:12px">
@@ -670,48 +684,68 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
     });
   }
 
-  var activeSchemaState = { tables: [], schemaMap: {} };
+  var activeSchemaState = { tables: [], schemaMap: {}, selectedTable: "" };
+
+  function renderCustomerSchemaPreview(tblName){
+    var nameEl = document.getElementById("cust-schema-preview-tbl");
+    var colsEl = document.getElementById("cust-schema-preview-cols");
+    var listEl = document.getElementById("cust-schema-list");
+    if(!nameEl || !colsEl) return;
+    activeSchemaState.selectedTable = tblName || "";
+    if(listEl){
+      listEl.querySelectorAll(".schema-tbl-row").forEach(function(btn){
+        btn.classList.toggle("active", btn.dataset.tbl === tblName);
+      });
+    }
+    nameEl.textContent = tblName || "No table selected";
+    var cols = (tblName && activeSchemaState.schemaMap && activeSchemaState.schemaMap[tblName]) ? activeSchemaState.schemaMap[tblName] : [];
+    if(!cols.length){
+      colsEl.innerHTML = '<span class="muted" style="font-size:12px">No columns available.</span>';
+      return;
+    }
+    colsEl.innerHTML = cols.map(function(c){
+      var colName = typeof c === "string" ? c : (c.column_name || c.column || c.name || "");
+      return colName ? '<div class="tbl-schema-col">'+esc(colName)+'</div>' : "";
+    }).join("");
+  }
 
   function renderCustomerSchemaGrid(){
-    var grid = document.getElementById("cust-schema-grid");
+    var listEl = document.getElementById("cust-schema-list");
     var filterEl = document.getElementById("cust-schema-filter");
-    if(!grid) return;
+    if(!listEl) return;
     var q = (filterEl ? filterEl.value : "").trim().toLowerCase();
-    grid.innerHTML = "";
+    listEl.innerHTML = "";
     var tables = activeSchemaState.tables || [];
     var schemaMap = activeSchemaState.schemaMap || {};
-    var shown = 0;
+    var matchedTables = [];
 
     tables.forEach(function(tbl){
       var cols = schemaMap[tbl] || [];
       var tblMatch = !q || tbl.toLowerCase().indexOf(q) >= 0;
-      var matchedCols = tblMatch ? cols : cols.filter(function(c){
-        return String(c.column_name || c.column || c.name || "").toLowerCase().indexOf(q) >= 0;
+      var colMatch = !tblMatch && cols.some(function(c){
+        return String(typeof c === "string" ? c : (c.column_name || c.column || c.name || "")).toLowerCase().indexOf(q) >= 0;
       });
-      if(!tblMatch && !matchedCols.length) return;
-      shown++;
-
-      var card = document.createElement("div");
-      card.className = "schema-card";
-      var head = '<div class="schema-card-head"><span class="schema-tbl-name">'+esc(tbl)+'</span><span class="schema-col-count">'+cols.length+' cols</span></div>';
-      card.innerHTML = head;
-      var list = document.createElement("div");
-      list.className = "schema-col-list";
-      matchedCols.forEach(function(c){
-        var colName = typeof c === "string" ? c : (c.column_name || c.column || c.name || "");
-        if(!colName) return;
-        var colItem = document.createElement("div");
-        colItem.className = "schema-col-item";
-        colItem.textContent = colName;
-        list.appendChild(colItem);
-      });
-      card.appendChild(list);
-      grid.appendChild(card);
+      if(tblMatch || colMatch) matchedTables.push(tbl);
     });
 
-    if(!shown){
-      grid.innerHTML = '<p class="muted" style="grid-column:1/-1">No matching tables or columns.</p>';
+    if(!matchedTables.length){
+      listEl.innerHTML = '<p class="muted" style="padding:10px;font-size:12.5px">No matching tables or columns.</p>';
+      renderCustomerSchemaPreview("");
+      return;
     }
+
+    var current = matchedTables.indexOf(activeSchemaState.selectedTable) >= 0 ? activeSchemaState.selectedTable : matchedTables[0];
+    matchedTables.forEach(function(tbl){
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "schema-tbl-row" + (tbl === current ? " active" : "");
+      btn.dataset.tbl = tbl;
+      btn.innerHTML = '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(tbl)+'</span><span class="schema-row-arrow">&#8250;</span>';
+      btn.addEventListener("mouseenter", function(){ renderCustomerSchemaPreview(tbl); });
+      btn.addEventListener("click", function(){ renderCustomerSchemaPreview(tbl); });
+      listEl.appendChild(btn);
+    });
+    renderCustomerSchemaPreview(current);
   }
 
   function renderCustomerSchema(tables, schemaMap){
