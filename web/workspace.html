@@ -230,6 +230,14 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
       </div>
 
       <div id="cust-tab-query">
+        <details id="cust-schema-details" class="hidden" style="margin-bottom:16px">
+          <summary id="cust-schema-summary">Tables &amp; Columns (0)</summary>
+          <div class="schema-toolbar">
+            <input type="text" id="cust-schema-filter" placeholder="Filter tables or columns..." aria-label="Filter tables or columns">
+            <span class="muted" style="font-size:12px">Available tables &amp; columns (read-only reference)</span>
+          </div>
+          <div class="schema-grid" id="cust-schema-grid"></div>
+        </details>
         <div class="panel">
           <div class="row-between" style="margin-bottom:12px">
             <span class="muted" id="cust-conn-meta">Select a connection</span>
@@ -240,14 +248,6 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
           <div class="chips" id="cust-examples"></div>
           <div style="margin-top:12px"><button type="button" id="cust-run-btn" class="btn btn-solid">Generate SQL</button></div>
         </div>
-        <details id="cust-schema-details" class="hidden" style="margin-bottom:16px">
-          <summary id="cust-schema-summary">Tables &amp; Columns (0)</summary>
-          <div class="schema-toolbar">
-            <input type="text" id="cust-schema-filter" placeholder="Filter tables or columns..." aria-label="Filter tables or columns">
-            <span class="muted" style="font-size:12px">Available tables &amp; columns (read-only reference)</span>
-          </div>
-          <div class="schema-grid" id="cust-schema-grid"></div>
-        </details>
         <div id="cust-output"></div>
       </div>
 
