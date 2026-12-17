@@ -202,6 +202,14 @@ class SecurityAuditTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 413)
 
+    def test_signup_requires_accepted_terms(self) -> None:
+        resp = self.client.post(
+            "/api/auth/signup",
+            json={"email": "new@example.com", "password": "Password123!", "accepted_terms": False},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("Terms", resp.json()["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

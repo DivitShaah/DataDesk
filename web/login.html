@@ -220,7 +220,7 @@ button,input{font-family:inherit;color:inherit}
           <input type="checkbox" id="su-consent" required>
           <span>I agree to the <a href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a>, <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>, and <a href="/cookies" target="_blank" rel="noopener noreferrer">Cookie Policy</a>.</span>
         </label>
-        <button type="submit" class="btn-submit" id="signup-submit">
+        <button type="submit" class="btn-submit" id="signup-submit" disabled>
           <span>Create Account</span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
         </button>
@@ -396,7 +396,13 @@ button,input{font-family:inherit;color:inherit}
     } finally { btn.disabled = false; }
   });
 
-  document.getElementById("form-signup").addEventListener("submit", async function(e){
+    var consentEl = document.getElementById("su-consent");
+    var suBtn = document.getElementById("signup-submit");
+    if(consentEl && suBtn){
+      suBtn.disabled = !consentEl.checked;
+      consentEl.addEventListener("change", function(){ suBtn.disabled = !consentEl.checked; });
+    }
+    document.getElementById("form-signup").addEventListener("submit", async function(e){
     e.preventDefault();
     var fb = document.getElementById("auth-feedback"); fb.innerHTML = "";
     var pw = document.getElementById("signup-password").value;
@@ -404,7 +410,7 @@ button,input{font-family:inherit;color:inherit}
       fb.innerHTML = '<div class="error-box">Passwords do not match.</div>'; return;
     }
     var consent = document.getElementById("su-consent");
-    if(consent && !consent.checked){
+    if(!consent || !consent.checked){
       fb.innerHTML = '<div class="error-box">Please agree to the Terms &amp; Conditions, Privacy Policy, and Cookie Policy to create an account.</div>';
       return;
     }
@@ -416,6 +422,7 @@ button,input{font-family:inherit;color:inherit}
           full_name: document.getElementById("signup-name").value,
           email: document.getElementById("signup-email").value,
           password: pw,
+          accepted_terms: true,
           website: (document.getElementById("hp-website") || {}).value || ""
         })
       });
@@ -428,7 +435,7 @@ button,input{font-family:inherit;color:inherit}
       } else {
         fb.innerHTML = '<div class="ok-box">Account created. Check your inbox to verify your email before logging in.</div>';
       }
-    } finally { btn.disabled = false; }
+    } finally { btn.disabled = !(consent && consent.checked); }
   });
 
   document.getElementById("form-reset").addEventListener("submit", async function(e){

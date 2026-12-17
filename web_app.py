@@ -451,6 +451,11 @@ async def api_auth_signup(request: Request) -> JSONResponse:
     body = await request.json()
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
+    if body.get("accepted_terms") is not True:
+        return JSONResponse(
+            {"error": "You must accept the Terms & Conditions, Privacy Policy, and Cookie Policy to create an account."},
+            status_code=400,
+        )
     try:
         redirect_url = _public_base_url(request) + "/login"
         res = sign_up(
