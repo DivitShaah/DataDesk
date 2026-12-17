@@ -107,19 +107,21 @@ def dataframe_to_pdf_bytes(
     columns: list[str],
     rows: list[dict[str, Any]],
     sql_text: str = "",
+    query_label: str = "SQL Query",
 ) -> bytes:
-    """Render strictly the SQL query and output table into a downloadable PDF."""
+    """Render strictly the generated query and output table into a downloadable PDF."""
     from fpdf import FPDF
+    from fpdf.fonts import FontFace
 
     orientation = "L" if len(columns) > 4 else "P"
     pdf = FPDF(orientation=orientation, unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
 
-    # 1. SQL Query
+    # 1. Generated Query
     pdf.set_font("Helvetica", "B", 11)
     pdf.set_text_color(24, 24, 27)
-    pdf.cell(0, 7, "SQL Query", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 7, _pdf_safe(query_label or "SQL Query"), new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_fill_color(244, 244, 245)
     pdf.set_draw_color(212, 212, 216)
@@ -139,23 +141,25 @@ def dataframe_to_pdf_bytes(
         pdf.cell(0, 6, "No rows returned.")
         return bytes(pdf.output())
 
+    headings_style = FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=(24, 24, 27))
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.set_fill_color(255, 255, 255)
+    pdf.set_text_color(24, 24, 27)
+    pdf.set_draw_color(228, 228, 231)
+
     with pdf.table(
-        borders_layout="SINGLE_TOP_LINE",
+        borders_layout="HORIZONTAL_LINES",
         cell_fill_color=(248, 248, 250),
         cell_fill_mode="ROWS",
+        headings_style=headings_style,
         line_height=6,
         text_align="LEFT",
         width=int(pdf.epw),
     ) as table:
         hdr = table.row()
-        pdf.set_font("Helvetica", "B", 8.5)
-        pdf.set_fill_color(24, 24, 27)
-        pdf.set_text_color(255, 255, 255)
         for col in columns:
             hdr.cell(_pdf_safe(col))
 
-        pdf.set_font("Helvetica", "", 8.5)
-        pdf.set_text_color(24, 24, 27)
         for row_dict in rows:
             trow = table.row()
             for col in columns:

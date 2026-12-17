@@ -449,8 +449,9 @@ async def api_export_pdf(request: Request) -> Response:
     raw_rows = body.get("rows") or []
     rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
     sql_text = str(body.get("sql") or "")[:4000]
+    query_label = str(body.get("query_label") or "SQL Query")[:80]
     filename = sanitize_filename(str(body.get("filename") or "nl2sql_report")) + ".pdf"
-    pdf_bytes = dataframe_to_pdf_bytes(columns, rows, sql_text=sql_text)
+    pdf_bytes = dataframe_to_pdf_bytes(columns, rows, sql_text=sql_text, query_label=query_label)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

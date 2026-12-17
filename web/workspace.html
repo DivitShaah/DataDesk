@@ -475,11 +475,11 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
   }
 
-  async function downloadPdf(columns, rows, sqlText, filename){
+  async function downloadPdf(columns, rows, sqlText, filename, queryLabel){
     var res = await fetch("/api/export/pdf", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_report"})
+      body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", query_label: queryLabel || "SQL Query", filename: filename || "nl2sql_report"})
     });
     if(!res.ok) return;
     var blob = await res.blob();
@@ -1241,7 +1241,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy Query"; }, 1200);
       });
       card.querySelector(".export-pdf-btn").addEventListener("click", function(){
-        downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1));
+        downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1), qLangLabel);
       });
       card.querySelector(".export-csv-btn").addEventListener("click", function(){
         downloadCsv(item.columns || [], item.rows || [], "nl2sql_data_" + (idx + 1) + ".csv");
