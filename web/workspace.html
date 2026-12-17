@@ -577,96 +577,174 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     return Number(n).toLocaleString(undefined, {maximumFractionDigits: 2});
   }
 
+  function fmtCompactNum(n){
+    if(n === null || n === undefined || isNaN(n)) return "0";
+    var abs = Math.abs(n);
+    if(abs >= 1e9) return (n / 1e9).toFixed(2).replace(/\.00$/, "") + "B";
+    if(abs >= 1e6) return (n / 1e6).toFixed(2).replace(/\.00$/, "") + "M";
+    if(abs >= 1e4) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
+    return Number(n).toLocaleString(undefined, {maximumFractionDigits: 2});
+  }
+
+  function parseAiNum(v){
+    if(typeof v === "number") return isFinite(v) ? v : null;
+    if(typeof v !== "string") return null;
+    var s = v.trim();
+    if(!s || /^\d{4}[-/]\d{1,2}([-/]\d{1,2})?/.test(s)) return null;
+    s = s.replace(/[$€£¥₹,\s]/g, "");
+    if(!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(s)) return null;
+    var n = Number(s);
+    return isFinite(n) ? n : null;
+  }
+
+  function isDateLikeCol(colName, rows){
+    var sample = (rows || []).slice(0, 8).map(function(r){ return r[colName]; }).filter(function(v){ return v !== null && v !== undefined && String(v).trim() !== ""; });
+    if(!sample.length) return /(date|time|month|year|day|week|quarter|created|updated)/i.test(colName);
+    var pureNums = sample.every(function(v){ return parseAiNum(v) !== null; });
+    if(pureNums) return /^(year|month|quarter)$/i.test(colName);
+    if(/(date|time|month|year|day|week|quarter|created|updated)/i.test(colName)) return true;
+    return sample.every(function(v){
+      return typeof v === "string" && (/^\d{4}[-/]\d{1,2}/.test(v.trim()) || !isNaN(Date.parse(v)));
+    });
+  }
+
   function analyzeResultForVisuals(columns, rows, chartSpec){
-    function toNum(v){
-      if(typeof v === "number" && !isNaN(v)) return v;
-      if(typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
-      return null;
-    }
     var numCols = columns.filter(function(c){
-      return rows.some(function(r){ return toNum(r[c]) !== null; });
+      var nonEmpty = 0, numeric = 0;
+      for(var i = 0; i < Math.min(rows.length, 30); i++){
+        var v = rows[i][c];
+        if(v === null || v === undefined || String(v).trim() === "") continue;
+        nonEmpty++;
+        if(parseAiNum(v) !== null) numeric++;
+      }
+      return nonEmpty > 0 && numeric === nonEmpty;
     });
     var metricCols = numCols.filter(function(c){ return !/(^id$|_id$)/i.test(c); });
     if(!metricCols.length) metricCols = numCols.slice();
-    var dateCols = columns.filter(function(c){
-      if(toNum(rows[0] && rows[0][c]) !== null) return false;
-      if(/(date|time|month|year|day|week|quarter|created|updated)/i.test(c)) return true;
-      var v = rows[0] && rows[0][c];
-      return typeof v === "string" && /^\d{4}-\d{2}(-\d{2})?/.test(v.trim());
-    });
-    var labelCols = columns.filter(function(c){ return metricCols.indexOf(c) < 0; });
+    var dateCols = columns.filter(function(c){ return isDateLikeCol(c, rows); });
+    var labelCols = columns.filter(function(c){ return metricCols.indexOf(c) < 0 && dateCols.indexOf(c) < 0; });
     var defaultLabel = (chartSpec && chartSpec.label_col && columns.indexOf(chartSpec.label_col) >= 0)
       ? chartSpec.label_col
-      : (dateCols[0] || labelCols[0] || columns[0] || "");
+      : (dateCols[0] || labelCols[0] || columns.find(function(c){ return c !== metricCols[0]; }) || columns[0] || "");
     var defaultMetric = (chartSpec && chartSpec.value_col && metricCols.indexOf(chartSpec.value_col) >= 0)
       ? chartSpec.value_col
       : (metricCols[0] || "");
     var secondMetric = metricCols.find(function(c){ return c !== defaultMetric; }) || defaultMetric;
+    var defaultAgg = /avg|mean|rate|pct|percent|ratio|score/i.test(defaultMetric) ? "avg" : "sum";
+
+    var uniqueLabels = {};
+    rows.forEach(function(r){
+      var k = String(r[defaultLabel] !== undefined && r[defaultLabel] !== null ? r[defaultLabel] : "—");
+      uniqueLabels[k] = true;
+    });
+    var uniqueCount = Object.keys(uniqueLabels).length;
 
     var recType = "bar";
     var recReason = "Comparing categories across " + (defaultMetric || "rows");
     if(!defaultMetric || rows.length < 2){
       recType = "kpi";
-      recReason = "Single-row or summary metrics";
-    } else if(dateCols.indexOf(defaultLabel) >= 0 && rows.length >= 3){
+      recReason = "Single-row summary metrics";
+    } else if(dateCols.indexOf(defaultLabel) >= 0 && uniqueCount >= 3){
       recType = "line";
       recReason = "Time-series trend detected on " + defaultLabel;
     } else {
-      var vals = rows.slice(0, 12).map(function(r){ return toNum(r[defaultMetric]) || 0; });
+      var vals = rows.slice(0, 20).map(function(r){ return parseAiNum(r[defaultMetric]) || 0; });
       var allPos = vals.every(function(v){ return v > 0; });
       var isAvg = /avg|mean|rate|pct|percent|ratio|score/i.test(defaultMetric);
-      if(rows.length <= 6 && allPos && !isAvg){
+      if(uniqueCount >= 2 && uniqueCount <= 6 && allPos && !isAvg){
         recType = "donut";
-        recReason = rows.length + " categories showing share of total";
-      } else if(metricCols.length >= 2 && !labelCols.length && rows.length >= 4){
+        recReason = uniqueCount + " categories showing share of total";
+      } else if(metricCols.length >= 2 && !labelCols.length && !dateCols.length && rows.length >= 4){
         recType = "scatter";
-        recReason = "Comparing two numeric metrics";
+        recReason = "Correlation across two numeric metrics";
       } else {
         recType = "bar";
-        recReason = "Ranked comparison across " + Math.min(rows.length, 12) + " " + defaultLabel + " entries";
+        recReason = "Ranked comparison across " + uniqueCount + " " + defaultLabel + " groups";
       }
     }
     return {
       numCols: metricCols,
       labelCols: columns.slice(),
+      dateCols: dateCols,
       defaultLabel: defaultLabel,
       defaultMetric: defaultMetric,
       secondMetric: secondMetric,
+      defaultAgg: defaultAgg,
       recType: recType,
       recReason: recReason
     };
   }
 
-  function buildAiInsights(rows, labelCol, metricCol){
-    if(!rows || !rows.length) return ["No rows returned to analyze."];
-    if(!metricCol){
-      return ["Returned " + rows.length + " row(s) across " + Object.keys(rows[0] || {}).length + " column(s)."];
+  function prepareSeriesData(rows, labelCol, metricCol, aggMode, sortMode, isDateCol){
+    var groups = [];
+    var byKey = {};
+    rows.forEach(function(r, idx){
+      var rawLbl = r[labelCol];
+      var lbl = (rawLbl !== undefined && rawLbl !== null && String(rawLbl).trim() !== "") ? String(rawLbl) : "(blank)";
+      var num = metricCol ? parseAiNum(r[metricCol]) : 1;
+      if(num === null) num = 0;
+      if(!byKey[lbl]){
+        byKey[lbl] = { label: lbl, sum: 0, count: 0, max: num, min: num, origIndices: [] };
+        groups.push(byKey[lbl]);
+      }
+      var g = byKey[lbl];
+      g.sum += num;
+      g.count += 1;
+      if(num > g.max) g.max = num;
+      if(num < g.min) g.min = num;
+      g.origIndices.push(idx);
+    });
+    var hasDuplicates = groups.length < rows.length;
+    var items = groups.map(function(g){
+      var val = g.sum;
+      if(aggMode === "avg") val = g.sum / (g.count || 1);
+      else if(aggMode === "max") val = g.max;
+      else if(aggMode === "count") val = g.count;
+      return { label: g.label, val: val, count: g.count, origIndices: g.origIndices, origIdx: g.origIndices[0] };
+    });
+    if(sortMode === "desc"){
+      items.sort(function(a,b){ return b.val - a.val; });
+    } else if(sortMode === "asc"){
+      items.sort(function(a,b){ return a.val - b.val; });
+    } else if(isDateCol && items.length > 1){
+      var allParsed = items.every(function(x){ return !isNaN(Date.parse(x.label)); });
+      if(allParsed){
+        items.sort(function(a,b){ return Date.parse(a.label) - Date.parse(b.label); });
+      }
     }
-    var pairs = rows.map(function(r){
-      var v = r[metricCol];
-      var num = (typeof v === "number" && !isNaN(v)) ? v : (typeof v === "string" && v.trim() !== "" && !isNaN(Number(v)) ? Number(v) : null);
-      return num === null ? null : { label: String(r[labelCol] !== undefined && r[labelCol] !== null ? r[labelCol] : "Row"), val: num };
-    }).filter(Boolean);
-    if(!pairs.length) return ["Selected metric column has no numeric values."];
+    return { items: items, hasDuplicates: hasDuplicates };
+  }
 
-    var sorted = pairs.slice().sort(function(a,b){ return b.val - a.val; });
-    var total = pairs.reduce(function(acc, p){ return acc + p.val; }, 0);
-    var avg = total / pairs.length;
+  function buildAiInsights(seriesItems, labelCol, metricCol, aggMode, isDateCol){
+    if(!seriesItems || !seriesItems.length) return ["No rows returned to analyze."];
+    if(!metricCol){
+      return ["Returned " + seriesItems.length + " unique " + labelCol + " group(s)."];
+    }
+    var sorted = seriesItems.slice().sort(function(a,b){ return b.val - a.val; });
+    var total = seriesItems.reduce(function(acc, p){ return acc + p.val; }, 0);
+    var avg = total / seriesItems.length;
     var top = sorted[0];
     var bottom = sorted[sorted.length - 1];
+    var metricLabel = aggMode === "count" ? "row count" : (aggMode === "avg" ? "avg " + metricCol : metricCol);
     var insights = [];
-    if(total > 0 && pairs.length > 1){
+    if(total > 0 && seriesItems.length > 1 && aggMode !== "avg"){
       var topShare = (top.val / total) * 100;
-      insights.push(top.label + " leads " + metricCol + " at " + fmtAiNum(top.val) + " (" + topShare.toFixed(1) + "% of total " + fmtAiNum(total) + ").");
+      insights.push(top.label + " leads " + metricLabel + " at " + fmtAiNum(top.val) + " (" + topShare.toFixed(1) + "% of total " + fmtAiNum(total) + ").");
       if(sorted.length >= 3){
         var top2Share = ((sorted[0].val + sorted[1].val) / total) * 100;
-        insights.push("Top 2 (" + sorted[0].label + ", " + sorted[1].label + ") account for " + top2Share.toFixed(1) + "% of the total.");
+        insights.push("Top 2 (" + sorted[0].label + ", " + sorted[1].label + ") represent " + top2Share.toFixed(1) + "% of total.");
       }
     } else {
-      insights.push("Peak " + metricCol + " is " + fmtAiNum(top.val) + " (" + top.label + "), with an average of " + fmtAiNum(avg) + ".");
+      insights.push("Highest " + metricLabel + " is " + top.label + " (" + fmtAiNum(top.val) + "), vs. group average of " + fmtAiNum(avg) + ".");
     }
-    if(pairs.length > 1){
-      insights.push("Range spans from " + fmtAiNum(bottom.val) + " (" + bottom.label + ") to " + fmtAiNum(top.val) + " (" + top.label + ") across " + pairs.length + " rows.");
+    if(isDateCol && seriesItems.length >= 2){
+      var first = seriesItems[0], last = seriesItems[seriesItems.length - 1];
+      if(first.val !== 0){
+        var chg = ((last.val - first.val) / Math.abs(first.val)) * 100;
+        insights.push("Trend from " + first.label + " to " + last.label + ": " + (chg >= 0 ? "+" : "") + chg.toFixed(1) + "% (" + fmtAiNum(first.val) + " \u2192 " + fmtAiNum(last.val) + ").");
+      }
+    } else if(seriesItems.length > 1){
+      insights.push("Spread spans " + fmtAiNum(bottom.val) + " (" + bottom.label + ") to " + fmtAiNum(top.val) + " (" + top.label + ") across " + seriesItems.length + " groups.");
     }
     return insights;
   }
@@ -682,21 +760,13 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     return tip;
   }
 
-  function renderAiVisualHtml(visType, origRows, labelCol, metricCol, secondMetric, sortMode, topLimit){
-    function toNum(v){
-      if(typeof v === "number" && !isNaN(v)) return v;
-      if(typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
-      return null;
-    }
+  function renderAiVisualHtml(visType, origRows, series, labelCol, metricCol, secondMetric, topLimit){
     if(!metricCol || !origRows.length){
       return '<p class="muted" style="font-size:13px">No numeric metric available to plot.</p>';
     }
-    var indexed = origRows.map(function(r, idx){ return { r: r, origIdx: idx, val: toNum(r[metricCol]) || 0 }; });
-    if(sortMode === "desc") indexed.sort(function(a,b){ return b.val - a.val; });
-    else if(sortMode === "asc") indexed.sort(function(a,b){ return a.val - b.val; });
-    var cap = topLimit === "all" ? Math.min(indexed.length, 25) : Math.min(indexed.length, Number(topLimit) || 12);
-    var sliceItems = indexed.slice(0, cap);
-    var slice = sliceItems.map(function(x){ return x.r; });
+    var allItems = series.items;
+    var cap = topLimit === "all" ? Math.min(allItems.length, 25) : Math.min(allItems.length, Number(topLimit) || 12);
+    var sliceItems = allItems.slice(0, cap);
     var vals = sliceItems.map(function(x){ return x.val; });
     var total = vals.reduce(function(a,b){ return a + b; }, 0);
     var maxVal = Math.max.apply(null, vals);
@@ -710,19 +780,18 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var pct = total > 0 ? ((item.val / total) * 100).toFixed(1) + "%" : "—";
       var vsAvg = avgVal !== 0 ? (((item.val - avgVal) / Math.abs(avgVal)) * 100) : 0;
       var vsTxt = (vsAvg >= 0 ? "+" : "") + vsAvg.toFixed(1) + "% vs avg";
-      var lbl = String(item.r[labelCol] !== undefined && item.r[labelCol] !== null ? item.r[labelCol] : "Row");
-      return ' data-orig-idx="'+item.origIdx+'" data-lbl="'+esc(lbl)+'" data-val="'+esc(fmtAiNum(item.val))+'" data-pct="'+esc(pct)+'" data-vsavg="'+esc(vsTxt)+'"';
+      return ' data-orig-idxs="'+esc(item.origIndices.join(","))+'" data-lbl="'+esc(item.label)+'" data-val="'+esc(fmtAiNum(item.val))+'" data-pct="'+esc(pct)+'" data-vsavg="'+esc(vsTxt)+'"';
     }
 
     if(visType === "kpi"){
       var topItem = sliceItems.reduce(function(best, x){ return x.val >= best.val ? x : best; }, sliceItems[0]);
       var topShare = total > 0 ? ((topItem.val / total) * 100).toFixed(1) + "%" : "—";
       var cards = [
-        ["Total " + metricCol, fmtAiNum(total), slice.length + " row(s)"],
-        ["Average", fmtAiNum(avgVal), "Mean across plotted"],
-        ["Median", fmtAiNum(medianVal), "Middle value"],
-        ["Peak (" + (topItem.r[labelCol] || "Top") + ")", fmtAiNum(maxVal), "Share: " + topShare],
-        ["Minimum", fmtAiNum(minVal), "Lowest observed"]
+        ["Total " + metricCol, fmtAiNum(total), sliceItems.length + " group(s)"],
+        ["Average", fmtAiNum(avgVal), "Mean across groups"],
+        ["Median", fmtAiNum(medianVal), "50th percentile"],
+        ["Peak (" + topItem.label + ")", fmtAiNum(maxVal), "Share: " + topShare],
+        ["Minimum", fmtAiNum(minVal), "Lowest group"]
       ];
       return '<div class="ai-kpi-grid ai-anim">' + cards.map(function(c){
         return '<div class="ai-kpi-card"><div class="ai-kpi-lbl">'+esc(c[0])+'</div><div class="ai-kpi-val">'+esc(c[1])+'</div><div class="ai-kpi-sub">'+esc(c[2])+'</div></div>';
@@ -730,14 +799,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     }
 
     if(visType === "donut"){
-      var palette = ["#34d399", "#f4f4f6", "#a1a1aa", "#2dd4bf", "#71717a", "#60a5fa", "#52525b", "#e4e4e7"];
-      var posItems = sliceItems.filter(function(x){ return x.val > 0; }).slice(0, 8);
-      var posTotal = posItems.reduce(function(a,x){ return a + x.val; }, 0);
-      if(!posItems.length || posTotal <= 0){
+      var palette = ["#34d399", "#38bdf8", "#a78bfa", "#fbbf24", "#f472b6", "#2dd4bf", "#e4e4e7", "#71717a"];
+      var posAll = allItems.filter(function(x){ return x.val > 0; });
+      if(!posAll.length){
         return '<p class="muted" style="font-size:13px">Donut chart requires positive values.</p>';
       }
+      var donutItems = posAll.slice(0, 7);
+      if(posAll.length > 7){
+        var tail = posAll.slice(7);
+        var otherSum = tail.reduce(function(a,x){ return a + x.val; }, 0);
+        var otherIdxs = [];
+        tail.forEach(function(x){ otherIdxs = otherIdxs.concat(x.origIndices); });
+        donutItems.push({ label: "Other (" + tail.length + ")", val: otherSum, count: tail.length, origIndices: otherIdxs, origIdx: otherIdxs[0] });
+      }
+      var posTotal = donutItems.reduce(function(a,x){ return a + x.val; }, 0);
+      total = posTotal;
       var radius = 72, circ = 2 * Math.PI * radius, offset = 0;
-      var rings = posItems.map(function(x, i){
+      var rings = donutItems.map(function(x, i){
         var frac = x.val / posTotal;
         var segLen = frac * circ;
         var col = palette[i % palette.length];
@@ -745,24 +823,24 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         offset += segLen;
         return el;
       }).join("");
-      var svgDonut = '<svg class="ai-export-svg ai-anim" viewBox="0 0 200 200" style="width:205px;height:205px;display:block">' +
+      var svgDonut = '<svg class="ai-export-svg ai-anim" viewBox="0 0 200 200" style="width:210px;height:210px;display:block">' +
         '<circle cx="100" cy="100" r="'+radius+'" fill="transparent" stroke="rgba(255,255,255,0.06)" stroke-width="24"/>' +
         rings +
-        '<text class="ai-donut-center-val" x="100" y="96" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="600" font-family="Inter,sans-serif">'+esc(fmtAiNum(posTotal))+'</text>' +
-        '<text class="ai-donut-center-lbl" x="100" y="114" text-anchor="middle" fill="#8e8e98" font-size="10.5" font-family="Inter,sans-serif">Total '+esc(metricCol)+'</text>' +
+        '<text class="ai-donut-center-val" x="100" y="96" text-anchor="middle" fill="#ffffff" font-size="18" font-weight="600" font-family="Inter,sans-serif">'+esc(fmtCompactNum(posTotal))+'</text>' +
+        '<text class="ai-donut-center-lbl" x="100" y="114" text-anchor="middle" fill="#8e8e98" font-size="10.5" font-family="Inter,sans-serif">Total '+esc(metricCol.slice(0,16))+'</text>' +
         '</svg>';
-      var legend = posItems.map(function(x, i){
+      var legend = donutItems.map(function(x, i){
         var pct = ((x.val / posTotal) * 100).toFixed(1);
         var col = palette[i % palette.length];
-        return '<div class="ai-legend-row ai-hit" data-seg-idx="'+i+'"'+tipAttrs(x)+'><span style="display:flex;align-items:center;gap:8px;min-width:0"><span style="width:9px;height:9px;border-radius:999px;background:'+col+';flex-shrink:0"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4e4e7">'+esc(x.r[labelCol])+'</span></span><span style="font-variant-numeric:tabular-nums;color:#a4a4ae;white-space:nowrap"><strong style="color:#fff">'+esc(fmtAiNum(x.val))+'</strong> · '+pct+'%</span></div>';
+        return '<div class="ai-legend-row ai-hit" data-seg-idx="'+i+'"'+tipAttrs(x)+'><span style="display:flex;align-items:center;gap:8px;min-width:0"><span style="width:9px;height:9px;border-radius:999px;background:'+col+';flex-shrink:0"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4e4e7">'+esc(x.label)+'</span></span><span style="font-variant-numeric:tabular-nums;color:#a4a4ae;white-space:nowrap"><strong style="color:#fff">'+esc(fmtCompactNum(x.val))+'</strong> · '+pct+'%</span></div>';
       }).join("");
       return '<div class="ai-donut-wrap ai-anim"><div>'+svgDonut+'</div><div class="ai-donut-legend">'+legend+'</div></div>';
     }
 
     if(visType === "line"){
-      var w = 620, h = 215, padL = 62, padR = 18, padT = 18, padB = 30;
+      var w = 640, h = 236, padL = 64, padR = 22, padT = 20, padB = 38;
       var zoomed = maxVal > 0 && minVal > 0 && ((maxVal - minVal) / maxVal) < 0.15;
-      var lineMin = zoomed ? minVal : Math.min(minVal, 0);
+      var lineMin = zoomed ? minVal * 0.96 : Math.min(minVal, 0);
       var span = (maxVal - lineMin) || 1;
       var plotW = w - padL - padR, plotH = h - padT - padB;
       var pts = sliceItems.map(function(x, i){
@@ -771,74 +849,112 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         return [px, py, x];
       });
       var polyPts = pts.map(function(p){ return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
-      var areaPts = (padL.toFixed(1)+","+(padT+plotH).toFixed(1)+" "+polyPts+" "+pts[pts.length-1][0].toFixed(1)+","+(padT+plotH).toFixed(1));
-      var midVal = (maxVal + lineMin) / 2;
+      var areaPts = pts.length > 1
+        ? (pts[0][0].toFixed(1)+","+(padT+plotH).toFixed(1)+" "+polyPts+" "+pts[pts.length-1][0].toFixed(1)+","+(padT+plotH).toFixed(1))
+        : "";
+      var ticks = [1, 0.75, 0.5, 0.25, 0];
+      var grids = ticks.map(function(f){
+        var gy = padT + plotH * (1 - f);
+        var gVal = lineMin + span * f;
+        return '<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+gy.toFixed(1)+'" stroke="rgba(255,255,255,'+(f===0?'0.16':'0.07')+')"'+(f===0?'':' stroke-dasharray="3 3"')+'/>' +
+          '<text x="'+(padL-8)+'" y="'+(gy+3.5).toFixed(1)+'" text-anchor="end" fill="#8e8e98" font-size="10.5" font-family="ui-monospace,monospace">'+esc(fmtCompactNum(gVal))+'</text>';
+      }).join("");
+      var xStep = Math.max(1, Math.ceil(pts.length / 5));
+      var xTicks = pts.map(function(p, i){
+        if(i !== 0 && i !== pts.length - 1 && i % xStep !== 0) return "";
+        var lbl = p[2].label.length > 12 ? p[2].label.slice(0, 11) + "…" : p[2].label;
+        var anchor = i === 0 ? "start" : (i === pts.length - 1 ? "end" : "middle");
+        return '<text x="'+p[0].toFixed(1)+'" y="'+(padT+plotH+18)+'" text-anchor="'+anchor+'" fill="#8e8e98" font-size="10.5" font-family="Inter,sans-serif">'+esc(lbl)+'</text>';
+      }).join("");
       var avgY = padT + plotH - ((avgVal - lineMin) / span) * plotH;
-      var grids = [{y: padT, lbl: fmtAiNum(maxVal)}, {y: padT + plotH/2, lbl: fmtAiNum(midVal)}, {y: padT + plotH, lbl: fmtAiNum(lineMin)}].map(function(g){
-        return '<line x1="'+padL+'" y1="'+g.y.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+g.y.toFixed(1)+'" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>' +
-          '<text x="'+(padL-8)+'" y="'+(g.y+3).toFixed(1)+'" text-anchor="end" fill="#7c7c86" font-size="10.5" font-family="ui-monospace,monospace">'+esc(g.lbl)+'</text>';
-      }).join("");
-      var avgLine = '<line x1="'+padL+'" y1="'+avgY.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+avgY.toFixed(1)+'" stroke="rgba(251,191,36,0.45)" stroke-dasharray="4 4"/>' +
-        '<text x="'+(w-padR-4)+'" y="'+(avgY-4).toFixed(1)+'" text-anchor="end" fill="#fcd34d" font-size="9.5" font-family="ui-monospace,monospace">avg '+esc(fmtAiNum(avgVal))+'</text>';
+      var avgLine = '<line x1="'+padL+'" y1="'+avgY.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+avgY.toFixed(1)+'" stroke="rgba(251,191,36,0.55)" stroke-dasharray="4 4"/>' +
+        '<text x="'+(w-padR-4)+'" y="'+(avgY-5).toFixed(1)+'" text-anchor="end" fill="#fcd34d" font-size="10" font-family="ui-monospace,monospace">avg '+esc(fmtCompactNum(avgVal))+'</text>';
       var dots = pts.map(function(p){
-        return '<circle class="ai-hit"'+tipAttrs(p[2])+' cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="5" fill="#6ee7b7" stroke="#0c0c0f" stroke-width="2"/>';
+        var isPeak = p[2].val === maxVal;
+        return '<circle class="ai-hit"'+tipAttrs(p[2])+' cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="'+(isPeak?'6':'4.8')+'" fill="'+(isPeak?'#38bdf8':'#34d399')+'" stroke="#09090d" stroke-width="2"/>';
       }).join("");
-      return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+w+' '+h+'" style="width:100%;height:220px;display:block;overflow:visible">' +
-        '<defs><linearGradient id="nlAiArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.3"/><stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.01"/></linearGradient></defs>' +
-        grids + avgLine + '<polygon points="'+areaPts+'" fill="url(#nlAiArea)"/>' +
-        '<polyline fill="none" stroke="#6ee7b7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="'+polyPts+'"/>' +
-        dots + '</svg>' +
-        '<div class="row-between muted" style="font-size:11.5px;padding-left:58px"><span>'+esc(slice[0][labelCol])+'</span><span>'+esc(slice[slice.length-1][labelCol])+'</span></div>';
+      return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+w+' '+h+'" style="width:100%;height:236px;display:block;overflow:visible">' +
+        '<defs><linearGradient id="nlAiArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34d399" stop-opacity="0.34"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/></linearGradient></defs>' +
+        grids + avgLine +
+        (areaPts ? '<polygon points="'+areaPts+'" fill="url(#nlAiArea)"/>' : '') +
+        (pts.length > 1 ? '<polyline fill="none" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="'+polyPts+'"/>' : '') +
+        xTicks + dots +
+        '<text x="'+(w/2)+'" y="'+(h-4)+'" text-anchor="middle" fill="#71717a" font-size="10.5">'+esc(labelCol)+(zoomed?' · zoomed scale':'')+'</text>' +
+        '</svg>';
     }
 
     if(visType === "scatter"){
       var m2 = secondMetric || metricCol;
-      var sw = 620, sh = 215, spL = 62, spR = 20, spT = 18, spB = 30;
-      var xs = sliceItems.map(function(x){ return x.val; });
-      var ys = sliceItems.map(function(x){ return toNum(x.r[m2]) || 0; });
+      var sw = 640, sh = 236, spL = 64, spR = 24, spT = 18, spB = 38;
+      var rawSlice = origRows.slice(0, cap).map(function(r, idx){
+        return { r: r, origIdx: idx, x: parseAiNum(r[metricCol]) || 0, y: parseAiNum(r[m2]) || 0 };
+      });
+      var xs = rawSlice.map(function(p){ return p.x; });
+      var ys = rawSlice.map(function(p){ return p.y; });
       var xMin = Math.min.apply(null, xs), xMax = Math.max.apply(null, xs), xSpan = (xMax - xMin) || 1;
       var yMin = Math.min.apply(null, ys), yMax = Math.max.apply(null, ys), ySpan = (yMax - yMin) || 1;
       var pw = sw - spL - spR, ph = sh - spT - spB;
-      var sDots = sliceItems.map(function(x, i){
-        var cx = spL + ((xs[i] - xMin) / xSpan) * pw;
-        var cy = spT + ph - ((ys[i] - yMin) / ySpan) * ph;
-        var lbl = String(x.r[labelCol] !== undefined && x.r[labelCol] !== null ? x.r[labelCol] : "Row");
-        return '<circle class="ai-hit" data-orig-idx="'+x.origIdx+'" data-lbl="'+esc(lbl)+'" data-val="'+esc(fmtAiNum(xs[i])+' / '+fmtAiNum(ys[i]))+'" data-pct="'+esc(metricCol+' / '+m2)+'" data-vsavg="" cx="'+cx.toFixed(1)+'" cy="'+cy.toFixed(1)+'" r="6" fill="#6ee7b7" fill-opacity="0.82" stroke="#0c0c0f" stroke-width="1.5"/>';
+      var sGrid = [0, 0.5, 1].map(function(f){
+        var gy = spT + ph * (1 - f);
+        var gx = spL + pw * f;
+        return '<line x1="'+spL+'" y1="'+gy.toFixed(1)+'" x2="'+(sw-spR)+'" y2="'+gy.toFixed(1)+'" stroke="rgba(255,255,255,0.07)" stroke-dasharray="3 3"/>' +
+          '<text x="'+(spL-8)+'" y="'+(gy+3.5).toFixed(1)+'" text-anchor="end" fill="#8e8e98" font-size="10.5" font-family="ui-monospace,monospace">'+esc(fmtCompactNum(yMin + ySpan*f))+'</text>' +
+          '<text x="'+gx.toFixed(1)+'" y="'+(spT+ph+16)+'" text-anchor="middle" fill="#8e8e98" font-size="10.5" font-family="ui-monospace,monospace">'+esc(fmtCompactNum(xMin + xSpan*f))+'</text>';
       }).join("");
-      return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+sw+' '+sh+'" style="width:100%;height:220px;display:block">' +
-        '<line x1="'+spL+'" y1="'+(spT+ph)+'" x2="'+(sw-spR)+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.14)"/>' +
-        '<line x1="'+spL+'" y1="'+spT+'" x2="'+spL+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.14)"/>' +
-        '<text x="'+(spL-8)+'" y="'+(spT+8)+'" text-anchor="end" fill="#7c7c86" font-size="10.5">'+esc(fmtAiNum(yMax))+'</text>' +
-        '<text x="'+(spL-8)+'" y="'+(spT+ph)+'" text-anchor="end" fill="#7c7c86" font-size="10.5">'+esc(fmtAiNum(yMin))+'</text>' +
-        '<text x="'+(sw/2)+'" y="'+(sh-6)+'" text-anchor="middle" fill="#8e8e98" font-size="11">'+esc(metricCol)+' vs '+esc(m2)+'</text>' +
+      var sDots = rawSlice.map(function(p){
+        var cx = spL + ((p.x - xMin) / xSpan) * pw;
+        var cy = spT + ph - ((p.y - yMin) / ySpan) * ph;
+        var lbl = String(p.r[labelCol] !== undefined && p.r[labelCol] !== null ? p.r[labelCol] : "Row");
+        return '<circle class="ai-hit" data-orig-idxs="'+p.origIdx+'" data-lbl="'+esc(lbl)+'" data-val="'+esc(fmtAiNum(p.x)+' / '+fmtAiNum(p.y))+'" data-pct="'+esc(metricCol+' / '+m2)+'" data-vsavg="" cx="'+cx.toFixed(1)+'" cy="'+cy.toFixed(1)+'" r="6" fill="#38bdf8" fill-opacity="0.85" stroke="#09090d" stroke-width="1.5"/>';
+      }).join("");
+      return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+sw+' '+sh+'" style="width:100%;height:236px;display:block">' +
+        sGrid +
+        '<line x1="'+spL+'" y1="'+(spT+ph)+'" x2="'+(sw-spR)+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.16)"/>' +
+        '<line x1="'+spL+'" y1="'+spT+'" x2="'+spL+'" y2="'+(spT+ph)+'" stroke="rgba(255,255,255,0.16)"/>' +
+        '<text x="'+(sw/2)+'" y="'+(sh-4)+'" text-anchor="middle" fill="#8e8e98" font-size="10.5">X: '+esc(metricCol)+'  ·  Y: '+esc(m2)+'</text>' +
         sDots + '</svg>';
     }
 
-    // Default: crisp interactive SVG horizontal Bar Chart with Avg benchmark line
-    var bw = 640, rowH = 29, bPadL = 148, bPadR = 92, bPadT = 18;
-    var bh = bPadT + sliceItems.length * rowH + 10;
+    // Default: crisp interactive SVG horizontal Bar Chart with X-axis ticks, color tiers, & Avg benchmark
+    var bw = 640, rowH = 30, bPadL = 156, bPadR = 88, bPadT = 22, bPadB = 26;
+    var bh = bPadT + sliceItems.length * rowH + bPadB;
     var zoomedB = maxVal > 0 && minVal > 0 && ((maxVal - minVal) / maxVal) < 0.15;
-    var barBase = zoomedB ? minVal * 0.96 : 0;
+    var barBase = zoomedB ? minVal * 0.95 : Math.min(minVal, 0);
     var barSpan = (maxVal - barBase) || 1;
     var maxBarW = bw - bPadL - bPadR;
+    var xGrid = [0, 0.5, 1].map(function(f){
+      var gx = bPadL + maxBarW * f;
+      var gVal = barBase + barSpan * f;
+      return '<line x1="'+gx.toFixed(1)+'" y1="'+bPadT+'" x2="'+gx.toFixed(1)+'" y2="'+(bh-bPadB)+'" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3"/>' +
+        '<text x="'+gx.toFixed(1)+'" y="'+(bh-8)+'" text-anchor="middle" fill="#7c7c86" font-size="10" font-family="ui-monospace,monospace">'+esc(fmtCompactNum(gVal))+'</text>';
+    }).join("");
     var avgX = bPadL + Math.max(0, Math.min(maxBarW, ((avgVal - barBase) / barSpan) * maxBarW));
-    var avgGuide = '<line x1="'+avgX.toFixed(1)+'" y1="'+(bPadT-2)+'" x2="'+avgX.toFixed(1)+'" y2="'+(bh-6)+'" stroke="rgba(251,191,36,0.5)" stroke-dasharray="4 3"/>' +
-      '<text x="'+avgX.toFixed(1)+'" y="11" text-anchor="middle" fill="#fcd34d" font-size="9.5" font-family="ui-monospace,monospace">avg '+esc(fmtAiNum(avgVal))+'</text>';
+    var avgGuide = '<line x1="'+avgX.toFixed(1)+'" y1="'+(bPadT-2)+'" x2="'+avgX.toFixed(1)+'" y2="'+(bh-bPadB)+'" stroke="rgba(251,191,36,0.65)" stroke-dasharray="4 3"/>' +
+      '<text x="'+avgX.toFixed(1)+'" y="12" text-anchor="middle" fill="#fcd34d" font-size="10" font-family="ui-monospace,monospace">avg '+esc(fmtCompactNum(avgVal))+'</text>';
     var barSvgRows = sliceItems.map(function(x, i){
       var v = x.val;
       var y = bPadT + i * rowH;
-      var wPx = Math.max(10, Math.round(((v - barBase) / barSpan) * maxBarW));
+      var wPx = Math.max(8, Math.round(((v - barBase) / barSpan) * maxBarW));
       var isTop = v === maxVal;
-      var lbl = String(x.r[labelCol] !== undefined && x.r[labelCol] !== null ? x.r[labelCol] : "");
-      if(lbl.length > 20) lbl = lbl.slice(0, 18) + "…";
+      var isAbove = v >= avgVal;
+      var barFill = isTop ? "url(#nlBarTop)" : (isAbove ? "url(#nlBarHi)" : "url(#nlBarBase)");
+      var lbl = x.label.length > 20 ? x.label.slice(0, 18) + "…" : x.label;
       return '<g class="ai-hit"'+tipAttrs(x)+'>' +
-        '<text x="'+(bPadL-10)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#f4f4f6":"#a4a4ae")+'" font-size="12" font-family="Inter,sans-serif">'+esc(lbl)+'</text>' +
-        '<rect x="'+bPadL+'" y="'+(y+6)+'" width="'+maxBarW+'" height="12" rx="6" fill="rgba(255,255,255,0.06)"/>' +
-        '<rect x="'+bPadL+'" y="'+(y+6)+'" width="'+wPx+'" height="12" rx="6" fill="'+(isTop?"#34d399":"#e4e4e7")+'"/>' +
-        '<text x="'+(bw-8)+'" y="'+(y+17)+'" text-anchor="end" fill="'+(isTop?"#6ee7b7":"#e4e4e7")+'" font-size="12" font-weight="'+(isTop?"600":"400")+'" font-family="ui-monospace,monospace">'+esc(fmtAiNum(v))+'</text>' +
+        '<text x="'+(bPadL-10)+'" y="'+(y+18)+'" text-anchor="end" fill="'+(isTop?"#ffffff":"#b4b4be")+'" font-size="12" font-weight="'+(isTop?"600":"400")+'" font-family="Inter,sans-serif">'+esc(lbl)+'</text>' +
+        '<rect x="'+bPadL+'" y="'+(y+7)+'" width="'+maxBarW+'" height="13" rx="6.5" fill="rgba(255,255,255,0.05)"/>' +
+        '<rect x="'+bPadL+'" y="'+(y+7)+'" width="'+wPx+'" height="13" rx="6.5" fill="'+barFill+'"/>' +
+        '<text x="'+(bw-6)+'" y="'+(y+18)+'" text-anchor="end" fill="'+(isTop?"#6ee7b7":"#e4e4e7")+'" font-size="12" font-weight="'+(isTop?"600":"400")+'" font-family="ui-monospace,monospace">'+esc(fmtCompactNum(v))+'</text>' +
         '</g>';
     }).join("");
-    return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+bw+' '+bh+'" style="width:100%;height:'+bh+'px;display:block">'+barSvgRows+avgGuide+'</svg>';
+    return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+bw+' '+bh+'" style="width:100%;height:'+bh+'px;display:block">' +
+      '<defs>' +
+        '<linearGradient id="nlBarTop" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#6ee7b7"/></linearGradient>' +
+        '<linearGradient id="nlBarHi" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#0284c7"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient>' +
+        '<linearGradient id="nlBarBase" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#52525b"/><stop offset="100%" stop-color="#a1a1aa"/></linearGradient>' +
+      '</defs>' +
+      xGrid + barSvgRows + avgGuide +
+      (zoomedB ? '<text x="'+(bw-6)+'" y="'+(bh-8)+'" text-anchor="end" fill="#71717a" font-size="9.5">zoomed axis</text>' : '') +
+      '</svg>';
   }
 
   function renderAiAnalysisPanel(containerEl, columns, rows, chartSpec, parentCard){
@@ -848,6 +964,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       labelCol: info.defaultLabel,
       metricCol: info.defaultMetric,
       secondMetric: info.secondMetric,
+      aggMode: info.defaultAgg,
       sortMode: "orig",
       topLimit: "12"
     };
@@ -861,7 +978,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var typeNames = { bar: "Bar Chart", line: "Line / Area Chart", donut: "Donut Chart", kpi: "KPI Cards", scatter: "Scatter Plot" };
 
     function paint(){
-      var insights = buildAiInsights(rows || [], stateVis.labelCol, stateVis.metricCol);
+      var isDateCol = info.dateCols.indexOf(stateVis.labelCol) >= 0;
+      var series = prepareSeriesData(rows || [], stateVis.labelCol, stateVis.metricCol, stateVis.aggMode, stateVis.sortMode, isDateCol);
+      var insights = buildAiInsights(series.items, stateVis.labelCol, stateVis.metricCol, stateVis.aggMode, isDateCol);
       var labelOpts = info.labelCols.map(function(c){
         return '<option value="'+esc(c)+'"'+(c===stateVis.labelCol?' selected':'')+'>'+esc(c)+'</option>';
       }).join("");
@@ -870,6 +989,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             return '<option value="'+esc(c)+'"'+(c===stateVis.metricCol?' selected':'')+'>'+esc(c)+'</option>';
           }).join("")
         : '<option value="">None</option>';
+      var yMetricOpts = info.numCols.map(function(c){
+        return '<option value="'+esc(c)+'"'+(c===stateVis.secondMetric?' selected':'')+'>'+esc(c)+'</option>';
+      }).join("");
 
       containerEl.innerHTML =
         '<div class="ai-analysis-panel">' +
@@ -896,13 +1018,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             '</div>' +
             '<div class="ai-axis-controls">' +
               '<label>Label <select class="ai-sel-label">'+labelOpts+'</select></label>' +
-              '<label>Metric <select class="ai-sel-metric">'+metricOpts+'</select></label>' +
+              '<label>'+(stateVis.type==="scatter"?"X ":"Metric ")+'<select class="ai-sel-metric">'+metricOpts+'</select></label>' +
+              (stateVis.type==="scatter" && info.numCols.length >= 2 ? '<label>Y <select class="ai-sel-ymetric">'+yMetricOpts+'</select></label>' : '') +
+              (series.hasDuplicates && stateVis.type!=="scatter" ? '<label>Group <select class="ai-sel-agg"><option value="sum"'+(stateVis.aggMode==="sum"?" selected":"")+'>Sum</option><option value="avg"'+(stateVis.aggMode==="avg"?" selected":"")+'>Avg</option><option value="max"'+(stateVis.aggMode==="max"?" selected":"")+'>Max</option><option value="count"'+(stateVis.aggMode==="count"?" selected":"")+'>Count</option></select></label>' : '') +
             '</div>' +
           '</div>' +
           '<div class="ai-subbar">' +
             '<div class="ai-pill-group">' +
               '<span class="muted" style="font-size:11.5px;margin-right:4px">Sort:</span>' +
-              '<button type="button" class="ai-mini-pill ai-sort-btn'+(stateVis.sortMode==="orig"?" active":"")+'" data-sort="orig">SQL Order</button>' +
+              '<button type="button" class="ai-mini-pill ai-sort-btn'+(stateVis.sortMode==="orig"?" active":"")+'" data-sort="orig">'+(isDateCol?"Chronological":"SQL Order")+'</button>' +
               '<button type="button" class="ai-mini-pill ai-sort-btn'+(stateVis.sortMode==="desc"?" active":"")+'" data-sort="desc">Highest &darr;</button>' +
               '<button type="button" class="ai-mini-pill ai-sort-btn'+(stateVis.sortMode==="asc"?" active":"")+'" data-sort="asc">Lowest &uarr;</button>' +
             '</div>' +
@@ -914,8 +1038,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               '<button type="button" class="ai-mini-pill ai-top-btn'+(stateVis.topLimit==="all"?" active":"")+'" data-top="all">All</button>' +
             '</div>' +
           '</div>' +
-          '<div class="ai-visual-canvas">'+renderAiVisualHtml(stateVis.type, rows || [], stateVis.labelCol, stateVis.metricCol, stateVis.secondMetric, stateVis.sortMode, stateVis.topLimit)+'</div>' +
-          '<p class="muted" style="font-size:11.5px;margin-top:8px">Tip: Hover any element for details, or click to highlight its row in the Results table above.</p>' +
+          '<div class="ai-visual-canvas">'+renderAiVisualHtml(stateVis.type, rows || [], series, stateVis.labelCol, stateVis.metricCol, stateVis.secondMetric, stateVis.topLimit)+'</div>' +
+          '<p class="muted" style="font-size:11.5px;margin-top:8px">Tip: Hover any element for exact values, or click to highlight matching rows in the Results table above.</p>' +
         '</div>';
 
       var tip = getAiTooltip();
@@ -947,7 +1071,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             });
             if(defaultCenterVal && defaultCenterLbl){
               defaultCenterVal.textContent = el.dataset.val || origCenterVal;
-              defaultCenterLbl.textContent = (el.dataset.lbl || "") + " (" + (el.dataset.pct || "") + ")";
+              defaultCenterLbl.textContent = (el.dataset.lbl || "").slice(0, 18) + " (" + (el.dataset.pct || "") + ")";
             }
           }
         });
@@ -964,13 +1088,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           }
         });
         el.addEventListener("click", function(){
-          if(!parentCard || el.dataset.origIdx === undefined) return;
+          if(!parentCard || !el.dataset.origIdxs) return;
           var trs = parentCard.querySelectorAll("tbody tr");
-          var targetRow = trs[Number(el.dataset.origIdx)];
-          if(!targetRow) return;
+          var idxs = el.dataset.origIdxs.split(",").map(function(s){ return Number(s); }).filter(function(n){ return !isNaN(n); });
+          if(!idxs.length) return;
           trs.forEach(function(r){ r.classList.remove("row-highlight"); });
-          targetRow.classList.add("row-highlight");
-          targetRow.scrollIntoView({behavior: "smooth", block: "center"});
+          var firstTarget = null;
+          idxs.forEach(function(idx){
+            if(trs[idx]){
+              trs[idx].classList.add("row-highlight");
+              if(!firstTarget) firstTarget = trs[idx];
+            }
+          });
+          if(firstTarget) firstTarget.scrollIntoView({behavior: "smooth", block: "center"});
         });
       });
 
@@ -985,12 +1115,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       });
       var selL = containerEl.querySelector(".ai-sel-label");
       var selM = containerEl.querySelector(".ai-sel-metric");
+      var selY = containerEl.querySelector(".ai-sel-ymetric");
+      var selA = containerEl.querySelector(".ai-sel-agg");
       if(selL) selL.addEventListener("change", function(){ stateVis.labelCol = selL.value; paint(); });
       if(selM) selM.addEventListener("change", function(){
         stateVis.metricCol = selM.value;
-        stateVis.secondMetric = info.numCols.find(function(c){ return c !== selM.value; }) || selM.value;
+        stateVis.aggMode = /avg|mean|rate|pct|percent|ratio|score/i.test(selM.value) ? "avg" : "sum";
+        if(stateVis.secondMetric === selM.value){
+          stateVis.secondMetric = info.numCols.find(function(c){ return c !== selM.value; }) || selM.value;
+        }
         paint();
       });
+      if(selY) selY.addEventListener("change", function(){ stateVis.secondMetric = selY.value; paint(); });
+      if(selA) selA.addEventListener("change", function(){ stateVis.aggMode = selA.value; paint(); });
       var copyBtn = containerEl.querySelector(".ai-copy-insights");
       if(copyBtn){
         copyBtn.addEventListener("click", function(){
