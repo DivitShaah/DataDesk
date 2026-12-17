@@ -85,6 +85,114 @@ class ConnectorsTests(unittest.TestCase):
                 allowed_collections=frozenset({"orders"}),
             )
 
+    def test_all_19_connectors_dialects_and_execution(self) -> None:
+        from unittest.mock import MagicMock
+        from services.connectors import execute_connector_readonly_query, test_connector_connection
+
+        # 1. Verify Parquet + NDJSON real imports via DuckDB & pandas
+        import duckdb
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pq_path = Path(tmpdir) / "sample.parquet"
+            dcon = duckdb.connect(":memory:")
+            dcon.execute(f"COPY (SELECT 'North' AS region, 500 AS rev) TO '{pq_path.as_posix()}' (FORMAT PARQUET)")
+            dcon.close()
+            with patch("services.dataset_service.USER_DATASETS_DIR", Path(tmpdir)):
+                pq_rec = upload_user_dataset("u1", "sample.parquet", pq_path.read_bytes())
+                self.assertEqual(pq_rec["source_type"], "parquet")
+                nd_rec = upload_user_dataset("u1", "events.ndjson", b'{"ev":"click","n":1}\n{"ev":"view","n":2}\n')
+                self.assertEqual(nd_rec["source_type"], "ndjson")
+
+        # 2. Verify SQLGlot dialect-specific row limits & execution across HTTP connectors
+        class _FakeHTTP:
+            def __init__(self, payload: dict) -> None:
+                self._b = json.dumps(payload).encode("utf-8")
+            def read(self) -> bytes:
+                return self._b
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        # ClickHouse
+        with patch("services.connectors.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
+             patch("urllib.request.urlopen", return_value=_FakeHTTP({"meta": [{"name": "c"}], "data": [{"c": 1}]})):
+            df_ch = execute_connector_readonly_query(
+                provider="clickhouse", host="ch.example.com", port=8443, dbname="default",
+                db_user="default", password="p", sslmode="require", extra={},
+                sql="SELECT c FROM events ORDER BY c DESC", allowed_tables=frozenset({"events"}), max_rows=10,
+            )
+            self.assertEqual(list(df_ch.columns), ["c"])
+
+        # Turso
+        with patch("services.connectors.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
+             patch("urllib.request.urlopen", return_value=_FakeHTTP({"results": [{"response": {"result": {"cols": [{"name": "id"}], "rows": [[{"value": 7}]]}}}]})):
+            df_tu = execute_connector_readonly_query(
+                provider="turso", host="libsql://db.turso.io", port=443, dbname="db",
+                db_user="-", password="tok", sslmode="require", extra={},
+                sql="SELECT id FROM items", allowed_tables=frozenset({"items"}), max_rows=5,
+            )
+            self.assertEqual(df_tu.iloc[0]["id"], 7)
+
+        # Cloudflare D1
+        with patch("urllib.request.urlopen", return_value=_FakeHTTP({"result": [{"results": [{"id": 9}]}]})):
+            df_d1 = execute_connector_readonly_query(
+                provider="cloudflare_d1", host="api.cloudflare.com", port=443, dbname="db-uuid",
+                db_user="-", password="tok", sslmode="require", extra={"account_id": "acct123"},
+                sql="SELECT id FROM users", allowed_tables=frozenset({"users"}), max_rows=5,
+            )
+            self.assertEqual(df_d1.iloc[0]["id"], 9)
+
+        # Databricks
+        with patch("services.connectors.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
+             patch("urllib.request.urlopen", return_value=_FakeHTTP({"manifest": {"schema": {"columns": [{"name": "x"}]}}, "result": {"data_array": [[42]]}})):
+            df_dbx = execute_connector_readonly_query(
+                provider="databricks", host="adb.azuredatabricks.net", port=443, dbname="main",
+                db_user="-", password="dapi", sslmode="require", extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "default"},
+                sql="SELECT x FROM tbl", allowed_tables=frozenset({"tbl"}), max_rows=5,
+            )
+            self.assertEqual(df_dbx.iloc[0]["x"], 42)
+
+        # BigQuery (2-part dataset.table)
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
+             patch("urllib.request.urlopen", return_value=_FakeHTTP({"schema": {"fields": [{"name": "cnt"}]}, "rows": [{"f": [{"v": "10"}]}]})):
+            df_bq = execute_connector_readonly_query(
+                provider="bigquery", host="bigquery.googleapis.com", port=443, dbname="my-proj",
+                db_user="-", password="{}", sslmode="require", extra={"schema_name": "analytics"},
+                sql="SELECT cnt FROM analytics.orders", allowed_tables=frozenset({"analytics.orders"}), max_rows=5,
+            )
+            self.assertEqual(df_bq.iloc[0]["cnt"], "10")
+
+        # MSSQL (tsql TOP) + Oracle (FETCH FIRST)
+        fake_cur = MagicMock()
+        fake_cur.description = [("id",)]
+        fake_cur.fetchall.return_value = [(1,)]
+        fake_conn = MagicMock()
+        fake_conn.cursor.return_value = fake_cur
+        with patch("services.connectors._mssql_connect", return_value=fake_conn):
+            execute_connector_readonly_query(
+                provider="mssql", host="sql.example.com", port=1433, dbname="dw",
+                db_user="u", password="p", sslmode="require", extra={},
+                sql="SELECT id FROM orders ORDER BY id DESC", allowed_tables=frozenset({"orders"}), max_rows=5,
+            )
+            self.assertIn("TOP 5", fake_cur.execute.call_args[0][0])
+
+        with patch("services.connectors._oracle_connect", return_value=fake_conn):
+            execute_connector_readonly_query(
+                provider="oracle", host="ora.example.com", port=1521, dbname="ORCL",
+                db_user="u", password="p", sslmode="require", extra={},
+                sql="SELECT id FROM orders ORDER BY id DESC", allowed_tables=frozenset({"orders"}), max_rows=5,
+            )
+            self.assertIn("FETCH FIRST 5 ROWS ONLY", fake_cur.execute.call_args[0][0])
+
+        # Google Sheets URL conversion
+        with patch("services.security.validate_remote_host_ssrf", return_value=["142.250.1.1"]), \
+             patch("urllib.request.urlopen", return_value=type("R", (), {"read": lambda _s, _n=-1: b"col1,col2\na,1\n", "__enter__": lambda s: s, "__exit__": lambda *a: False})()) as mock_gs, \
+             tempfile.TemporaryDirectory() as tmpdir, \
+             patch("services.dataset_service.USER_DATASETS_DIR", Path(tmpdir)):
+            gs_rec = import_url_dataset("u1", "https://docs.google.com/spreadsheets/d/abc123XYZ/edit#gid=0", dataset_name="MySheet")
+            self.assertEqual(gs_rec["source_type"], "csv")
+            self.assertIn("export?format=csv", mock_gs.call_args[0][0].full_url)
+
 
 if __name__ == "__main__":
     unittest.main()

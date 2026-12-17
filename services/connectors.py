@@ -532,6 +532,10 @@ def _bigquery_access_token(sa_json_str: str) -> str:
         return str(json.loads(resp.read().decode("utf-8"))["access_token"])
 
 
+def _bigquery_rest_get(token: str, url: str) -> dict[str, Any]:
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 def _bigquery_query(project_id: str, sa_json_str: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
     token = _bigquery_access_token(sa_json_str)
     clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", project_id or "")
@@ -749,21 +753,25 @@ def discover_connector_schema(
             schema.setdefault(str(r["table_name"]), []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
 
     elif provider == "bigquery":
-        ds = str(extra.get("schema_name") or "").strip()
-        if ds:
-            sql = f"SELECT table_name, column_name, data_type FROM `{dbname}.{ds}.INFORMATION_SCHEMA.COLUMNS` ORDER BY table_name, ordinal_position"
-            _, rows = _bigquery_query(dbname, password, sql)
-            for r in rows:
-                schema.setdefault(f"{ds}.{r['table_name']}", []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+        token = _bigquery_access_token(password)
+        clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", dbname or "")
+        ds_filter = str(extra.get("schema_name") or "").strip()
+        if ds_filter:
+            ds_names = [ds_filter]
         else:
-            _, ds_rows = _bigquery_query(dbname, password, f"SELECT schema_name FROM `{dbname}.INFORMATION_SCHEMA.SCHEMATA` LIMIT 15")
-            for dr in ds_rows:
-                dname = str(dr.get("schema_name") or "")
-                if not dname:
+            ds_payload = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets?maxResults=25")
+            ds_names = [str((d.get("datasetReference") or {}).get("datasetId") or "") for d in ds_payload.get("datasets", [])]
+        for dname in ds_names:
+            if not dname:
+                continue
+            tbls_payload = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets/{urllib.parse.quote(dname)}/tables?maxResults=50")
+            for t in tbls_payload.get("tables", []):
+                tid = str((t.get("tableReference") or {}).get("tableId") or "")
+                if not tid:
                     continue
-                _, rows = _bigquery_query(dbname, password, f"SELECT table_name, column_name, data_type FROM `{dbname}.{dname}.INFORMATION_SCHEMA.COLUMNS` ORDER BY table_name, ordinal_position")
-                for r in rows:
-                    schema.setdefault(f"{dname}.{r['table_name']}", []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+                tmeta = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets/{urllib.parse.quote(dname)}/tables/{urllib.parse.quote(tid)}")
+                fields = (tmeta.get("schema") or {}).get("fields", [])
+                schema[f"{dname}.{tid}"] = [{"column": str(f.get("name") or ""), "type": str(f.get("type") or "STRING")} for f in fields]
 
     elif provider == "duckdb":
         import duckdb
@@ -829,8 +837,8 @@ def execute_connector_readonly_query(
         )
 
     ast = parse_read_only_select(sql, allowed_tables=allowed_tables, dialect=dialect)
-    normalized_sql = ast.sql(dialect=dialect)
-    wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS nl2sql_res LIMIT {int(max_rows)}"
+    limited_ast = ast.limit(int(max_rows)) if hasattr(ast, "limit") else ast
+    wrapped_sql = limited_ast.sql(dialect=dialect)
 
     if provider in ("mysql", "mariadb"):
         conn = _mysql_connect(host, port or 3306, dbname, db_user, password, sslmode)
@@ -847,7 +855,7 @@ def execute_connector_readonly_query(
         conn = _mssql_connect(host, port or 1433, dbname, db_user, password)
         try:
             cur = conn.cursor()
-            cur.execute(f"SELECT TOP {int(max_rows)} * FROM ({normalized_sql}) AS nl2sql_res")
+            cur.execute(wrapped_sql)
             cols = [d[0] for d in cur.description] if cur.description else []
             return pd.DataFrame(cur.fetchall(), columns=cols)
         finally:
@@ -857,7 +865,7 @@ def execute_connector_readonly_query(
         conn = _oracle_connect(host, port or 1521, dbname, db_user, password)
         try:
             cur = conn.cursor()
-            cur.execute(f"SELECT * FROM ({normalized_sql}) WHERE ROWNUM <= {int(max_rows)}")
+            cur.execute(wrapped_sql)
             cols = [d[0] for d in cur.description] if cur.description else []
             return pd.DataFrame(cur.fetchall(), columns=cols)
         finally:

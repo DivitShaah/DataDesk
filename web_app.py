@@ -843,7 +843,10 @@ async def api_connections_query(request: Request) -> JSONResponse:
                 ' or {"collection": "...", "pipeline": [...], "explanation": "..."}. Never use $out or $merge.'
             )
             raw = complete_chat_with_fallback(sys_p, question, temperature=0.0)
-            spec = json.loads(raw)
+            import re as _re
+
+            m_json = _re.search(r"\{.*\}", raw, _re.DOTALL)
+            spec = json.loads(m_json.group(0) if m_json else raw)
             df = execute_mongodb_readonly(
                 host=summary.host, port=summary.port, dbname=summary.dbname,
                 db_user=summary.db_user, password=secret, query_json=json.dumps(spec),

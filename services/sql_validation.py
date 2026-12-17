@@ -176,7 +176,12 @@ def parse_read_only_select(
         name = table.name.lower()
         schema = table.db.lower()
         catalog = table.catalog.lower()
-        if not name or catalog:
+        if not name:
+            raise SQLValidationError("Only approved public tables may be queried.")
+        if catalog:
+            full_three = f"{catalog}.{schema}.{name}" if schema else f"{catalog}.{name}"
+            if full_three in tables_allowlist:
+                continue
             raise SQLValidationError("Only approved public tables may be queried.")
         if not schema and name in cte_names:
             continue
