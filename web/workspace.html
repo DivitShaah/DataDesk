@@ -72,10 +72,14 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .summary-box{background:rgba(186,208,255,.08);border:1px solid rgba(186,208,255,.28);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.55;color:#eef3ff}
 .error-box{background:rgba(190,55,45,.14);border:1px solid rgba(255,115,105,.45);border-radius:8px;padding:12px 14px;color:#ffd5d1;font-size:13.5px}
 .ok-box{background:rgba(60,180,120,.14);border:1px solid rgba(90,220,150,.4);border-radius:8px;padding:11px 14px;color:#d6ffe7;font-size:13.5px}
-.table-wrap{overflow-x:auto;border:1px solid var(--border-soft);border-radius:8px;margin-top:8px}
+.table-wrap{overflow:auto;max-height:440px;border:1px solid var(--border-soft);border-radius:8px;margin-top:8px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.2) transparent}
+.table-wrap::-webkit-scrollbar{width:6px;height:6px}
+.table-wrap::-webkit-scrollbar-thumb{background:rgba(255,255,255,.2);border-radius:999px}
+.tbl-pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;padding:8px 12px;border:1px solid var(--border-soft);border-radius:8px;background:rgba(255,255,255,.02);font-size:12.5px;color:var(--muted)}
+.tbl-pager-btns{display:flex;align-items:center;gap:6px}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--border-soft);white-space:nowrap}
-th{background:rgba(255,255,255,.06);color:#f2f2f2;font-weight:500}
+th{position:sticky;top:0;z-index:2;background:#16161b;color:#f2f2f2;font-weight:500}
 td{color:#d4d4d4;font-variant-numeric:tabular-nums}
 tr:last-child td{border-bottom:none}
 .section-label{font-size:12.5px;font-weight:500;color:var(--muted);margin:14px 0 6px}
@@ -1123,15 +1127,17 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         });
         el.addEventListener("click", function(){
           if(!parentCard || !el.dataset.origIdxs) return;
-          var trs = parentCard.querySelectorAll("tbody tr");
           var idxs = el.dataset.origIdxs.split(",").map(function(s){ return Number(s); }).filter(function(n){ return !isNaN(n); });
           if(!idxs.length) return;
+          if(parentCard._goToRowPage) parentCard._goToRowPage(idxs[0]);
+          var trs = parentCard.querySelectorAll("tbody tr");
           trs.forEach(function(r){ r.classList.remove("row-highlight"); });
           var firstTarget = null;
           idxs.forEach(function(idx){
-            if(trs[idx]){
-              trs[idx].classList.add("row-highlight");
-              if(!firstTarget) firstTarget = trs[idx];
+            var tr = parentCard.querySelector('tbody tr[data-orig-row="'+idx+'"]');
+            if(tr){
+              tr.classList.add("row-highlight");
+              if(!firstTarget) firstTarget = tr;
             }
           });
           if(firstTarget) firstTarget.scrollIntoView({behavior: "smooth", block: "center"});
@@ -1217,10 +1223,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     paint();
   }
 
-  function renderTableHtml(columns, rows){
+  function renderTableHtml(columns, rows, maxDisplay, startIdx){
     if(!columns || !columns.length) return '<p class="muted">No columns returned.</p>';
+    var offset = startIdx || 0;
+    var visibleRows = maxDisplay ? rows.slice(offset, offset + maxDisplay) : rows;
     var thead = "<thead><tr>" + columns.map(function(c){return "<th>"+esc(c)+"</th>";}).join("") + "</tr></thead>";
-    var tbody = "<tbody>" + rows.map(function(r){return "<tr>"+columns.map(function(c){return "<td>"+esc(r[c])+"</td>";}).join("")+"</tr>";}).join("") + "</tbody>";
+    var tbody = "<tbody>" + visibleRows.map(function(r, i){return '<tr data-orig-row="'+(offset + i)+'">'+columns.map(function(c){return "<td>"+esc(r[c])+"</td>";}).join("")+"</tr>";}).join("") + "</tbody>";
     return '<div class="table-wrap"><table>'+thead+tbody+"</table></div>";
   }
 
@@ -1259,16 +1267,49 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var truncNote = item.truncated ? '<p class="muted" style="margin-top:6px">Results capped at safety limit ('+(item.row_cap || outcome.row_cap || 100)+' rows).</p>' : "";
       var hasRows = !!(item.rows && item.rows.length && item.columns && item.columns.length);
       var qLangLabel = item.query_language_label || outcome.query_language_label || "SQL";
+      var pageSize = 50;
+      var curPage = 0;
+      var totalRows = item.rows ? item.rows.length : (item.row_count || 0);
+      var totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+      var countLabel = totalRows > pageSize
+        ? 'Results (showing 1\u2013'+Math.min(pageSize, totalRows)+' of '+totalRows+' rows)'
+        : 'Results ('+totalRows+' row'+(totalRows===1?"":"s")+')';
       card.innerHTML = header + summaryHtml +
         '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated '+esc(qLangLabel)+'</span><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         (hasRows ? '<label class="check-item" style="font-size:12px;color:#a4a4ae;gap:5px"><input type="checkbox" class="pdf-inc-chart"><span>Include Chart</span></label>' : '') +
         '<button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy Query</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (Query + Output)</button></div></div>' +
         '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
         (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
-        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Results ('+item.row_count+' row'+(item.row_count===1?"":"s")+')</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div></div>' +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label res-count-lbl" style="margin:0">'+countLabel+'</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div></div>' +
         truncNote +
-        renderTableHtml(item.columns, item.rows) +
+        '<div class="res-table-slot">' + renderTableHtml(item.columns, item.rows, pageSize, 0) + '</div>' +
+        (totalPages > 1
+          ? '<div class="tbl-pager"><span class="tbl-pager-info">Page 1 of '+totalPages+' ('+pageSize+' per page · exports include all '+totalRows+')</span><div class="tbl-pager-btns"><button type="button" class="btn btn-ghost btn-sm tbl-prev-btn" disabled>&larr; Prev</button><button type="button" class="btn btn-ghost btn-sm tbl-next-btn">Next &rarr;</button></div></div>'
+          : '') +
         (hasRows ? '<div class="ai-analysis-bar"><span class="muted" style="font-size:13px">Want insights and recommended charts from this output?</span><button type="button" class="btn btn-solid btn-sm ai-analysis-btn">&#10024; AI Analysis</button></div><div class="ai-analysis-slot hidden"></div>' : "");
+      if(totalPages > 1){
+        var tblSlot = card.querySelector(".res-table-slot");
+        var countLblEl = card.querySelector(".res-count-lbl");
+        var infoEl = card.querySelector(".tbl-pager-info");
+        var prevBtn = card.querySelector(".tbl-prev-btn");
+        var nextBtn = card.querySelector(".tbl-next-btn");
+        function renderPage(nextPage){
+          curPage = Math.max(0, Math.min(totalPages - 1, nextPage));
+          var start = curPage * pageSize;
+          var end = Math.min(start + pageSize, totalRows);
+          tblSlot.innerHTML = renderTableHtml(item.columns, item.rows, pageSize, start);
+          if(countLblEl) countLblEl.textContent = "Results (showing " + (start + 1) + "\u2013" + end + " of " + totalRows + " rows)";
+          if(infoEl) infoEl.textContent = "Page " + (curPage + 1) + " of " + totalPages + " (" + pageSize + " per page · exports include all " + totalRows + ")";
+          if(prevBtn) prevBtn.disabled = curPage === 0;
+          if(nextBtn) nextBtn.disabled = curPage >= totalPages - 1;
+        }
+        prevBtn.addEventListener("click", function(){ renderPage(curPage - 1); });
+        nextBtn.addEventListener("click", function(){ renderPage(curPage + 1); });
+        card._goToRowPage = function(origIdx){
+          var targetPage = Math.floor(origIdx / pageSize);
+          if(targetPage !== curPage) renderPage(targetPage);
+        };
+      }
       card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
         navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
         e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy Query"; }, 1200);
