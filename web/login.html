@@ -407,7 +407,7 @@ button,input{font-family:inherit;color:inherit}
 
   function setMode(mode){
     if(!modeMeta[mode]) mode = "login";
-    document.querySelectorAll(".mode-tab").forEach(function(b){ b.classList.toggle("active", b.dataset.mode === mode); });
+    document.querySelectorAll("[data-mode]").forEach(function(b){ b.classList.toggle("active", b.dataset.mode === mode); });
     ["login","signup","reset"].forEach(function(m){ document.getElementById("form-"+m).classList.toggle("hidden", m !== mode); });
     document.getElementById("auth-heading").innerHTML = modeMeta[mode].h;
     document.getElementById("auth-sub").textContent = modeMeta[mode].s;
@@ -417,7 +417,7 @@ button,input{font-family:inherit;color:inherit}
     if(sw) sw.addEventListener("click", function(){ setMode(modeMeta[mode].next); });
   }
 
-  document.querySelectorAll(".mode-tab").forEach(function(b){
+  document.querySelectorAll("[data-mode]").forEach(function(b){
     b.addEventListener("click", function(){ setMode(b.dataset.mode); });
   });
   document.getElementById("to-reset-link").addEventListener("click", function(){ setMode("reset"); });
