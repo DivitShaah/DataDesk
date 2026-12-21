@@ -55,7 +55,7 @@ button,input{font-family:inherit;color:inherit}
 .card-sub{margin-top:4px;font-size:14px;color:var(--muted);line-height:1.45}
 
 .mode-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:14px 0;padding:4px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--border-soft)}
-.mode-tabs.su-mode-tabs{grid-template-columns:1fr 1fr;margin:0 0 12px}
+.mode-tabs.su-mode-tabs{grid-template-columns:repeat(3,1fr);margin:0 0 12px}
 .mode-tab{background:transparent;border:none;border-radius:8px;padding:7px 10px;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;white-space:nowrap;transition:background-color .18s,color .18s}
 .mode-tab.active{background:rgba(255,255,255,.12);color:#fff}
 
@@ -203,10 +203,11 @@ button,input{font-family:inherit;color:inherit}
       <!-- SIGN UP FORM -->
       <form id="form-signup" class="hidden">
         <div class="mode-tabs su-mode-tabs">
-          <button type="button" class="mode-tab active" data-su-mode="create_company">Create Company</button>
+          <button type="button" class="mode-tab active" data-su-mode="solo">Solo</button>
+          <button type="button" class="mode-tab" data-su-mode="create_company">Create Company</button>
           <button type="button" class="mode-tab" data-su-mode="join_company">Join via Invite</button>
         </div>
-        <div id="su-create-fields" class="field-grid-2">
+        <div id="su-create-fields" class="field-grid-2 hidden">
           <div class="field">
             <label class="field-label" for="signup-company-name">Company name</label>
             <input class="input" id="signup-company-name" type="text" autocomplete="organization" placeholder="Acme Corp">
@@ -455,7 +456,7 @@ button,input{font-family:inherit;color:inherit}
     } finally { btn.disabled = false; }
   });
 
-    var suMode = "create_company";
+    var suMode = "solo";
     document.querySelectorAll("[data-su-mode]").forEach(function(b){
       b.addEventListener("click", function(){
         suMode = b.dataset.suMode;
@@ -488,11 +489,11 @@ button,input{font-family:inherit;color:inherit}
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           signup_mode: suMode,
-          company_name: (document.getElementById("signup-company-name") || {}).value || "",
+          company_name: suMode === "create_company" ? ((document.getElementById("signup-company-name") || {}).value || "") : "",
           company_slug: suMode === "join_company"
             ? ((document.getElementById("signup-join-slug") || {}).value || "")
-            : ((document.getElementById("signup-company-slug") || {}).value || ""),
-          invite_code: (document.getElementById("signup-invite-code") || {}).value || "",
+            : (suMode === "create_company" ? ((document.getElementById("signup-company-slug") || {}).value || "") : ""),
+          invite_code: suMode === "join_company" ? ((document.getElementById("signup-invite-code") || {}).value || "") : "",
           full_name: document.getElementById("signup-name").value,
           email: document.getElementById("signup-email").value,
           password: pw,
