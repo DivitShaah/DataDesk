@@ -98,6 +98,24 @@ from services.security import SlidingWindowRateLimiter
 from services.sql_generation import generate_sql_demo
 from services.sql_validation import ALLOWED_TABLES, format_sql_for_display
 from services.supabase_client import SupabaseConfigError
+from services.tenant_service import (
+    TenantAccessError,
+    TenantContext,
+    TenantServiceError,
+    create_tenant_invite,
+    create_tenant_role,
+    create_tenant_with_admin,
+    delete_tenant_role,
+    filter_tables_for_role,
+    get_role_source_permission_map,
+    join_tenant_with_invite,
+    list_tenant_overview,
+    provision_company_member,
+    resolve_user_tenant_context,
+    set_role_source_permission,
+    toggle_member_active,
+    update_member_role,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
@@ -291,6 +309,7 @@ def _set_session_cookies(
     response: JSONResponse,
     user: AuthenticatedUser,
     request: Request | None = None,
+    company_slug: str | None = None,
 ) -> JSONResponse:
     max_age = 60 * 60 * 24 * 7
     secure_cookie = _is_https_request(request)
@@ -314,12 +333,23 @@ def _set_session_cookies(
             samesite="lax",
             path="/",
         )
+    if company_slug:
+        response.set_cookie(
+            "nl2sql_company_slug",
+            company_slug,
+            max_age=max_age,
+            httponly=True,
+            secure=secure_cookie,
+            samesite="lax",
+            path="/",
+        )
     return response
 
 
 def _clear_session_cookies(response: JSONResponse) -> JSONResponse:
     response.delete_cookie("nl2sql_access_token", path="/")
     response.delete_cookie("nl2sql_refresh_token", path="/")
+    response.delete_cookie("nl2sql_company_slug", path="/")
     return response
 
 
@@ -330,13 +360,23 @@ def _require_verified_user(request: Request) -> AuthenticatedUser:
     return verify_session(access_token, refresh_token=refresh_token)
 
 
-def _user_payload(user: AuthenticatedUser) -> dict[str, Any]:
+def _resolve_tenant_ctx(user: AuthenticatedUser, request: Request) -> TenantContext | None:
+    req_slug = (request.cookies.get("nl2sql_company_slug") or "").strip() or None
+    return resolve_user_tenant_context(user.user_id, requested_company_slug=req_slug)
+
+
+def _can_manage_sources(ctx: TenantContext | None) -> bool:
+    return ctx is None or ctx.is_admin or ctx.can_manage_sources
+
+
+def _user_payload(user: AuthenticatedUser, tenant_ctx: TenantContext | None = None) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "user_id": user.user_id,
         "email": user.email,
         "full_name": user.full_name,
         "role": user.role,
         "email_verified": user.email_verified,
+        "tenant": tenant_ctx.to_dict() if tenant_ctx is not None else None,
     }
     if user.role == "demo":
         payload["company_examples"] = COMPANY_EXAMPLES
@@ -522,6 +562,10 @@ async def api_auth_signup(request: Request) -> JSONResponse:
             {"error": "You must accept the Terms & Conditions, Privacy Policy, and Cookie Policy to create an account."},
             status_code=400,
         )
+    signup_mode = str(body.get("signup_mode") or "").strip().lower()
+    company_name = str(body.get("company_name") or "").strip()
+    company_slug = str(body.get("company_slug") or "").strip()
+    invite_code = str(body.get("invite_code") or "").strip()
     try:
         redirect_url = _public_base_url(request) + "/login"
         res = sign_up(
@@ -531,15 +575,34 @@ async def api_auth_signup(request: Request) -> JSONResponse:
             email_redirect_to=redirect_url,
         )
         user = res.get("user")
+        tenant_ctx: TenantContext | None = None
+        if user is not None:
+            if signup_mode == "join_company" or invite_code:
+                tenant_ctx = join_tenant_with_invite(
+                    user_id=user.user_id,
+                    email=user.email,
+                    company_slug=company_slug,
+                    invite_code=invite_code,
+                )
+            elif signup_mode == "create_company" or company_name:
+                tenant_ctx = create_tenant_with_admin(
+                    user_id=user.user_id,
+                    company_name=company_name or (user.full_name + "'s Workspace" if user.full_name else "My Workspace"),
+                    company_slug=company_slug,
+                )
         resp = JSONResponse(
             {
                 "requires_email_verification": bool(res.get("requires_email_verification")),
                 "email": res.get("email"),
-                "user": _user_payload(user) if user is not None else None,
+                "user": _user_payload(user, tenant_ctx) if user is not None else None,
             }
         )
-        return _set_session_cookies(resp, user, request) if user is not None else resp
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        return (
+            _set_session_cookies(resp, user, request, company_slug=tenant_ctx.tenant_slug if tenant_ctx else None)
+            if user is not None
+            else resp
+        )
+    except (AuthenticationError, SupabaseConfigError, TenantServiceError, TenantAccessError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
@@ -550,10 +613,17 @@ async def api_auth_login(request: Request) -> JSONResponse:
     body = await request.json()
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
+    requested_company = str(body.get("company_slug") or "").strip() or None
     try:
         user = login(str(body.get("email") or ""), str(body.get("password") or ""))
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = resolve_user_tenant_context(user.user_id, requested_company_slug=requested_company)
+        return _set_session_cookies(
+            JSONResponse({"user": _user_payload(user, tenant_ctx)}),
+            user,
+            request,
+            company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
+        )
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
 
@@ -585,8 +655,14 @@ async def api_auth_reset(request: Request) -> JSONResponse:
 async def api_auth_me(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+        return _set_session_cookies(
+            JSONResponse({"user": _user_payload(user, tenant_ctx)}),
+            user,
+            request,
+            company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
+        )
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
 
@@ -596,8 +672,14 @@ async def api_auth_session(request: Request) -> JSONResponse:
     refresh_token = str(body.get("refresh_token") or "").strip()
     try:
         user = verify_session(access_token, refresh_token=refresh_token)
-        return _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+        return _set_session_cookies(
+            JSONResponse({"user": _user_payload(user, tenant_ctx)}),
+            user,
+            request,
+            company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
+        )
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
 
@@ -691,31 +773,51 @@ async def api_connectors_catalog(_request: Request) -> JSONResponse:
 async def api_connections_list(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
-    conns = list_user_connections(user.user_id)
-    return JSONResponse(
-        {
-            "connections": [
-                {
-                    "id": c.id,
-                    "name": c.name,
-                    "provider": c.provider,
-                    "host": c.host,
-                    "port": c.port,
-                    "dbname": c.dbname,
-                    "db_user": c.db_user,
-                    "sslmode": c.sslmode,
-                    "selected_tables": c.selected_tables,
-                    "cached_schema": c.cached_schema,
-                    "last_status": c.last_status,
-                    "last_tested_at": c.last_tested_at,
-                }
-                for c in conns
-            ]
-        }
+    tenant_id = tenant_ctx.tenant_id if tenant_ctx else None
+    conns = list_user_connections(user.user_id, tenant_id=tenant_id)
+    perm_map = (
+        get_role_source_permission_map(tenant_ctx.role_id)
+        if (tenant_ctx and not _can_manage_sources(tenant_ctx))
+        else None
     )
+    out = []
+    for c in conns:
+        base_tables = c.selected_tables or list((c.cached_schema or {}).keys())
+        has_access, role_tables = filter_tables_for_role(
+            tenant_ctx,
+            source_type="connection",
+            source_id=c.id,
+            source_tables=base_tables,
+            perm_map=perm_map,
+        )
+        if not has_access:
+            continue
+        is_restricted = bool(tenant_ctx and not _can_manage_sources(tenant_ctx))
+        out.append(
+            {
+                "id": c.id,
+                "name": c.name,
+                "provider": c.provider,
+                "host": c.host,
+                "port": c.port,
+                "dbname": c.dbname,
+                "db_user": c.db_user,
+                "sslmode": c.sslmode,
+                "selected_tables": role_tables if is_restricted else c.selected_tables,
+                "cached_schema": (
+                    {t: cols for t, cols in (c.cached_schema or {}).items() if t in role_tables}
+                    if is_restricted
+                    else c.cached_schema
+                ),
+                "last_status": c.last_status,
+                "last_tested_at": c.last_tested_at,
+            }
+        )
+    return JSONResponse({"connections": out})
 
 
 async def api_connections_test(request: Request) -> JSONResponse:
@@ -723,9 +825,12 @@ async def api_connections_test(request: Request) -> JSONResponse:
     if limited is not None:
         return limited
     try:
-        _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can test or add data sources."}, status_code=403)
 
     body = await request.json()
     extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
@@ -751,8 +856,11 @@ async def api_connections_create(request: Request) -> JSONResponse:
         return limited
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can add data sources."}, status_code=403)
 
     body = await request.json()
     extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
@@ -770,6 +878,7 @@ async def api_connections_create(request: Request) -> JSONResponse:
             sslmode=str(body.get("sslmode") or "require"),
             extra=extra,
             discover_schema=True,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
         )
         return JSONResponse(
             {
@@ -799,8 +908,11 @@ async def api_connections_create(request: Request) -> JSONResponse:
 async def api_connections_update_tables(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can update permitted tables."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
     body = await request.json()
@@ -809,6 +921,7 @@ async def api_connections_update_tables(request: Request) -> JSONResponse:
         user_id=user.user_id,
         connection_id=conn_id,
         selected_tables=tables,
+        tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
     )
     return JSONResponse({"status": "ok"})
 
@@ -816,8 +929,11 @@ async def api_connections_update_tables(request: Request) -> JSONResponse:
 async def api_connections_refresh(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can refresh schemas."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
     try:
@@ -825,6 +941,7 @@ async def api_connections_refresh(request: Request) -> JSONResponse:
             user_id=user.user_id,
             user_email=user.email,
             connection_id=conn_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
         )
         return JSONResponse(
             {
@@ -840,14 +957,18 @@ async def api_connections_refresh(request: Request) -> JSONResponse:
 async def api_connections_delete(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can delete data sources."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
     delete_user_connection(
         user_id=user.user_id,
         user_email=user.email,
         connection_id=conn_id,
+        tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
     )
     return JSONResponse({"status": "ok"})
 
@@ -858,8 +979,11 @@ async def api_connections_query(request: Request) -> JSONResponse:
         return limited
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if tenant_ctx is not None and not tenant_ctx.can_query:
+        return JSONResponse({"error": "Your role does not have query permission."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
     body = await request.json()
@@ -870,6 +994,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
         summary, engine, secret, extra = get_owned_connection_context(
             user_id=user.user_id,
             connection_id=conn_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
         )
     except ConnectionServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
@@ -879,7 +1004,18 @@ async def api_connections_query(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
-    permitted = summary.selected_tables or list(summary.cached_schema.keys())
+    base_permitted = summary.selected_tables or list(summary.cached_schema.keys())
+    has_access, permitted = filter_tables_for_role(
+        tenant_ctx,
+        source_type="connection",
+        source_id=summary.id,
+        source_tables=base_permitted,
+    )
+    if not has_access or not permitted:
+        return JSONResponse(
+            {"error": "Access denied: your department role does not have permission for this database."},
+            status_code=403,
+        )
     schema_prompt = format_schema_for_prompt(summary.cached_schema, permitted)
     meta = CONNECTOR_BY_ID.get(summary.provider) or {}
     dialect = str(meta.get("dialect") or "postgres")
@@ -978,9 +1114,30 @@ async def api_connections_query(request: Request) -> JSONResponse:
 async def api_datasets_list(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    return JSONResponse({"datasets": list_user_datasets(user.user_id)})
+    owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
+    all_ds = list_user_datasets(owner_key)
+    if tenant_ctx and not _can_manage_sources(tenant_ctx):
+        perm_map = get_role_source_permission_map(tenant_ctx.role_id)
+        filtered_ds = []
+        for ds in all_ds:
+            ok, role_tables = filter_tables_for_role(
+                tenant_ctx,
+                source_type="dataset",
+                source_id=ds["id"],
+                source_tables=ds.get("tables") or [],
+                perm_map=perm_map,
+            )
+            if ok:
+                ds_copy = dict(ds)
+                ds_copy["tables"] = role_tables
+                if isinstance(ds.get("cached_schema"), dict):
+                    ds_copy["cached_schema"] = {t: cols for t, cols in ds["cached_schema"].items() if t in role_tables}
+                filtered_ds.append(ds_copy)
+        return JSONResponse({"datasets": filtered_ds})
+    return JSONResponse({"datasets": all_ds})
 
 
 async def api_datasets_upload(request: Request) -> JSONResponse:
@@ -989,8 +1146,12 @@ async def api_datasets_upload(request: Request) -> JSONResponse:
         return limited
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can upload datasets."}, status_code=403)
+    owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
     body = await request.json()
     filename = str(body.get("filename") or "")
     dataset_name = str(body.get("name") or "")
@@ -999,7 +1160,7 @@ async def api_datasets_upload(request: Request) -> JSONResponse:
         raw_b64 = raw_b64.split(",", 1)[1]
     try:
         raw_bytes = base64.b64decode(raw_b64, validate=True)
-        record = upload_user_dataset(user.user_id, filename, raw_bytes, dataset_name=dataset_name)
+        record = upload_user_dataset(owner_key, filename, raw_bytes, dataset_name=dataset_name)
         return JSONResponse({"dataset": record})
     except DatasetServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -1013,12 +1174,16 @@ async def api_datasets_import_url(request: Request) -> JSONResponse:
         return limited
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can import datasets."}, status_code=403)
+    owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
     body = await request.json()
     try:
         record = import_url_dataset(
-            user.user_id,
+            owner_key,
             str(body.get("url") or ""),
             dataset_name=str(body.get("name") or ""),
         )
@@ -1030,9 +1195,13 @@ async def api_datasets_import_url(request: Request) -> JSONResponse:
 async def api_datasets_delete(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    deleted = delete_user_dataset(user.user_id, request.path_params["dataset_id"])
+    if not _can_manage_sources(tenant_ctx):
+        return JSONResponse({"error": "Only Company Admins can delete datasets."}, status_code=403)
+    owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
+    deleted = delete_user_dataset(owner_key, request.path_params["dataset_id"])
     return JSONResponse({"deleted": deleted}, status_code=200 if deleted else 404)
 
 
@@ -1042,8 +1211,12 @@ async def api_datasets_query(request: Request) -> JSONResponse:
         return limited
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
+    if tenant_ctx is not None and not tenant_ctx.can_query:
+        return JSONResponse({"error": "Your role does not have query permission."}, status_code=403)
+    owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
     dataset_id = request.path_params["dataset_id"]
     body = await request.json()
     question = str(body.get("question") or "")
@@ -1053,9 +1226,26 @@ async def api_datasets_query(request: Request) -> JSONResponse:
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     try:
-        engine_factory, schema_prompt, allowed_tables = get_owned_dataset_context(user.user_id, dataset_id)
+        _ef, _sp, base_tables = get_owned_dataset_context(owner_key, dataset_id)
     except DatasetServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
+
+    has_access, role_tables = filter_tables_for_role(
+        tenant_ctx,
+        source_type="dataset",
+        source_id=dataset_id,
+        source_tables=sorted(base_tables),
+    )
+    if not has_access or not role_tables:
+        return JSONResponse(
+            {"error": "Access denied: your department role does not have permission for this dataset."},
+            status_code=403,
+        )
+    engine_factory, schema_prompt, allowed_tables = get_owned_dataset_context(
+        owner_key,
+        dataset_id,
+        allowed_tables_filter=set(role_tables),
+    )
 
     allowed_frozenset = frozenset(allowed_tables)
     outcome = process_intelligent_question(
@@ -1096,6 +1286,230 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             connection_id=None,
         )
     return JSONResponse(serialized, background=bg_task)
+
+
+def _require_tenant_admin(request: Request) -> tuple[AuthenticatedUser, TenantContext]:
+    user = _require_verified_user(request)
+    ctx = _resolve_tenant_ctx(user, request)
+    if ctx is None or not ctx.is_admin:
+        raise TenantAccessError("Company Admin privileges required.")
+    return user, ctx
+
+
+async def api_tenant_create(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    body = await request.json()
+    try:
+        ctx = create_tenant_with_admin(
+            user_id=user.user_id,
+            company_name=str(body.get("company_name") or ""),
+            company_slug=str(body.get("company_slug") or ""),
+        )
+        return _set_session_cookies(
+            JSONResponse({"tenant": ctx.to_dict()}, status_code=201),
+            user,
+            request,
+            company_slug=ctx.tenant_slug,
+        )
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_join(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    body = await request.json()
+    try:
+        ctx = join_tenant_with_invite(
+            user_id=user.user_id,
+            email=user.email,
+            company_slug=str(body.get("company_slug") or ""),
+            invite_code=str(body.get("invite_code") or ""),
+        )
+        return _set_session_cookies(
+            JSONResponse({"tenant": ctx.to_dict()}),
+            user,
+            request,
+            company_slug=ctx.tenant_slug,
+        )
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_overview(request: Request) -> JSONResponse:
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    overview = list_tenant_overview(ctx.tenant_id)
+    conns = list_user_connections(user.user_id, tenant_id=ctx.tenant_id)
+    datasets = list_user_datasets(ctx.tenant_id)
+    overview["tenant"] = ctx.to_dict()
+    overview["sources"] = [
+        {
+            "source_type": "connection",
+            "source_id": c.id,
+            "name": f"{c.name} ({c.provider})",
+            "tables": c.selected_tables or list((c.cached_schema or {}).keys()),
+        }
+        for c in conns
+    ] + [
+        {
+            "source_type": "dataset",
+            "source_id": d["id"],
+            "name": f"{d['name']} ({str(d.get('source_type') or 'file').upper()})",
+            "tables": d.get("tables") or [],
+        }
+        for d in datasets
+    ]
+    return JSONResponse(overview)
+
+
+async def api_tenant_role_create(request: Request) -> JSONResponse:
+    try:
+        _user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    body = await request.json()
+    try:
+        role = create_tenant_role(
+            tenant_id=ctx.tenant_id,
+            name=str(body.get("name") or ""),
+            description=str(body.get("description") or ""),
+            can_manage_sources=bool(body.get("can_manage_sources", False)),
+            can_query=bool(body.get("can_query", True)),
+            can_export=bool(body.get("can_export", True)),
+        )
+        return JSONResponse({"role": role}, status_code=201)
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_role_delete(request: Request) -> JSONResponse:
+    try:
+        _user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    try:
+        delete_tenant_role(tenant_id=ctx.tenant_id, role_id=request.path_params["role_id"])
+        return JSONResponse({"status": "ok"})
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_permission_set(request: Request) -> JSONResponse:
+    try:
+        _user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    body = await request.json()
+    try:
+        row = set_role_source_permission(
+            tenant_id=ctx.tenant_id,
+            role_id=str(body.get("role_id") or ""),
+            source_type=str(body.get("source_type") or ""),
+            source_id=str(body.get("source_id") or ""),
+            allow_all_tables=bool(body.get("allow_all_tables", False)),
+            allowed_tables=list(body.get("allowed_tables") or []),
+            grant_access=bool(body.get("grant_access", True)),
+        )
+        return JSONResponse({"permission": row})
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_invite_create(request: Request) -> JSONResponse:
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    body = await request.json()
+    try:
+        inv = create_tenant_invite(
+            tenant_id=ctx.tenant_id,
+            role_id=str(body.get("role_id") or ""),
+            created_by=user.user_id,
+            email=str(body.get("email") or ""),
+        )
+        return JSONResponse({"invite": inv}, status_code=201)
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_member_provision(request: Request) -> JSONResponse:
+    try:
+        _user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    body = await request.json()
+    try:
+        member = provision_company_member(
+            tenant_id=ctx.tenant_id,
+            role_id=str(body.get("role_id") or ""),
+            email=str(body.get("email") or ""),
+            full_name=str(body.get("full_name") or ""),
+            password=str(body.get("password") or ""),
+        )
+        return JSONResponse({"member": member}, status_code=201)
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_member_role(request: Request) -> JSONResponse:
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    body = await request.json()
+    try:
+        update_member_role(
+            tenant_id=ctx.tenant_id,
+            target_user_id=request.path_params["user_id"],
+            role_id=str(body.get("role_id") or ""),
+            actor_user_id=user.user_id,
+        )
+        return JSONResponse({"status": "ok"})
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_member_active(request: Request) -> JSONResponse:
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    body = await request.json()
+    try:
+        toggle_member_active(
+            tenant_id=ctx.tenant_id,
+            target_user_id=request.path_params["user_id"],
+            is_active=bool(body.get("is_active", True)),
+            actor_user_id=user.user_id,
+        )
+        return JSONResponse({"status": "ok"})
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def api_admin_overview(request: Request) -> JSONResponse:
@@ -1180,6 +1594,16 @@ routes = [
     Route("/api/datasets/import-url", api_datasets_import_url, methods=["POST"]),
     Route("/api/datasets/{dataset_id}", api_datasets_delete, methods=["DELETE"]),
     Route("/api/datasets/{dataset_id}/query", api_datasets_query, methods=["POST"]),
+    Route("/api/tenant/create", api_tenant_create, methods=["POST"]),
+    Route("/api/tenant/join", api_tenant_join, methods=["POST"]),
+    Route("/api/tenant/overview", api_tenant_overview, methods=["GET"]),
+    Route("/api/tenant/roles", api_tenant_role_create, methods=["POST"]),
+    Route("/api/tenant/roles/{role_id}", api_tenant_role_delete, methods=["DELETE"]),
+    Route("/api/tenant/permissions", api_tenant_permission_set, methods=["PUT"]),
+    Route("/api/tenant/invites", api_tenant_invite_create, methods=["POST"]),
+    Route("/api/tenant/members", api_tenant_member_provision, methods=["POST"]),
+    Route("/api/tenant/members/{user_id}/role", api_tenant_member_role, methods=["POST"]),
+    Route("/api/tenant/members/{user_id}/active", api_tenant_member_active, methods=["POST"]),
     Route("/api/admin/overview", api_admin_overview, methods=["GET"]),
     Route("/api/admin/users/{user_id}/active", api_admin_user_active, methods=["POST"]),
     Route("/api/admin/users/{user_id}/role", api_admin_user_role, methods=["POST"]),

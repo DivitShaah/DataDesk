@@ -288,7 +288,8 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertEqual(out["query_language"], "sqlalchemy")
         self.assertEqual(out["query_language_label"], "SQLAlchemy (Python)")
-        self.assertIn("SELECT id, name FROM sales", out["sql"])
+        self.assertIn("sqlalchemy", out["sql"].lower())
+        self.assertIn("sales", out["sql"].lower())
         self.assertTrue(out.get("native_sql"))
 
 

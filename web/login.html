@@ -171,6 +171,10 @@ button,input{font-family:inherit;color:inherit}
       <!-- LOGIN FORM -->
       <form id="form-login">
         <div class="field">
+          <label class="field-label" for="login-company">Company code <span style="color:#71717a;font-weight:400">(optional for solo/demo)</span></label>
+          <input class="input" id="login-company" type="text" autocomplete="organization" placeholder="e.g. acme-corp">
+        </div>
+        <div class="field">
           <label class="field-label" for="login-email">Email address</label>
           <input class="input" id="login-email" type="email" autocomplete="email" required placeholder="you@company.com">
         </div>
@@ -195,6 +199,30 @@ button,input{font-family:inherit;color:inherit}
 
       <!-- SIGN UP FORM -->
       <form id="form-signup" class="hidden">
+        <div class="mode-tabs" style="margin-bottom:14px">
+          <button type="button" class="mode-tab active" data-su-mode="create_company">Create Company</button>
+          <button type="button" class="mode-tab" data-su-mode="join_company">Join via Invite</button>
+        </div>
+        <div id="su-create-fields">
+          <div class="field">
+            <label class="field-label" for="signup-company-name">Company name</label>
+            <input class="input" id="signup-company-name" type="text" autocomplete="organization" placeholder="Acme Corp">
+          </div>
+          <div class="field">
+            <label class="field-label" for="signup-company-slug">Company code <span style="color:#71717a;font-weight:400">(used for team sign-in)</span></label>
+            <input class="input" id="signup-company-slug" type="text" placeholder="acme-corp">
+          </div>
+        </div>
+        <div id="su-join-fields" class="hidden">
+          <div class="field">
+            <label class="field-label" for="signup-join-slug">Company code</label>
+            <input class="input" id="signup-join-slug" type="text" placeholder="acme-corp">
+          </div>
+          <div class="field">
+            <label class="field-label" for="signup-invite-code">Invite code</label>
+            <input class="input" id="signup-invite-code" type="text" placeholder="NL2-XXXXXXXX">
+          </div>
+        </div>
         <div class="field">
           <label class="field-label" for="signup-name">Full name</label>
           <input class="input" id="signup-name" type="text" autocomplete="name" placeholder="Alex Rivera">
@@ -404,6 +432,7 @@ button,input{font-family:inherit;color:inherit}
       var res = await fetch("/api/auth/login", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
+          company_slug: (document.getElementById("login-company") || {}).value || "",
           email: document.getElementById("login-email").value,
           password: document.getElementById("login-password").value,
           website: (document.getElementById("hp-website") || {}).value || ""
@@ -419,6 +448,15 @@ button,input{font-family:inherit;color:inherit}
     } finally { btn.disabled = false; }
   });
 
+    var suMode = "create_company";
+    document.querySelectorAll("[data-su-mode]").forEach(function(b){
+      b.addEventListener("click", function(){
+        suMode = b.dataset.suMode;
+        document.querySelectorAll("[data-su-mode]").forEach(function(x){ x.classList.toggle("active", x===b); });
+        document.getElementById("su-create-fields").classList.toggle("hidden", suMode !== "create_company");
+        document.getElementById("su-join-fields").classList.toggle("hidden", suMode !== "join_company");
+      });
+    });
     var consentEl = document.getElementById("su-consent");
     var suBtn = document.getElementById("signup-submit");
     if(consentEl && suBtn){
@@ -442,6 +480,12 @@ button,input{font-family:inherit;color:inherit}
       var res = await fetch("/api/auth/signup", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
+          signup_mode: suMode,
+          company_name: (document.getElementById("signup-company-name") || {}).value || "",
+          company_slug: suMode === "join_company"
+            ? ((document.getElementById("signup-join-slug") || {}).value || "")
+            : ((document.getElementById("signup-company-slug") || {}).value || ""),
+          invite_code: (document.getElementById("signup-invite-code") || {}).value || "",
           full_name: document.getElementById("signup-name").value,
           email: document.getElementById("signup-email").value,
           password: pw,

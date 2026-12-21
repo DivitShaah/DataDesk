@@ -386,20 +386,20 @@ def _row_to_summary(row: dict[str, Any]) -> ConnectionSummary:
 def list_user_connections(
     user_id: str,
     *,
+    tenant_id: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> list[ConnectionSummary]:
-    """List saved connections owned strictly by `user_id` without exposing encrypted_password."""
+    """List saved connections owned strictly by `tenant_id` (or `user_id` if no tenant)."""
     client = service_client_factory()
-    response = (
+    query = (
         client.table("user_connections")
         .select(
             "id, user_id, name, provider, host, port, dbname, db_user, sslmode, "
             "selected_tables, cached_schema, last_status, last_tested_at"
         )
-        .eq("user_id", user_id)
-        .order("created_at", desc=True)
-        .execute()
     )
+    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    response = query.order("created_at", desc=True).execute()
     rows = getattr(response, "data", None) or []
     return [_row_to_summary(row) for row in rows]
 
@@ -418,6 +418,7 @@ def save_user_connection(
     sslmode: str = "require",
     extra: dict[str, Any] | None = None,
     discover_schema: bool = True,
+    tenant_id: str | None = None,
     encryption_key: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> ConnectionSummary:
@@ -497,6 +498,7 @@ def save_user_connection(
 
     payload = {
         "user_id": user_id,
+        **({"tenant_id": tenant_id} if tenant_id else {}),
         **validated,
         "encrypted_password": encrypted,
         "selected_tables": selected,
@@ -527,18 +529,15 @@ def update_selected_tables(
     user_id: str,
     connection_id: str,
     selected_tables: list[str],
+    tenant_id: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
-    """Update the permitted subset of tables for a user's owned connection."""
+    """Update the permitted subset of tables for an owned connection."""
     cleaned = [t.strip() for t in selected_tables if isinstance(t, str) and t.strip()]
     client = service_client_factory()
-    (
-        client.table("user_connections")
-        .update({"selected_tables": cleaned})
-        .eq("id", connection_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
+    query = client.table("user_connections").update({"selected_tables": cleaned}).eq("id", connection_id)
+    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query.execute()
 
 
 def refresh_connection_schema(
@@ -546,19 +545,15 @@ def refresh_connection_schema(
     user_id: str,
     user_email: str,
     connection_id: str,
+    tenant_id: str | None = None,
     encryption_key: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> ConnectionSummary:
-    """Re-test and refresh public schema metadata strictly for `user_id`'s connection."""
+    """Re-test and refresh public schema metadata strictly for `tenant_id` (or `user_id`)'s connection."""
     client = service_client_factory()
-    response = (
-        client.table("user_connections")
-        .select("*")
-        .eq("id", connection_id)
-        .eq("user_id", user_id)
-        .limit(1)
-        .execute()
-    )
+    query = client.table("user_connections").select("*").eq("id", connection_id)
+    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    response = query.limit(1).execute()
     rows = getattr(response, "data", None) or []
     if not rows:
         raise ConnectionServiceError("Database connection not found.")
@@ -682,27 +677,24 @@ def get_owned_connection_context(
     *,
     user_id: str,
     connection_id: str,
+    tenant_id: str | None = None,
     encryption_key: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> tuple[ConnectionSummary, Engine | None, str, dict[str, Any]]:
     """Fetch any owned connection (Postgres-wire or non-Postgres connector) for querying."""
     client = service_client_factory()
-    response = (
-        client.table("user_connections")
-        .select("*")
-        .eq("id", connection_id)
-        .eq("user_id", user_id)
-        .limit(1)
-        .execute()
-    )
+    query = client.table("user_connections").select("*").eq("id", connection_id)
+    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    response = query.limit(1).execute()
     rows = getattr(response, "data", None) or []
     if not rows:
         raise ConnectionServiceError("Database connection not found or access denied.")
     row = rows[0]
     summary = _row_to_summary(row)
+    scope_owner = tenant_id or user_id
     if summary.provider in POSTGRES_WIRE_PROVIDERS:
         engine = get_tenant_engine(
-            user_id=user_id,
+            user_id=scope_owner,
             connection_id=summary.id,
             host=summary.host,
             port=summary.port,
@@ -723,18 +715,15 @@ def delete_user_connection(
     user_id: str,
     user_email: str,
     connection_id: str,
+    tenant_id: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
-    """Delete a saved connection strictly owned by `user_id` and dispose pooled engines."""
+    """Delete a saved connection strictly owned by `tenant_id` (or `user_id`) and dispose pooled engines."""
     client = service_client_factory()
-    (
-        client.table("user_connections")
-        .delete()
-        .eq("id", connection_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
-    dispose_tenant_engines(user_id, connection_id)
+    query = client.table("user_connections").delete().eq("id", connection_id)
+    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query.execute()
+    dispose_tenant_engines(tenant_id or user_id, connection_id)
     write_audit_log(
         event_type="connection_deleted",
         email=user_email,

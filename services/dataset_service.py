@@ -301,6 +301,8 @@ def execute_readonly_sqlite_query(
 def get_owned_dataset_context(
     user_id: str,
     dataset_id: str,
+    *,
+    allowed_tables_filter: set[str] | None = None,
 ) -> tuple[Callable[[], Engine], str, set[str]]:
     safe_id = _safe_dataset_id(dataset_id)
     items = _load_meta(user_id)
@@ -313,6 +315,8 @@ def get_owned_dataset_context(
         raise DatasetServiceError("Dataset file is missing on disk.")
 
     schema = record.get("cached_schema") or _introspect_sqlite(db_path)
+    if allowed_tables_filter is not None:
+        schema = {t: cols for t, cols in schema.items() if t in allowed_tables_filter}
     schema_text = format_sqlite_schema_for_prompt(schema)
     allowed_tables = set(schema.keys())
 

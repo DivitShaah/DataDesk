@@ -276,6 +276,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         <button type="button" class="tab-btn active" data-cust-tab="query">Query Database</button>
         <button type="button" class="tab-btn" data-cust-tab="connections" id="cust-conn-tab-btn">Data Sources (0)</button>
         <button type="button" class="tab-btn" data-cust-tab="history">Query History</button>
+        <button type="button" class="tab-btn" data-cust-tab="rbac" id="cust-rbac-tab-btn">Team &amp; RBAC</button>
       </div>
 
       <div id="cust-tab-query">
@@ -379,6 +380,100 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             </div>
           </div>
           <div id="history-body"></div>
+        </div>
+      </div>
+
+      <div id="cust-tab-rbac" class="hidden">
+        <div id="rbac-no-tenant" class="panel hidden">
+          <strong>Set up a Multi-Tenant Company Workspace</strong>
+          <p class="muted" style="margin:6px 0 14px">Create a company workspace to manage department roles (Sales, Accounts, HR) and restrict each team to its own databases and tables, or join an existing company with an invite code.</p>
+          <div class="grid-2">
+            <div>
+              <label class="field-label" for="rbac-new-co-name">Create Company</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input type="text" id="rbac-new-co-name" placeholder="Acme Corp" style="flex:1;min-width:160px">
+                <input type="text" id="rbac-new-co-slug" placeholder="acme-corp (optional)" style="flex:1;min-width:140px">
+                <button type="button" id="rbac-create-co-btn" class="btn btn-solid btn-sm">Create</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="rbac-join-co-slug">Join Existing Company</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input type="text" id="rbac-join-co-slug" placeholder="acme-corp" style="flex:1;min-width:130px">
+                <input type="text" id="rbac-join-inv-code" placeholder="NL2-XXXXXXXX" style="flex:1;min-width:130px">
+                <button type="button" id="rbac-join-co-btn" class="btn btn-ghost btn-sm">Join</button>
+              </div>
+            </div>
+          </div>
+          <div id="rbac-setup-fb" style="margin-top:12px"></div>
+        </div>
+
+        <div id="rbac-admin-view" class="hidden">
+          <div class="panel">
+            <div class="row-between">
+              <div>
+                <strong id="rbac-co-title" style="font-size:16px">Company Workspace</strong>
+                <div class="muted" id="rbac-co-meta" style="font-size:13px;margin-top:2px"></div>
+              </div>
+              <button type="button" id="rbac-refresh-btn" class="btn btn-ghost btn-sm">Refresh RBAC</button>
+            </div>
+            <div id="rbac-fb" style="margin-top:10px"></div>
+          </div>
+
+          <div class="panel">
+            <strong>1. Department Roles &amp; Database/Table Permissions</strong>
+            <p class="muted" style="margin:4px 0 12px">Create department roles (e.g. Sales, Accounts) and choose exactly which databases and tables each role can query.</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+              <input type="text" id="rbac-role-name" placeholder="New role name (e.g. Marketing)" style="max-width:240px">
+              <label class="check-item" style="font-size:12.5px"><input type="checkbox" id="rbac-role-export" checked><span>Allow Exports</span></label>
+              <button type="button" id="rbac-add-role-btn" class="btn btn-solid btn-sm">Create Role</button>
+            </div>
+            <div class="grid-2" style="margin-bottom:12px">
+              <div>
+                <label class="field-label" for="rbac-perm-role">Select Role</label>
+                <select id="rbac-perm-role"></select>
+              </div>
+              <div>
+                <label class="field-label" for="rbac-perm-source">Select Data Source</label>
+                <select id="rbac-perm-source"></select>
+              </div>
+            </div>
+            <div id="rbac-perm-tables-box" style="margin-bottom:12px"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+              <button type="button" id="rbac-save-perm-btn" class="btn btn-solid btn-sm">Save Role Permissions</button>
+              <button type="button" id="rbac-revoke-perm-btn" class="btn btn-ghost btn-sm">Revoke Source Access</button>
+            </div>
+            <div id="rbac-perms-summary"></div>
+          </div>
+
+          <div class="panel">
+            <strong>2. Team Members &amp; Invites</strong>
+            <p class="muted" style="margin:4px 0 12px">Create employee logins directly or generate a one-time invite code for a specific department role.</p>
+            <div class="grid-2" style="margin-bottom:16px">
+              <div>
+                <label class="field-label">Add Team Member Directly</label>
+                <div style="display:flex;flex-direction:column;gap:8px">
+                  <input type="text" id="rbac-mem-name" placeholder="Full name">
+                  <input type="email" id="rbac-mem-email" placeholder="sales.lead@company.com">
+                  <input type="password" id="rbac-mem-pw" placeholder="Initial password (min 8 chars)">
+                  <div style="display:flex;gap:8px">
+                    <select id="rbac-mem-role" style="flex:1"></select>
+                    <button type="button" id="rbac-add-mem-btn" class="btn btn-solid btn-sm">Add Member</button>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label class="field-label">Generate Invite Code</label>
+                <div style="display:flex;flex-direction:column;gap:8px">
+                  <select id="rbac-inv-role"></select>
+                  <input type="email" id="rbac-inv-email" placeholder="Optional: restrict to email">
+                  <button type="button" id="rbac-gen-inv-btn" class="btn btn-ghost btn-sm" style="align-self:flex-start">Generate Invite Code</button>
+                  <div id="rbac-inv-list" style="margin-top:4px"></div>
+                </div>
+              </div>
+            </div>
+            <div id="rbac-members-table"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -1274,13 +1369,18 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var countLabel = totalRows > pageSize
         ? 'Results (showing 1\u2013'+Math.min(pageSize, totalRows)+' of '+totalRows+' rows)'
         : 'Results ('+totalRows+' row'+(totalRows===1?"":"s")+')';
+      var canExport = !(state.user && state.user.tenant && state.user.tenant.can_export === false);
       card.innerHTML = header + summaryHtml +
         '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated '+esc(qLangLabel)+'</span><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
-        (hasRows ? '<label class="check-item" style="font-size:12px;color:#a4a4ae;gap:5px"><input type="checkbox" class="pdf-inc-chart"><span>Include Chart</span></label>' : '') +
-        '<button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy Query</button><button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (Query + Output)</button></div></div>' +
+        (canExport && hasRows ? '<label class="check-item" style="font-size:12px;color:#a4a4ae;gap:5px"><input type="checkbox" class="pdf-inc-chart"><span>Include Chart</span></label>' : '') +
+        '<button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy Query</button>' +
+        (canExport ? '<button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (Query + Output)</button>' : '') +
+        '</div></div>' +
         '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
         (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
-        '<div class="row-between" style="margin-top:14px"><span class="section-label res-count-lbl" style="margin:0">'+countLabel+'</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div></div>' +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label res-count-lbl" style="margin:0">'+countLabel+'</span>' +
+        (canExport ? '<div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div>' : '') +
+        '</div>' +
         truncNote +
         '<div class="res-table-slot">' + renderTableHtml(item.columns, item.rows, pageSize, 0) + '</div>' +
         (totalPages > 1
@@ -1314,7 +1414,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
         e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy Query"; }, 1200);
       });
-      card.querySelector(".export-pdf-btn").addEventListener("click", async function(){
+      var pdfBtn = card.querySelector(".export-pdf-btn");
+      if(pdfBtn) pdfBtn.addEventListener("click", async function(){
         var incCb = card.querySelector(".pdf-inc-chart");
         var chartDataUrl = "";
         if(incCb && incCb.checked && hasRows){
@@ -1333,10 +1434,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         }
         downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1), qLangLabel, chartDataUrl);
       });
-      card.querySelector(".export-csv-btn").addEventListener("click", function(){
+      var csvBtn = card.querySelector(".export-csv-btn");
+      if(csvBtn) csvBtn.addEventListener("click", function(){
         downloadCsv(item.columns || [], item.rows || [], "nl2sql_data_" + (idx + 1) + ".csv");
       });
-      card.querySelector(".export-xlsx-btn").addEventListener("click", function(){
+      var xlsxBtn = card.querySelector(".export-xlsx-btn");
+      if(xlsxBtn) xlsxBtn.addEventListener("click", function(){
         downloadExcel(item.columns || [], item.rows || [], "", "nl2sql_data_" + (idx + 1));
       });
       var aiBtn = card.querySelector(".ai-analysis-btn");
@@ -1911,14 +2014,26 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         return;
       }
       state.user = me.data.user;
+      var tInfo = state.user.tenant;
       localStorage.setItem("nl2sql_user_hint", JSON.stringify({email: state.user.email, role: state.user.role || "user"}));
-      document.getElementById("header-user-pill").textContent = state.user.email + " (" + state.user.role + ")";
+      document.getElementById("header-user-pill").textContent = tInfo
+        ? (tInfo.tenant_name + " · " + state.user.email + " (" + tInfo.role_name + ")")
+        : (state.user.email + " (" + state.user.role + ")");
       document.getElementById("nav-admin-btn").classList.toggle("hidden", state.user.role !== "admin");
+      var canManageSources = !tInfo || tInfo.is_admin || tInfo.can_manage_sources;
+      var connTabBtn = document.getElementById("cust-conn-tab-btn");
+      var rbacTabBtn = document.getElementById("cust-rbac-tab-btn");
+      if(connTabBtn) connTabBtn.classList.toggle("hidden", !canManageSources);
+      if(rbacTabBtn) rbacTabBtn.classList.toggle("hidden", Boolean(tInfo && !tInfo.is_admin));
       var custTitleEl = document.getElementById("cust-page-title");
       if(custTitleEl){
-        var rawName = (state.user.full_name || "").trim() || (state.user.email || "").split("@")[0];
-        var firstName = rawName.split(/\s+/)[0] || "Your";
-        custTitleEl.innerHTML = esc(firstName) + "&#8217;s <em>Workspace</em>";
+        if(tInfo){
+          custTitleEl.innerHTML = esc(tInfo.tenant_name) + ' <em>Workspace</em> <span class="muted" style="font-size:13px;font-weight:400;letter-spacing:0">(' + esc(tInfo.role_name) + ')</span>';
+        } else {
+          var rawName = (state.user.full_name || "").trim() || (state.user.email || "").split("@")[0];
+          var firstName = rawName.split(/\s+/)[0] || "Your";
+          custTitleEl.innerHTML = esc(firstName) + "&#8217;s <em>Workspace</em>";
+        }
       }
 
       if(state.user.role === "demo"){
@@ -1930,7 +2045,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         var savedTab = sessionStorage.getItem("nl2sql_ws_tab");
         if(savedTab){
           var tabBtn = document.querySelector('[data-cust-tab="' + savedTab + '"]');
-          if(tabBtn) tabBtn.click();
+          if(tabBtn && !tabBtn.classList.contains("hidden")) tabBtn.click();
         }
       }
       document.getElementById("cust-conn-select").addEventListener("change", updateSelectedSourceMeta);
@@ -1978,6 +2093,228 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     window.location.href = "/";
   });
 
+  var rbacState = { overview: null };
+
+  function renderRbacPermTables(){
+    var box = document.getElementById("rbac-perm-tables-box");
+    if(!box || !rbacState.overview) return;
+    var ov = rbacState.overview;
+    var roleId = (document.getElementById("rbac-perm-role") || {}).value || "";
+    var srcVal = (document.getElementById("rbac-perm-source") || {}).value || "";
+    if(!srcVal){ box.innerHTML = '<p class="muted" style="font-size:13px">Add a connection or dataset in Data Sources first.</p>'; return; }
+    var parts = srcVal.split(":");
+    var sType = parts[0], sId = parts.slice(1).join(":");
+    var src = (ov.sources || []).find(function(s){ return s.source_type === sType && s.source_id === sId; });
+    var existing = (ov.permissions || []).find(function(p){ return p.role_id === roleId && p.source_type === sType && p.source_id === sId; });
+    var allowAll = existing ? Boolean(existing.allow_all_tables) : false;
+    var allowedSet = new Set((existing && existing.allowed_tables) || []);
+    var tables = (src && src.tables) || [];
+    box.innerHTML =
+      '<div style="margin-bottom:8px"><label class="check-item" style="font-size:13px;font-weight:500"><input type="checkbox" id="rbac-allow-all-cb" '+(allowAll?"checked":"")+'><span>Allow all tables in this source</span></label></div>' +
+      '<div class="check-grid" id="rbac-tbl-checks" style="'+(allowAll?"opacity:.45;pointer-events:none":"")+'">' +
+        (tables.length ? tables.map(function(t){ return '<label class="check-item"><input type="checkbox" class="rbac-tbl-cb" value="'+esc(t)+'" '+(allowedSet.has(t)?"checked":"")+'><span>'+esc(t)+'</span></label>'; }).join("") : '<span class="muted">No tables discovered yet.</span>') +
+      '</div>';
+    var allCb = document.getElementById("rbac-allow-all-cb");
+    if(allCb){
+      allCb.addEventListener("change", function(){
+        var g = document.getElementById("rbac-tbl-checks");
+        if(g){ g.style.opacity = allCb.checked ? ".45" : "1"; g.style.pointerEvents = allCb.checked ? "none" : "auto"; }
+      });
+    }
+  }
+
+  async function loadRbacOverview(){
+    var noT = document.getElementById("rbac-no-tenant");
+    var admV = document.getElementById("rbac-admin-view");
+    var tInfo = state.user && state.user.tenant;
+    if(!tInfo){
+      if(noT) noT.classList.remove("hidden");
+      if(admV) admV.classList.add("hidden");
+      return;
+    }
+    if(noT) noT.classList.add("hidden");
+    if(!tInfo.is_admin){
+      if(admV) admV.classList.add("hidden");
+      return;
+    }
+    if(admV) admV.classList.remove("hidden");
+    var res = await api("/api/tenant/overview");
+    if(!res.ok){
+      document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((res.data && res.data.error) || "Could not load company RBAC.")+'</div>';
+      return;
+    }
+    var ov = res.data;
+    rbacState.overview = ov;
+    document.getElementById("rbac-co-title").textContent = ov.tenant.tenant_name;
+    document.getElementById("rbac-co-meta").textContent = "Company Code (for login & invites): " + ov.tenant.tenant_slug + " · Roles: " + (ov.roles || []).length + " · Members: " + (ov.members || []).length;
+
+    var nonAdminRoles = (ov.roles || []).filter(function(r){ return !r.is_admin; });
+    var allRoles = ov.roles || [];
+    document.getElementById("rbac-perm-role").innerHTML = nonAdminRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
+    document.getElementById("rbac-mem-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
+    document.getElementById("rbac-inv-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
+    document.getElementById("rbac-perm-source").innerHTML = (ov.sources || []).map(function(s){
+      return '<option value="'+esc(s.source_type+":"+s.source_id)+'">'+esc(s.name)+'</option>';
+    }).join("");
+    renderRbacPermTables();
+
+    var roleById = {};
+    allRoles.forEach(function(r){ roleById[r.id] = r.name; });
+    var srcByKey = {};
+    (ov.sources || []).forEach(function(s){ srcByKey[s.source_type+":"+s.source_id] = s.name; });
+
+    var permRows = (ov.permissions || []).map(function(p){
+      return {
+        role: roleById[p.role_id] || p.role_id,
+        source: srcByKey[p.source_type+":"+p.source_id] || (p.source_type + ":" + p.source_id),
+        tables: p.allow_all_tables ? "All tables" : ((p.allowed_tables || []).join(", ") || "None")
+      };
+    });
+    document.getElementById("rbac-perms-summary").innerHTML = permRows.length
+      ? renderTableHtml(["role","source","tables"], permRows)
+      : '<p class="muted" style="font-size:13px">No non-admin role permissions assigned yet (non-admin roles have zero DB access until granted here).</p>';
+
+    document.getElementById("rbac-inv-list").innerHTML = (ov.invites || []).slice(0, 5).map(function(inv){
+      var used = inv.used_at ? "Used" : "Active";
+      return '<div style="font-size:12px;color:#d4d4d8;padding:4px 0"><code>'+esc(inv.invite_code)+'</code> · '+esc(roleById[inv.role_id] || "")+' · <span class="muted">'+used+'</span></div>';
+    }).join("");
+
+    var memRows = ov.members || [];
+    document.getElementById("rbac-members-table").innerHTML = memRows.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+        memRows.map(function(m){
+          return '<tr><td>'+esc(m.email)+'</td><td>'+esc(m.full_name)+'</td><td><select class="rbac-row-role" data-uid="'+esc(m.user_id)+'" style="width:auto;padding:4px 8px;font-size:12.5px">' +
+            allRoles.map(function(r){ return '<option value="'+esc(r.id)+'"'+(r.id===m.role_id?" selected":"")+'>'+esc(r.name)+'</option>'; }).join("") +
+            '</select></td><td>'+(m.is_active ? "Active" : "Disabled")+'</td><td><button type="button" class="btn btn-ghost btn-sm rbac-toggle-mem" data-uid="'+esc(m.user_id)+'" data-active="'+(m.is_active?"1":"0")+'">'+(m.is_active ? "Disable" : "Enable")+'</button></td></tr>';
+        }).join("") + '</tbody></table></div>'
+      : '';
+    document.querySelectorAll(".rbac-row-role").forEach(function(sel){
+      sel.addEventListener("change", async function(){
+        var r = await api("/api/tenant/members/"+sel.dataset.uid+"/role", {method:"POST", body: JSON.stringify({role_id: sel.value})});
+        if(!r.ok) document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update role.")+'</div>';
+        else loadRbacOverview();
+      });
+    });
+    document.querySelectorAll(".rbac-toggle-mem").forEach(function(btn){
+      btn.addEventListener("click", async function(){
+        var nextActive = btn.dataset.active !== "1";
+        var r = await api("/api/tenant/members/"+btn.dataset.uid+"/active", {method:"POST", body: JSON.stringify({is_active: nextActive})});
+        if(!r.ok) document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update status.")+'</div>';
+        else loadRbacOverview();
+      });
+    });
+  }
+
+  ["rbac-perm-role","rbac-perm-source"].forEach(function(id){
+    var el = document.getElementById(id);
+    if(el) el.addEventListener("change", renderRbacPermTables);
+  });
+  var rbacRefreshBtn = document.getElementById("rbac-refresh-btn");
+  if(rbacRefreshBtn) rbacRefreshBtn.addEventListener("click", loadRbacOverview);
+  var rbacAddRoleBtn = document.getElementById("rbac-add-role-btn");
+  if(rbacAddRoleBtn) rbacAddRoleBtn.addEventListener("click", async function(){
+    var r = await api("/api/tenant/roles", {
+      method:"POST",
+      body: JSON.stringify({
+        name: (document.getElementById("rbac-role-name") || {}).value || "",
+        can_export: Boolean((document.getElementById("rbac-role-export") || {}).checked)
+      })
+    });
+    if(r.ok){ document.getElementById("rbac-role-name").value = ""; loadRbacOverview(); }
+    else document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not create role.")+'</div>';
+  });
+  async function saveOrRevokePerm(grant){
+    var roleId = (document.getElementById("rbac-perm-role") || {}).value || "";
+    var srcVal = (document.getElementById("rbac-perm-source") || {}).value || "";
+    if(!roleId || !srcVal) return;
+    var parts = srcVal.split(":");
+    var allowAll = Boolean((document.getElementById("rbac-allow-all-cb") || {}).checked);
+    var tables = [].slice.call(document.querySelectorAll(".rbac-tbl-cb:checked")).map(function(cb){ return cb.value; });
+    var r = await api("/api/tenant/permissions", {
+      method:"PUT",
+      body: JSON.stringify({
+        role_id: roleId,
+        source_type: parts[0],
+        source_id: parts.slice(1).join(":"),
+        allow_all_tables: allowAll,
+        allowed_tables: tables,
+        grant_access: grant
+      })
+    });
+    if(r.ok){
+      document.getElementById("rbac-fb").innerHTML = '<div class="ok-box">'+(grant ? "Role permissions saved." : "Source access revoked.")+'</div>';
+      loadRbacOverview();
+    } else {
+      document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Failed.")+'</div>';
+    }
+  }
+  var rbacSavePermBtn = document.getElementById("rbac-save-perm-btn");
+  if(rbacSavePermBtn) rbacSavePermBtn.addEventListener("click", function(){ saveOrRevokePerm(true); });
+  var rbacRevokePermBtn = document.getElementById("rbac-revoke-perm-btn");
+  if(rbacRevokePermBtn) rbacRevokePermBtn.addEventListener("click", function(){ saveOrRevokePerm(false); });
+  var rbacAddMemBtn = document.getElementById("rbac-add-mem-btn");
+  if(rbacAddMemBtn) rbacAddMemBtn.addEventListener("click", async function(){
+    var r = await api("/api/tenant/members", {
+      method:"POST",
+      body: JSON.stringify({
+        full_name: document.getElementById("rbac-mem-name").value,
+        email: document.getElementById("rbac-mem-email").value,
+        password: document.getElementById("rbac-mem-pw").value,
+        role_id: document.getElementById("rbac-mem-role").value
+      })
+    });
+    if(r.ok){
+      document.getElementById("rbac-mem-name").value = "";
+      document.getElementById("rbac-mem-email").value = "";
+      document.getElementById("rbac-mem-pw").value = "";
+      document.getElementById("rbac-fb").innerHTML = '<div class="ok-box">Member account created and assigned.</div>';
+      loadRbacOverview();
+    } else {
+      document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not add member.")+'</div>';
+    }
+  });
+  var rbacGenInvBtn = document.getElementById("rbac-gen-inv-btn");
+  if(rbacGenInvBtn) rbacGenInvBtn.addEventListener("click", async function(){
+    var r = await api("/api/tenant/invites", {
+      method:"POST",
+      body: JSON.stringify({
+        role_id: document.getElementById("rbac-inv-role").value,
+        email: document.getElementById("rbac-inv-email").value
+      })
+    });
+    if(r.ok){
+      document.getElementById("rbac-inv-email").value = "";
+      document.getElementById("rbac-fb").innerHTML = '<div class="ok-box">Invite code generated: <strong>'+esc(r.data.invite.invite_code)+'</strong></div>';
+      loadRbacOverview();
+    } else {
+      document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not generate invite.")+'</div>';
+    }
+  });
+  var rbacCreateCoBtn = document.getElementById("rbac-create-co-btn");
+  if(rbacCreateCoBtn) rbacCreateCoBtn.addEventListener("click", async function(){
+    var r = await api("/api/tenant/create", {
+      method:"POST",
+      body: JSON.stringify({
+        company_name: document.getElementById("rbac-new-co-name").value,
+        company_slug: document.getElementById("rbac-new-co-slug").value
+      })
+    });
+    if(r.ok) window.location.reload();
+    else document.getElementById("rbac-setup-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not create company.")+'</div>';
+  });
+  var rbacJoinCoBtn = document.getElementById("rbac-join-co-btn");
+  if(rbacJoinCoBtn) rbacJoinCoBtn.addEventListener("click", async function(){
+    var r = await api("/api/tenant/join", {
+      method:"POST",
+      body: JSON.stringify({
+        company_slug: document.getElementById("rbac-join-co-slug").value,
+        invite_code: document.getElementById("rbac-join-inv-code").value
+      })
+    });
+    if(r.ok) window.location.reload();
+    else document.getElementById("rbac-setup-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not join company.")+'</div>';
+  });
+
   document.querySelectorAll("[data-cust-tab]").forEach(function(btn){
     btn.addEventListener("click", function(){
       sessionStorage.setItem("nl2sql_ws_tab", btn.dataset.custTab);
@@ -1985,7 +2322,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       document.getElementById("cust-tab-query").classList.toggle("hidden", btn.dataset.custTab !== "query");
       document.getElementById("cust-tab-connections").classList.toggle("hidden", btn.dataset.custTab !== "connections");
       document.getElementById("cust-tab-history").classList.toggle("hidden", btn.dataset.custTab !== "history");
+      document.getElementById("cust-tab-rbac").classList.toggle("hidden", btn.dataset.custTab !== "rbac");
       if(btn.dataset.custTab === "history") loadHistory();
+      if(btn.dataset.custTab === "rbac") loadRbacOverview();
     });
   });
 
