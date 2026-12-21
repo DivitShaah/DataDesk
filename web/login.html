@@ -47,21 +47,24 @@ button,input{font-family:inherit;color:inherit}
 .mascot-img{width:100%;height:100%;object-fit:contain;display:block;filter:drop-shadow(0 24px 40px rgba(0,0,0,.7));user-select:none;-webkit-user-drag:none;pointer-events:none}
 
 /* Right floating dark auth card */
-.right{position:relative;z-index:2;display:flex;align-items:center;justify-content:center;padding:24px 32px;background:#040406;border-left:1px solid var(--border-soft)}
-.auth-card{width:100%;max-width:448px;background:rgba(12,12,15,.90);border:1px solid var(--border-soft);border-radius:16px;padding:32px;box-shadow:0 20px 56px rgba(0,0,0,.6)}
+.right{position:relative;z-index:2;display:flex;align-items:center;justify-content:center;padding:18px 28px;background:#040406;border-left:1px solid var(--border-soft)}
+.auth-card{width:100%;max-width:492px;background:rgba(12,12,15,.90);border:1px solid var(--border-soft);border-radius:16px;padding:24px 28px;box-shadow:0 20px 56px rgba(0,0,0,.6)}
 
-.card-title{font-size:32px;font-weight:500;letter-spacing:-.035em;line-height:1.15;color:#fff}
+.card-title{font-size:29px;font-weight:500;letter-spacing:-.035em;line-height:1.15;color:#fff}
 .card-title em{font-family:"Instrument Serif","Times New Roman",Times,serif;font-style:italic;font-weight:400;font-size:1.08em;color:#d6d6dc}
-.card-sub{margin-top:6px;font-size:14.5px;color:var(--muted);line-height:1.5}
+.card-sub{margin-top:4px;font-size:14px;color:var(--muted);line-height:1.45}
 
-.mode-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:20px 0;padding:4px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--border-soft)}
-.mode-tab{background:transparent;border:none;border-radius:8px;padding:8px 12px;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;transition:background-color .18s,color .18s}
+.mode-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:14px 0;padding:4px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--border-soft)}
+.mode-tabs.su-mode-tabs{grid-template-columns:1fr 1fr;margin:0 0 12px}
+.mode-tab{background:transparent;border:none;border-radius:8px;padding:7px 10px;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;white-space:nowrap;transition:background-color .18s,color .18s}
 .mode-tab.active{background:rgba(255,255,255,.12);color:#fff}
 
-.field{margin-bottom:16px}
-.field-label{display:block;font-size:13px;font-weight:500;color:#d8d8dc;margin-bottom:8px;letter-spacing:0}
+.field{margin-bottom:11px}
+.field-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:520px){.field-grid-2{grid-template-columns:1fr;gap:0}}
+.field-label{display:block;font-size:12.5px;font-weight:500;color:#d8d8dc;margin-bottom:5px;letter-spacing:0}
 .input-wrap{position:relative}
-.input{width:100%;height:44px;background:rgba(6,6,8,.92);border:1px solid var(--border);border-radius:8px;padding:0 12px;font-size:14.5px;color:#fff;outline:none;transition:border-color .18s,box-shadow .18s}
+.input{width:100%;height:40px;background:rgba(6,6,8,.92);border:1px solid var(--border);border-radius:8px;padding:0 11px;font-size:14px;color:#fff;outline:none;transition:border-color .18s,box-shadow .18s}
 .input--pw{padding-right:44px}
 .input::placeholder{color:#6e6e74}
 .input:focus{border-color:rgba(255,255,255,.55);box-shadow:0 0 0 3px rgba(255,255,255,.08)}
@@ -79,19 +82,19 @@ button,input{font-family:inherit;color:inherit}
 .btn-submit:disabled{opacity:.6;cursor:not-allowed}
 .btn-submit svg{width:15px;height:15px}
 
-.oauth-divider{display:flex;align-items:center;gap:12px;margin:18px 0 14px;color:#787880;font-size:11.5px;font-weight:600;letter-spacing:.06em}
+.oauth-divider{display:flex;align-items:center;gap:12px;margin:13px 0 10px;color:#787880;font-size:11.5px;font-weight:600;letter-spacing:.06em}
 .oauth-divider::before,.oauth-divider::after{content:"";flex:1;height:1px;background:var(--border-soft)}
 .oauth-stack{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.btn-oauth{height:42px;border-radius:8px;border:1px solid var(--border);background:rgba(255,255,255,.04);color:#f4f4f6;font-size:13.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;transition:background-color .18s,border-color .18s}
+.btn-oauth{height:40px;border-radius:8px;border:1px solid var(--border);background:rgba(255,255,255,.04);color:#f4f4f6;font-size:13.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;transition:background-color .18s,border-color .18s}
 .btn-oauth:hover:not(:disabled){background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.32)}
 .btn-oauth:disabled{opacity:.55;cursor:not-allowed}
 .btn-oauth svg{width:16px;height:16px;flex-shrink:0}
 
-.feedback{margin-bottom:14px}
+.feedback{margin-bottom:10px}
 .error-box{background:rgba(190,55,45,.15);border:1px solid rgba(255,115,105,.45);border-radius:9px;padding:11px 13px;color:#ffd5d1;font-size:13.5px;line-height:1.45}
 .ok-box{background:rgba(60,180,120,.15);border:1px solid rgba(90,220,150,.4);border-radius:9px;padding:11px 13px;color:#d6ffe7;font-size:13.5px;line-height:1.45}
 
-.card-foot{margin-top:20px;text-align:center;font-size:13.5px;color:var(--muted)}
+.card-foot{margin-top:14px;text-align:center;font-size:13px;color:var(--muted)}
 .card-foot button{color:#fff;font-weight:600;text-decoration:underline;text-underline-offset:3px;background:none;border:none;cursor:pointer;margin-left:4px}
 .hidden{display:none!important}
 .auth-overlay{position:fixed;inset:0;z-index:200;background:#000;display:grid;place-items:center;font-size:14px;color:#c8c8cc}
@@ -199,21 +202,21 @@ button,input{font-family:inherit;color:inherit}
 
       <!-- SIGN UP FORM -->
       <form id="form-signup" class="hidden">
-        <div class="mode-tabs" style="margin-bottom:14px">
+        <div class="mode-tabs su-mode-tabs">
           <button type="button" class="mode-tab active" data-su-mode="create_company">Create Company</button>
           <button type="button" class="mode-tab" data-su-mode="join_company">Join via Invite</button>
         </div>
-        <div id="su-create-fields">
+        <div id="su-create-fields" class="field-grid-2">
           <div class="field">
             <label class="field-label" for="signup-company-name">Company name</label>
             <input class="input" id="signup-company-name" type="text" autocomplete="organization" placeholder="Acme Corp">
           </div>
           <div class="field">
-            <label class="field-label" for="signup-company-slug">Company code <span style="color:#71717a;font-weight:400">(used for team sign-in)</span></label>
+            <label class="field-label" for="signup-company-slug">Company code</label>
             <input class="input" id="signup-company-slug" type="text" placeholder="acme-corp">
           </div>
         </div>
-        <div id="su-join-fields" class="hidden">
+        <div id="su-join-fields" class="field-grid-2 hidden">
           <div class="field">
             <label class="field-label" for="signup-join-slug">Company code</label>
             <input class="input" id="signup-join-slug" type="text" placeholder="acme-corp">
@@ -223,28 +226,32 @@ button,input{font-family:inherit;color:inherit}
             <input class="input" id="signup-invite-code" type="text" placeholder="NL2-XXXXXXXX">
           </div>
         </div>
-        <div class="field">
-          <label class="field-label" for="signup-name">Full name</label>
-          <input class="input" id="signup-name" type="text" autocomplete="name" placeholder="Alex Rivera">
-        </div>
-        <div class="field">
-          <label class="field-label" for="signup-email">Work email</label>
-          <input class="input" id="signup-email" type="email" autocomplete="email" required placeholder="you@company.com">
-        </div>
-        <div class="field">
-          <label class="field-label" for="signup-password">Password (minimum 8 characters)</label>
-          <div class="input-wrap">
-            <input class="input input--pw" id="signup-password" type="password" autocomplete="new-password" required minlength="8" placeholder="Create a strong password">
-            <button type="button" class="reveal" data-target="signup-password" aria-label="Show password">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></svg>
-            </button>
+        <div class="field-grid-2">
+          <div class="field">
+            <label class="field-label" for="signup-name">Full name</label>
+            <input class="input" id="signup-name" type="text" autocomplete="name" placeholder="Alex Rivera">
+          </div>
+          <div class="field">
+            <label class="field-label" for="signup-email">Work email</label>
+            <input class="input" id="signup-email" type="email" autocomplete="email" required placeholder="you@company.com">
           </div>
         </div>
-        <div class="field" style="margin-bottom:18px">
-          <label class="field-label" for="signup-confirm">Confirm password</label>
-          <input class="input" id="signup-confirm" type="password" autocomplete="new-password" required minlength="8" placeholder="Repeat password">
+        <div class="field-grid-2">
+          <div class="field">
+            <label class="field-label" for="signup-password">Password (min 8)</label>
+            <div class="input-wrap">
+              <input class="input input--pw" id="signup-password" type="password" autocomplete="new-password" required minlength="8" placeholder="Min 8 chars">
+              <button type="button" class="reveal" data-target="signup-password" aria-label="Show password">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="signup-confirm">Confirm password</label>
+            <input class="input" id="signup-confirm" type="password" autocomplete="new-password" required minlength="8" placeholder="Repeat password">
+          </div>
         </div>
-        <label class="consent-row" for="su-consent">
+        <label class="consent-row" for="su-consent" style="margin:2px 0 12px">
           <input type="checkbox" id="su-consent" required>
           <span>I agree to the <a href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a>, <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>, and <a href="/cookies" target="_blank" rel="noopener noreferrer">Cookie Policy</a>.</span>
         </label>
