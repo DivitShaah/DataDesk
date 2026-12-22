@@ -82,6 +82,7 @@ def write_audit_log(
     event_type: str,
     email: str = "",
     user_id: str | None = None,
+    tenant_id: str | None = None,
     actor_role: str = "anonymous",
     status: str = "info",
     detail: str = "",
@@ -90,6 +91,7 @@ def write_audit_log(
     """Best-effort writer for auth_audit_logs using the server-side service role."""
     payload = {
         "user_id": user_id,
+        **({"tenant_id": tenant_id} if tenant_id else {}),
         "email": (email or "")[:255],
         "event_type": event_type[:80],
         "actor_role": actor_role if actor_role in (*VALID_ROLES, "anonymous") else "anonymous",
@@ -114,6 +116,7 @@ def record_query_log(
     error_code: str = "",
     user_id: str | None = None,
     connection_id: str | None = None,
+    tenant_id: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
     """Best-effort writer for sanitized query_logs (never stores raw result rows)."""
@@ -123,6 +126,7 @@ def record_query_log(
         return
     payload = {
         "user_id": user_id,
+        **({"tenant_id": tenant_id} if tenant_id else {}),
         "workspace_type": workspace_type,
         "connection_id": connection_id,
         "question_preview": (question or "").strip()[:200],

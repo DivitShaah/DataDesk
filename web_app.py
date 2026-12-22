@@ -43,6 +43,7 @@ from services.auth_service import (
     request_password_reset,
     sign_up,
     verify_session,
+    write_audit_log,
 )
 from services.config import (
     get_setting,
@@ -115,6 +116,7 @@ from services.tenant_service import (
     set_role_source_permission,
     toggle_member_active,
     update_member_role,
+    update_tenant_role,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -213,36 +215,40 @@ def _serialize_outcome(outcome: dict[str, Any], *, row_cap: int) -> dict[str, An
     for item in outcome.get("results") or []:
         df = item.get("df")
         table_payload = _serialize_dataframe(df)
+        item_status = item.get("status", "ok")
+        is_blocked = item_status == "blocked"
         results.append(
             {
                 "sub_question": item.get("sub_question", ""),
-                "status": item.get("status", "ok"),
-                "sql": format_sql_for_display(item.get("sql", "")),
-                "explanation": item.get("explanation", ""),
-                "summary": item.get("summary", ""),
+                "status": item_status,
+                "sql": "" if is_blocked else format_sql_for_display(item.get("sql", "")),
+                "explanation": "This query was blocked by security or access policy." if is_blocked else item.get("explanation", ""),
+                "summary": "" if is_blocked else item.get("summary", ""),
                 "retries_used": int(item.get("retries_used") or 0),
                 "truncated": table_payload["row_count"] >= row_cap,
                 "row_cap": row_cap,
-                "chart_spec": recommend_chart_spec(table_payload["columns"], table_payload["rows"]),
+                "chart_spec": None if is_blocked else recommend_chart_spec(table_payload["columns"], table_payload["rows"]),
                 **table_payload,
             }
         )
 
     top_df = outcome.get("df")
     top_table = _serialize_dataframe(top_df)
+    top_status = outcome.get("status", "api_error")
+    top_blocked = top_status == "blocked"
     return {
-        "status": outcome.get("status", "api_error"),
+        "status": top_status,
         "language": outcome.get("language", "en"),
         "clarifying_question": outcome.get("clarifying_question", ""),
         "options": list(outcome.get("options") or []),
         "retry_after": outcome.get("retry_after"),
-        "sql": format_sql_for_display(outcome.get("sql", "")),
-        "explanation": outcome.get("explanation", ""),
-        "summary": outcome.get("summary", ""),
+        "sql": "" if top_blocked else format_sql_for_display(outcome.get("sql", "")),
+        "explanation": "This query was blocked by security or access policy." if top_blocked else outcome.get("explanation", ""),
+        "summary": "" if top_blocked else outcome.get("summary", ""),
         "retries_used": int(outcome.get("retries_used") or 0),
         "truncated": top_table["row_count"] >= row_cap,
         "row_cap": row_cap,
-        "chart_spec": recommend_chart_spec(top_table["columns"], top_table["rows"]),
+        "chart_spec": None if top_blocked else recommend_chart_spec(top_table["columns"], top_table["rows"]),
         "results": results,
         **top_table,
     }
@@ -429,7 +435,8 @@ async def page_not_found(request: Request, _exc: Exception) -> HTMLResponse | JS
 async def api_workspace_history(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
     if not is_supabase_admin_configured():
@@ -438,14 +445,17 @@ async def api_workspace_history(request: Request) -> JSONResponse:
     from services.supabase_client import create_service_client
 
     svc = create_service_client()
-    resp = (
+    query = (
         svc.table("query_logs")
         .select("id, workspace_type, status, row_count, question_preview, generated_sql, created_at")
-        .eq("user_id", user.user_id)
-        .order("created_at", desc=True)
-        .limit(30)
-        .execute()
     )
+    if tenant_ctx is not None:
+        query = query.eq("tenant_id", tenant_ctx.tenant_id)
+        if not tenant_ctx.is_admin:
+            query = query.eq("user_id", user.user_id)
+    else:
+        query = query.eq("user_id", user.user_id)
+    resp = query.order("created_at", desc=True).limit(30).execute()
     rows = getattr(resp, "data", None) or []
     return JSONResponse({"history": rows})
 
@@ -462,10 +472,27 @@ async def api_health(_request: Request) -> JSONResponse:
     )
 
 
+def _check_export_permission(request: Request) -> JSONResponse | None:
+    access_token, _ = _extract_bearer_tokens(request)
+    if not access_token:
+        return None
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    if tenant_ctx is not None and not tenant_ctx.can_export:
+        return JSONResponse({"error": "Your department role does not allow exporting data."}, status_code=403)
+    return None
+
+
 async def api_export_excel(request: Request) -> Response:
     limited = _rate_limit_response(_EXPORT_RATE_LIMITER, request, scope="excel")
     if limited is not None:
         return limited
+    denied = _check_export_permission(request)
+    if denied is not None:
+        return denied
     body = await request.json()
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
@@ -484,6 +511,9 @@ async def api_export_pdf(request: Request) -> Response:
     limited = _rate_limit_response(_EXPORT_RATE_LIMITER, request, scope="pdf")
     if limited is not None:
         return limited
+    denied = _check_export_permission(request)
+    if denied is not None:
+        return denied
     body = await request.json()
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
@@ -917,13 +947,17 @@ async def api_connections_update_tables(request: Request) -> JSONResponse:
     conn_id = request.path_params["conn_id"]
     body = await request.json()
     tables = list(body.get("selected_tables") or [])
-    update_selected_tables(
-        user_id=user.user_id,
-        connection_id=conn_id,
-        selected_tables=tables,
-        tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
-    )
-    return JSONResponse({"status": "ok"})
+    try:
+        update_selected_tables(
+            user_id=user.user_id,
+            connection_id=conn_id,
+            selected_tables=tables,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+        )
+        return JSONResponse({"status": "ok"})
+    except ConnectionServiceError as exc:
+        status = 404 if "not found" in str(exc).lower() else 400
+        return JSONResponse({"error": str(exc)}, status_code=status)
 
 
 async def api_connections_refresh(request: Request) -> JSONResponse:
@@ -951,7 +985,8 @@ async def api_connections_refresh(request: Request) -> JSONResponse:
             }
         )
     except ConnectionServiceError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+        status = 404 if "not found" in str(exc).lower() else 400
+        return JSONResponse({"error": str(exc)}, status_code=status)
 
 
 async def api_connections_delete(request: Request) -> JSONResponse:
@@ -964,13 +999,17 @@ async def api_connections_delete(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Only Company Admins can delete data sources."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
-    delete_user_connection(
-        user_id=user.user_id,
-        user_email=user.email,
-        connection_id=conn_id,
-        tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
-    )
-    return JSONResponse({"status": "ok"})
+    try:
+        delete_user_connection(
+            user_id=user.user_id,
+            user_email=user.email,
+            connection_id=conn_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+        )
+        return JSONResponse({"status": "ok"})
+    except ConnectionServiceError as exc:
+        status = 404 if "not found" in str(exc).lower() else 400
+        return JSONResponse({"error": str(exc)}, status_code=status)
 
 
 async def api_connections_query(request: Request) -> JSONResponse:
@@ -983,7 +1022,16 @@ async def api_connections_query(request: Request) -> JSONResponse:
     except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
     if tenant_ctx is not None and not tenant_ctx.can_query:
-        return JSONResponse({"error": "Your role does not have query permission."}, status_code=403)
+        write_audit_log(
+            event_type="query_blocked",
+            email=user.email,
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id,
+            actor_role=user.role,
+            status="failure",
+            detail="Role lacks query permission",
+        )
+        return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
     body = await request.json()
@@ -1012,6 +1060,15 @@ async def api_connections_query(request: Request) -> JSONResponse:
         source_tables=base_permitted,
     )
     if not has_access or not permitted:
+        write_audit_log(
+            event_type="query_blocked",
+            email=user.email,
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            actor_role=user.role,
+            status="failure",
+            detail=f"Role '{tenant_ctx.role_name if tenant_ctx else ''}' denied connection {summary.id}",
+        )
         return JSONResponse(
             {"error": "Access denied: your department role does not have permission for this database."},
             status_code=403,
@@ -1097,17 +1154,28 @@ async def api_connections_query(request: Request) -> JSONResponse:
             else serialized["row_count"]
         )
         log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
-        bg_task = BackgroundTask(
-            record_query_log,
-            workspace_type="customer_postgres",
-            status=log_status,
-            question=question,
-            generated_sql=serialized.get("sql", ""),
-            row_count=total_rows,
-            error_code=log_status if log_status != "ok" else "",
-            user_id=user.user_id,
-            connection_id=summary.id,
-        )
+        def _log_conn_query() -> None:
+            record_query_log(
+                workspace_type="customer_postgres",
+                status=log_status,
+                question=question,
+                generated_sql=serialized.get("sql", ""),
+                row_count=total_rows,
+                error_code=log_status if log_status != "ok" else "",
+                user_id=user.user_id,
+                connection_id=summary.id,
+                tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            )
+            write_audit_log(
+                event_type="query_blocked" if log_status == "blocked" else "query_allowed",
+                email=user.email,
+                user_id=user.user_id,
+                tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+                actor_role=user.role,
+                status="failure" if log_status == "blocked" else "success",
+                detail=f"Connection {summary.id} status={log_status} rows={total_rows}",
+            )
+        bg_task = BackgroundTask(_log_conn_query)
     return JSONResponse(serialized, background=bg_task)
 
 
@@ -1215,7 +1283,16 @@ async def api_datasets_query(request: Request) -> JSONResponse:
     except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
     if tenant_ctx is not None and not tenant_ctx.can_query:
-        return JSONResponse({"error": "Your role does not have query permission."}, status_code=403)
+        write_audit_log(
+            event_type="query_blocked",
+            email=user.email,
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id,
+            actor_role=user.role,
+            status="failure",
+            detail="Role lacks query permission",
+        )
+        return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
     owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
     dataset_id = request.path_params["dataset_id"]
     body = await request.json()
@@ -1237,6 +1314,15 @@ async def api_datasets_query(request: Request) -> JSONResponse:
         source_tables=sorted(base_tables),
     )
     if not has_access or not role_tables:
+        write_audit_log(
+            event_type="query_blocked",
+            email=user.email,
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            actor_role=user.role,
+            status="failure",
+            detail=f"Role '{tenant_ctx.role_name if tenant_ctx else ''}' denied dataset {dataset_id}",
+        )
         return JSONResponse(
             {"error": "Access denied: your department role does not have permission for this dataset."},
             status_code=403,
@@ -1274,17 +1360,28 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             else serialized["row_count"]
         )
         log_status = "ok" if serialized["status"] == "partial" else serialized["status"]
-        bg_task = BackgroundTask(
-            record_query_log,
-            workspace_type="customer_postgres",
-            status=log_status,
-            question=question,
-            generated_sql=serialized.get("sql", ""),
-            row_count=total_rows,
-            error_code=log_status if log_status != "ok" else "",
-            user_id=user.user_id,
-            connection_id=None,
-        )
+        def _log_ds_query() -> None:
+            record_query_log(
+                workspace_type="customer_postgres",
+                status=log_status,
+                question=question,
+                generated_sql=serialized.get("sql", ""),
+                row_count=total_rows,
+                error_code=log_status if log_status != "ok" else "",
+                user_id=user.user_id,
+                connection_id=None,
+                tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            )
+            write_audit_log(
+                event_type="query_blocked" if log_status == "blocked" else "query_allowed",
+                email=user.email,
+                user_id=user.user_id,
+                tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+                actor_role=user.role,
+                status="failure" if log_status == "blocked" else "success",
+                detail=f"Dataset {dataset_id} status={log_status} rows={total_rows}",
+            )
+        bg_task = BackgroundTask(_log_ds_query)
     return JSONResponse(serialized, background=bg_task)
 
 
@@ -1374,7 +1471,7 @@ async def api_tenant_overview(request: Request) -> JSONResponse:
 
 async def api_tenant_role_create(request: Request) -> JSONResponse:
     try:
-        _user, ctx = _require_tenant_admin(request)
+        user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
@@ -1388,21 +1485,54 @@ async def api_tenant_role_create(request: Request) -> JSONResponse:
             can_manage_sources=bool(body.get("can_manage_sources", False)),
             can_query=bool(body.get("can_query", True)),
             can_export=bool(body.get("can_export", True)),
+            actor_user_id=user.user_id,
+            actor_email=user.email,
         )
         return JSONResponse({"role": role}, status_code=201)
     except TenantServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_tenant_role_update(request: Request) -> JSONResponse:
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    body = await request.json()
+    try:
+        role = update_tenant_role(
+            tenant_id=ctx.tenant_id,
+            role_id=request.path_params["role_id"],
+            name=str(body["name"]) if "name" in body else None,
+            description=str(body["description"]) if "description" in body else None,
+            can_manage_sources=bool(body["can_manage_sources"]) if "can_manage_sources" in body else None,
+            can_query=bool(body["can_query"]) if "can_query" in body else None,
+            can_export=bool(body["can_export"]) if "can_export" in body else None,
+            is_admin=bool(body["is_admin"]) if "is_admin" in body else None,
+            actor_user_id=user.user_id,
+            actor_email=user.email,
+        )
+        return JSONResponse({"role": role})
+    except TenantServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def api_tenant_role_delete(request: Request) -> JSONResponse:
     try:
-        _user, ctx = _require_tenant_admin(request)
+        user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
     try:
-        delete_tenant_role(tenant_id=ctx.tenant_id, role_id=request.path_params["role_id"])
+        delete_tenant_role(
+            tenant_id=ctx.tenant_id,
+            role_id=request.path_params["role_id"],
+            actor_user_id=user.user_id,
+            actor_email=user.email,
+        )
         return JSONResponse({"status": "ok"})
     except TenantServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -1598,6 +1728,7 @@ routes = [
     Route("/api/tenant/join", api_tenant_join, methods=["POST"]),
     Route("/api/tenant/overview", api_tenant_overview, methods=["GET"]),
     Route("/api/tenant/roles", api_tenant_role_create, methods=["POST"]),
+    Route("/api/tenant/roles/{role_id}", api_tenant_role_update, methods=["PUT", "PATCH"]),
     Route("/api/tenant/roles/{role_id}", api_tenant_role_delete, methods=["DELETE"]),
     Route("/api/tenant/permissions", api_tenant_permission_set, methods=["PUT"]),
     Route("/api/tenant/invites", api_tenant_invite_create, methods=["POST"]),
