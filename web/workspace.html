@@ -423,11 +423,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           <div class="panel">
             <strong>1. Department Roles &amp; Database/Table Permissions</strong>
             <p class="muted" style="margin:4px 0 12px">Create department roles (e.g. Sales, Accounts) and choose exactly which databases and tables each role can query.</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
               <input type="text" id="rbac-role-name" placeholder="New role name (e.g. Marketing)" style="max-width:240px">
               <label class="check-item" style="font-size:12.5px"><input type="checkbox" id="rbac-role-export" checked><span>Allow Exports</span></label>
               <button type="button" id="rbac-add-role-btn" class="btn btn-solid btn-sm">Create Role</button>
             </div>
+            <div id="rbac-roles-list" style="margin-bottom:14px"></div>
             <div class="grid-2" style="margin-bottom:12px">
               <div>
                 <label class="field-label" for="rbac-perm-role">Select Role</label>
@@ -1503,7 +1504,20 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     sel.innerHTML = opts.length ? opts.join("") : '<option value="">No data sources added yet</option>';
     var totalCount = (state.connections || []).length + (state.datasets || []).length;
     document.getElementById("cust-conn-tab-btn").textContent = "Data Sources (" + totalCount + ")";
+    var runBtn = document.getElementById("cust-run-btn");
+    var tCtx = state.user && state.user.tenant;
+    var noAccess = Boolean(tCtx && (tCtx.can_query === false || (!tCtx.is_admin && totalCount === 0)));
+    if(runBtn) runBtn.disabled = noAccess;
+    var canExp = !(tCtx && tCtx.can_export === false);
+    ["history-export-btn","pres-history-export-btn"].forEach(function(hid){
+      var hb = document.getElementById(hid);
+      if(hb) hb.style.display = canExp ? "" : "none";
+    });
     updateSelectedSourceMeta();
+    if(noAccess){
+      var metaEl = document.getElementById("cust-conn-meta");
+      if(metaEl) metaEl.textContent = "No access. Contact your admin.";
+    }
   }
 
   function renderCustomerSuggestions(tables, schemaMap){
@@ -2150,6 +2164,32 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
 
     var nonAdminRoles = (ov.roles || []).filter(function(r){ return !r.is_admin; });
     var allRoles = ov.roles || [];
+    var rolesListEl = document.getElementById("rbac-roles-list");
+    if(rolesListEl){
+      rolesListEl.innerHTML = allRoles.length ? '<div style="display:flex;gap:8px;flex-wrap:wrap">' + allRoles.map(function(r){
+        if(r.is_admin) return '<span class="chip" style="cursor:default">' + esc(r.name) + ' (System Admin)</span>';
+        return '<span class="chip" style="display:inline-flex;align-items:center;gap:6px">' + esc(r.name) + (r.can_export ? '' : ' [No Export]') +
+          '<button type="button" class="btn btn-ghost btn-sm rbac-edit-role-btn" data-rid="'+esc(r.id)+'" data-rname="'+esc(r.name)+'" data-rexport="'+(r.can_export?"1":"0")+'" style="padding:1px 6px;font-size:11px">Edit</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm rbac-del-role-btn" data-rid="'+esc(r.id)+'" style="padding:1px 6px;font-size:11px">Delete</button></span>';
+      }).join("") + '</div>' : '';
+      rolesListEl.querySelectorAll(".rbac-edit-role-btn").forEach(function(btn){
+        btn.addEventListener("click", async function(){
+          var nextName = window.prompt("Rename role:", btn.dataset.rname || "");
+          if(nextName === null) return;
+          var allowExp = window.confirm("Allow exports for this role? (OK = Yes, Cancel = No)");
+          var er = await api("/api/tenant/roles/" + btn.dataset.rid, {method:"PUT", body: JSON.stringify({name: nextName, can_export: allowExp})});
+          if(!er.ok) document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((er.data && er.data.error) || "Could not update role.")+'</div>';
+          else loadRbacOverview();
+        });
+      });
+      rolesListEl.querySelectorAll(".rbac-del-role-btn").forEach(function(btn){
+        btn.addEventListener("click", async function(){
+          var dr = await api("/api/tenant/roles/" + btn.dataset.rid, {method:"DELETE"});
+          if(!dr.ok) document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((dr.data && dr.data.error) || "Could not delete role.")+'</div>';
+          else loadRbacOverview();
+        });
+      });
+    }
     document.getElementById("rbac-perm-role").innerHTML = nonAdminRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
     document.getElementById("rbac-mem-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
     document.getElementById("rbac-inv-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
