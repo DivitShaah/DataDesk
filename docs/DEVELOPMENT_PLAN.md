@@ -43,6 +43,9 @@ This document tracks the evolution of **DataDesk** from its verified Phase 0 bas
 4. **Separate Unit Tests from Live Integration Tests:** Keep offline unit suites isolated from live Supabase integration tests (`tests/test_query_execution.py`), reporting verified counts distinctly without silent skips.
 5. **Local `.env` + Streamlit Cloud `st.secrets` Compatibility:** `services/config.py` unifies local `.env` and hosted `st.secrets` lookups without changing credential privacy boundaries.
 6. **Optional Local File Upload (CSV / SQLite) Deferred:** Prioritized live PostgreSQL/Supabase connections first in Block 1; optional customer file upload remains cleanly deferrable if needed for presentations.
+7. **Multi-Tenant Workspaces & Department RBAC (2026-12-22):** Added company-isolated multi-tenant workspaces with department RBAC (`migrations/003_multi_tenant_rbac.sql`), role CRUD with system/last-admin protection, `tenant_id`-scoped `query_logs` and `auth_audit_logs`, server-side `can_export` enforcement, and `scripts/seed_demo_tenants.py` for demo tenant provisioning.
+8. **Single Role per User per Tenant (v1 Decision):** Each member holds one assigned department role per company (`UNIQUE (tenant_id, user_id)` on `tenant_memberships`) rather than multi-role union in v1.
+9. **Per-IP Rate Limiting:** API rate limiting (`SlidingWindowRateLimiter`) is keyed by client IP address.
 
 ---
 

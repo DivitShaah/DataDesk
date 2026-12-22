@@ -56,3 +56,11 @@ When signed in with a server-verified administrator account, the **Admin Dashboa
 - **Users & Roles:** View registered accounts, assign roles (`user`, `demo`, `admin`), or activate/deactivate user accounts.
 - **Auth & Admin Logs:** Inspect chronological signups, logins, failed login attempts, logouts, password resets, connection events, and admin actions.
 - **Connections & Query Logs:** Monitor masked tenant database status and sanitized query telemetry across workspaces.
+
+---
+
+## 4. Multi-Tenant Company Workspaces & Department RBAC
+
+- **Workspace Modes:** Sign in as a solo user, **Create Company** to provision a new company workspace, or **Join via Invite** using a company code and invite code (`NL2-...`).
+- **Department Roles & Permissions:** Company admins can create, edit, and delete custom department roles, grant or revoke table-level access per data source, assign or toggle team members, and restrict export permissions (`can_export`). Users without query access see `No access. Contact your admin.`.
+- **Tenant-Isolated Query History:** Query history (`query_logs`) is scoped to the active company workspace (`tenant_id`), and server-side export endpoints (`/api/export/excel`, `/api/export/pdf`) enforce `can_export`.

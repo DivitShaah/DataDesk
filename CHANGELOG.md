@@ -158,6 +158,15 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
+## 2026-12-22 — Multi-Tenant RBAC Completion & Audit Hardening
+- **What was done:**
+  - **Role Management & Last-Admin Protection:** Added `update_tenant_role` (`PUT`/`PATCH /api/tenant/roles/{role_id}`) in `services/tenant_service.py` and `web_app.py`, prevented stripping `is_admin` from `Company Admin`, and prevented demoting or deactivating the last active `Company Admin`.
+  - **RBAC Audit & Query Isolation:** Extended `write_audit_log()` and `record_query_log()` in `services/auth_service.py` with `tenant_id`, logged `query_allowed`, `query_blocked`, `role_created`, `role_updated`, `role_deleted`, `member_role_updated`, and `member_status_updated` events, enforced `can_export` on `/api/export/excel` and `/api/export/pdf` (while keeping Public Demo exports working), and scoped `/api/workspace/history` by `tenant_id`.
+  - **Frontend & Seed/Migration:** Added Role Edit/Delete controls and `"No access. Contact your admin."` state in `web/workspace.html`, added idempotent demo tenant seed script `scripts/seed_demo_tenants.py`, and prepared `migrations/004_audit_append_only.sql` (append-only trigger for `auth_audit_logs`, pending DB approval).
+  - **Testing:** Expanded `tests/test_tenant_rbac.py` to 11 tests covering cross-company rejection, role CRUD & admin protection, last-admin guard, export RBAC, dataset RBAC, tenant-scoped history, audit logging, and `"No access. Contact your admin."`.
+
+---
+
 ## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.

@@ -441,6 +441,30 @@ def list_tenant_overview(tenant_id: str) -> dict[str, Any]:
     }
 
 
+def _audit_rbac_event(
+    *,
+    event_type: str,
+    tenant_id: str,
+    actor_user_id: str | None = None,
+    actor_email: str = "",
+    detail: str = "",
+) -> None:
+    try:
+        from services.auth_service import write_audit_log
+
+        write_audit_log(
+            event_type=event_type,
+            email=actor_email,
+            user_id=actor_user_id,
+            tenant_id=tenant_id,
+            actor_role="user" if actor_user_id else "anonymous",
+            status="success",
+            detail=detail,
+        )
+    except Exception:
+        logger.warning("Could not write RBAC audit event=%s", event_type)
+
+
 def create_tenant_role(
     *,
     tenant_id: str,
@@ -449,6 +473,8 @@ def create_tenant_role(
     can_manage_sources: bool = False,
     can_query: bool = True,
     can_export: bool = True,
+    actor_user_id: str | None = None,
+    actor_email: str = "",
 ) -> dict[str, Any]:
     clean_name = (name or "").strip()
     if len(clean_name) < 2 or len(clean_name) > 40:
@@ -473,14 +499,95 @@ def create_tenant_role(
     )
     if not rows:
         raise TenantServiceError("Could not create role (name may already exist).")
+    _audit_rbac_event(
+        event_type="role_created",
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        actor_email=actor_email,
+        detail=f"Created role '{clean_name}'",
+    )
     return rows[0]
 
 
-def delete_tenant_role(*, tenant_id: str, role_id: str) -> None:
+def update_tenant_role(
+    *,
+    tenant_id: str,
+    role_id: str,
+    name: str | None = None,
+    description: str | None = None,
+    can_manage_sources: bool | None = None,
+    can_query: bool | None = None,
+    can_export: bool | None = None,
+    is_admin: bool | None = None,
+    actor_user_id: str | None = None,
+    actor_email: str = "",
+) -> dict[str, Any]:
+    client = create_service_client()
+    existing = (
+        client.table("tenant_roles")
+        .select("id,name,description,is_admin,can_manage_sources,can_query,can_export")
+        .eq("id", role_id)
+        .eq("tenant_id", tenant_id)
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if not existing:
+        raise TenantServiceError("Role not found.")
+    cur = existing[0]
+    if cur.get("is_admin") and is_admin is False:
+        raise TenantServiceError("Company Admin role cannot be stripped of admin privileges.")
+    if is_admin is True and not cur.get("is_admin"):
+        raise TenantServiceError("Cannot promote a custom role to Company Admin.")
+    updates: dict[str, Any] = {}
+    if name is not None:
+        clean_name = name.strip()
+        if len(clean_name) < 2 or len(clean_name) > 40:
+            raise TenantServiceError("Role name must be between 2 and 40 characters.")
+        updates["name"] = clean_name
+    if description is not None:
+        updates["description"] = description.strip()[:200]
+    if can_manage_sources is not None:
+        updates["can_manage_sources"] = bool(can_manage_sources)
+    if can_query is not None:
+        updates["can_query"] = bool(can_query)
+    if can_export is not None:
+        updates["can_export"] = bool(can_export)
+    if not updates:
+        return cur
+    rows = (
+        client.table("tenant_roles")
+        .update(updates)
+        .eq("id", role_id)
+        .eq("tenant_id", tenant_id)
+        .execute()
+        .data
+        or []
+    )
+    if not rows:
+        raise TenantServiceError("Could not update role.")
+    _audit_rbac_event(
+        event_type="role_updated",
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        actor_email=actor_email,
+        detail=f"Updated role '{rows[0].get('name', cur.get('name'))}'",
+    )
+    return rows[0]
+
+
+def delete_tenant_role(
+    *,
+    tenant_id: str,
+    role_id: str,
+    actor_user_id: str | None = None,
+    actor_email: str = "",
+) -> None:
     client = create_service_client()
     rows = (
         client.table("tenant_roles")
-        .select("id,is_admin")
+        .select("id,name,is_admin")
         .eq("id", role_id)
         .eq("tenant_id", tenant_id)
         .limit(1)
@@ -505,6 +612,13 @@ def delete_tenant_role(*, tenant_id: str, role_id: str) -> None:
     if assigned:
         raise TenantServiceError("Reassign members out of this role before deleting it.")
     client.table("tenant_roles").delete().eq("id", role_id).eq("tenant_id", tenant_id).execute()
+    _audit_rbac_event(
+        event_type="role_deleted",
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        actor_email=actor_email,
+        detail=f"Deleted role '{rows[0].get('name', role_id)}'",
+    )
 
 
 def set_role_source_permission(
@@ -602,13 +716,39 @@ def create_tenant_invite(
     return rows[0]
 
 
-def update_member_role(*, tenant_id: str, target_user_id: str, role_id: str, actor_user_id: str) -> None:
+def _ensure_not_last_active_admin(client: Any, *, tenant_id: str, target_user_id: str) -> None:
+    members = (
+        client.table("tenant_memberships")
+        .select("user_id,role_id,is_active,tenant_roles(is_admin)")
+        .eq("tenant_id", tenant_id)
+        .eq("is_active", True)
+        .execute()
+        .data
+        or []
+    )
+    active_admins = [
+        m
+        for m in members
+        if isinstance(m.get("tenant_roles"), dict) and m["tenant_roles"].get("is_admin")
+    ]
+    if any(m.get("user_id") == target_user_id for m in active_admins) and len(active_admins) <= 1:
+        raise TenantServiceError("Cannot demote or disable the last active Company Admin.")
+
+
+def update_member_role(
+    *,
+    tenant_id: str,
+    target_user_id: str,
+    role_id: str,
+    actor_user_id: str,
+    actor_email: str = "",
+) -> None:
     if target_user_id == actor_user_id:
         raise TenantServiceError("You cannot change your own admin role.")
     client = create_service_client()
     role_rows = (
         client.table("tenant_roles")
-        .select("id")
+        .select("id,is_admin")
         .eq("id", role_id)
         .eq("tenant_id", tenant_id)
         .limit(1)
@@ -618,14 +758,39 @@ def update_member_role(*, tenant_id: str, target_user_id: str, role_id: str, act
     )
     if not role_rows:
         raise TenantServiceError("Role not found in this company.")
+    if not role_rows[0].get("is_admin"):
+        _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
     client.table("tenant_memberships").update({"role_id": role_id}).eq("tenant_id", tenant_id).eq("user_id", target_user_id).execute()
+    _audit_rbac_event(
+        event_type="member_role_updated",
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        actor_email=actor_email,
+        detail=f"Assigned role {role_id} to user {target_user_id}",
+    )
 
 
-def toggle_member_active(*, tenant_id: str, target_user_id: str, is_active: bool, actor_user_id: str) -> None:
+def toggle_member_active(
+    *,
+    tenant_id: str,
+    target_user_id: str,
+    is_active: bool,
+    actor_user_id: str,
+    actor_email: str = "",
+) -> None:
     if target_user_id == actor_user_id and not is_active:
         raise TenantServiceError("You cannot disable your own membership.")
     client = create_service_client()
+    if not is_active:
+        _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
     client.table("tenant_memberships").update({"is_active": bool(is_active)}).eq("tenant_id", tenant_id).eq("user_id", target_user_id).execute()
+    _audit_rbac_event(
+        event_type="member_status_updated",
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        actor_email=actor_email,
+        detail=f"Set user {target_user_id} active={bool(is_active)}",
+    )
 
 
 def provision_company_member(

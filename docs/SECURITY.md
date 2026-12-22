@@ -57,3 +57,13 @@ This document details the security controls currently implemented in **DataDesk*
 |---|---|---|
 | **Block 2** | AI Retries & Summaries | Never send DB credentials, raw result rows, or PII to Groq; compute 2-sentence summaries solely from local aggregate statistics; always re-validate every retried SQL query via `parse_read_only_select()` before execution. |
 | **Block 3** | Exports, Charts & History | Scope exports (`CSV`/`Excel`) strictly to already-authorized in-memory query results (formula-injection mitigation such as escaping leading `=`, `+`, `-`, `@` cells in spreadsheet exports); enforce strict per-user RLS (`auth.uid() = user_id`) on Query History retrieval; render charts from validated tabular outputs without executing arbitrary scripts. |
+
+## 5. Multi-Tenant & Department RBAC Controls
+
+- **Tenant & Role Isolation (`migrations/003_multi_tenant_rbac.sql`):** Company workspaces (`tenants`), memberships (`tenant_roles`, `tenant_memberships`), `role_source_permissions`, and `tenant_invites` isolate connections, datasets, and logs per company. `nl2sql_app` has `REVOKE ALL` on all platform tables (`tenants`, `tenant_roles`, `tenant_memberships`, `role_source_permissions`, `tenant_invites`, `user_connections`, `query_logs`, `auth_audit_logs`).
+- **Role Management Guards:** `Company Admin` cannot be deleted or stripped of `is_admin`, and the last active `Company Admin` cannot be demoted or disabled.
+- **Server-Side Export & History Enforcement:** `/api/export/excel` and `/api/export/pdf` enforce `can_export` (`403`) for authenticated users while leaving Public Demo exports accessible; `/api/workspace/history` scopes `query_logs` by `tenant_id`.
+- **Audit Trail (`auth_audit_logs`):** `write_audit_log()` records `query_allowed`, `query_blocked`, and role/member changes with `tenant_id`; `migrations/004_audit_append_only.sql` revokes `UPDATE`/`DELETE`/`TRUNCATE` from `PUBLIC`, `anon`, and `authenticated` and adds `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers. Note: the table owner, a role holding `SUPABASE_SERVICE_ROLE_KEY`, or a PostgreSQL superuser can still drop triggers; this protection defends against the application's normal runtime paths.
+- **Known v1 RBAC & Rate-Limit Limitations:**
+  - **One role per user per tenant (v1):** `tenant_memberships` enforces `UNIQUE (tenant_id, user_id)`; multi-role union is deferred.
+  - **Per-IP rate limiting:** `SlidingWindowRateLimiter` throttles requests per client IP rather than per tenant ID.
