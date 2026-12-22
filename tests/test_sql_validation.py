@@ -103,6 +103,27 @@ class SQLValidationTests(unittest.TestCase):
     def test_invalid_sql_raises_a_safe_validation_error(self):
         with self.assertRaises(SQLValidationError):
             parse_read_only_select("SELECT FROM")
+
+    def test_rejects_disallowed_table_via_union_subquery_alias_quoted_and_comments(self):
+        sales_only = frozenset({"sales"})
+        bypass_attempts = (
+            "SELECT id FROM sales UNION SELECT id FROM salary_history",
+            "SELECT * FROM (SELECT amount FROM salary_history) AS s",
+            "SELECT s.amount FROM salary_history AS s",
+            'SELECT * FROM "salary_history"',
+            'SELECT * FROM "public"."salary_history"',
+            "SELECT id FROM sales /* ; */ ; DROP TABLE sales",
+            "SELECT * FROM /* comment */ salary_history",
+        )
+        for sql in bypass_attempts:
+            with self.subTest(sql=sql):
+                self.assertFalse(is_read_only_select(sql, allowed_tables=sales_only))
+        self.assertTrue(
+            is_read_only_select(
+                'SELECT s.id FROM "public"."sales" AS s',
+                allowed_tables=sales_only,
+            )
+        )
         with self.assertRaises(SQLValidationError):
             parse_read_only_select(" ")
 

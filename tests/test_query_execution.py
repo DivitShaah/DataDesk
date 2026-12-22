@@ -180,6 +180,48 @@ class RestrictedAppRoleExecutionTests(unittest.TestCase):
                     connection.exec_driver_sql("SET TRANSACTION READ ONLY")
                     connection.exec_driver_sql("SELECT 1 FROM auth.users LIMIT 1")
 
+    @unittest.skipUnless(
+        os.getenv("RUN_DEMO_AUDIT_MUTATION_TESTS") == "1",
+        "Skipped on shared project; set RUN_DEMO_AUDIT_MUTATION_TESTS=1 on the dedicated demo DB.",
+    )
+    def test_nl2sql_app_cannot_update_or_delete_audit_logs(self):
+        statements = (
+            "UPDATE public.auth_audit_logs SET detail = 'tamper' WHERE false",
+            "DELETE FROM public.auth_audit_logs WHERE false",
+            "TRUNCATE public.auth_audit_logs",
+        )
+        for statement in statements:
+            with self.subTest(statement=statement):
+                with self.assertRaises(ProgrammingError):
+                    with self.engine.connect() as connection:
+                        trans = connection.begin()
+                        try:
+                            connection.exec_driver_sql(statement)
+                        finally:
+                            trans.rollback()
+
+    @unittest.skipUnless(
+        os.getenv("RUN_DEMO_AUDIT_MUTATION_TESTS") == "1",
+        "Skipped on shared project; set RUN_DEMO_AUDIT_MUTATION_TESTS=1 on the dedicated demo DB.",
+    )
+    def test_authenticated_role_cannot_update_delete_or_truncate_audit_logs(self):
+        admin_engine = create_admin_database_engine()
+        statements = (
+            "UPDATE public.auth_audit_logs SET detail = 'tamper' WHERE false",
+            "DELETE FROM public.auth_audit_logs WHERE false",
+            "TRUNCATE public.auth_audit_logs",
+        )
+        for statement in statements:
+            with self.subTest(statement=statement):
+                with self.assertRaises(ProgrammingError):
+                    with admin_engine.connect() as connection:
+                        trans = connection.begin()
+                        try:
+                            connection.exec_driver_sql("SET LOCAL ROLE authenticated")
+                            connection.exec_driver_sql(statement)
+                        finally:
+                            trans.rollback()
+
 
 if __name__ == "__main__":
     unittest.main()
