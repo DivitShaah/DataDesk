@@ -7,6 +7,8 @@ __pycache__/
 
 # Environment variables and secrets
 .env
+.env.*
+!.env.example
 .streamlit/secrets.toml
 
 # Other local files
