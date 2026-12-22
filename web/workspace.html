@@ -308,7 +308,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           <label class="field-label" for="cust-question">Your question</label>
           <textarea id="cust-question" placeholder="Ask a question about your permitted tables..."></textarea>
           <div class="chips" id="cust-examples"></div>
-          <div style="margin-top:12px"><button type="button" id="cust-run-btn" class="btn btn-solid">Generate SQL</button></div>
+          <div style="margin-top:12px"><button type="button" id="cust-run-btn" class="btn btn-solid">Generate Query</button></div>
         </div>
         <div id="cust-output"></div>
       </div>
@@ -1654,7 +1654,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var btn = document.getElementById("cust-run-btn");
     if(!btn || btn.disabled) return;
     var opt = langSel && langSel.options[langSel.selectedIndex];
-    var lbl = opt ? opt.textContent.replace(/\s*\(.*?\)\s*/g, "").trim() : "SQL";
+    var lbl = opt ? opt.textContent.replace(/\s*\(.*?\)\s*/g, "").trim() : "Query";
     btn.textContent = "Generate " + (lbl || "Query");
   }
 
