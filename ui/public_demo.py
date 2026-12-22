@@ -43,7 +43,7 @@ def render_public_demo_block(*, user_id: str | None = None) -> None:
         unsafe_allow_html=True,
     )
     st.write(
-        "Try turning plain English questions into validated, read-only SQL queries. "
+        "Try turning plain-language questions into validated, read-only SQL queries. "
         "This Public Demo runs strictly inside an isolated 3-table sample SQLite database "
         "(`departments`, `employees`, `customers`). To connect your own PostgreSQL or Supabase "
         "database—or view the 23-table Presentation Demo—switch to **User Workspace**."

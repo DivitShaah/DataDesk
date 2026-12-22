@@ -11,7 +11,7 @@ Welcome to the **DataDesk** platform. The application is organized into three se
 3. Click any of the four example questions—or type your own question about `departments`, `employees`, or `customers`.
 4. Click **Generate SQL** to view:
    - The formatted SQL query.
-   - A plain-English explanation (**How it works**).
+   - A plain-language explanation (**How it works**).
    - The read-only **Results** table (capped at 200 rows).
 5. Expand **Sample Database Schema (3 Tables)** at the bottom to inspect the available columns.
 

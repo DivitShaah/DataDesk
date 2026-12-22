@@ -1,5 +1,5 @@
 """
-backend.py: turns a plain-English question into SQL using the Groq API.
+backend.py: turns a plain-language question into SQL using the Groq API.
 
 app.py calls generate_sql(question) and expects a dictionary:
     {"sql": "...", "explanation": "..."}

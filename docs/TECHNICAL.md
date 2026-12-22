@@ -4,7 +4,7 @@ This document describes the implementation as it is built today. Supabase Postgr
 
 ## 1. Overview
 
-The tool turns a plain-English question into a SQL query, checks the query, runs it on Supabase PostgreSQL and shows the result. It is a single Streamlit page, `app.py`, plus `backend.py` for Groq requests and `db.py` for database connections.
+The tool turns a plain-language question into a SQL query, checks the query, runs it on Supabase PostgreSQL and shows the result. It is a single Streamlit page, `app.py`, plus `backend.py` for Groq requests and `db.py` for database connections.
 
 ### Request flow
 
