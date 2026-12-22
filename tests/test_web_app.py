@@ -280,12 +280,16 @@ class WebAppTests(unittest.TestCase):
             resolve_target_language("postgresql", "mongosh")
 
         lang = resolve_target_language("postgresql", "sqlalchemy")
-        out = web_app._apply_target_language(
-            {"status": "ok", "sql": "SELECT id, name FROM sales LIMIT 5;", "results": []},
-            provider="postgresql",
-            target_lang=lang,
-            question="Show 5 sales",
-        )
+        with patch(
+            "backend.complete_chat_with_fallback",
+            return_value="from sqlalchemy import select\n\nstmt = select(sales.id, sales.name).limit(5)\nresult = session.execute(stmt).all()",
+        ):
+            out = web_app._apply_target_language(
+                {"status": "ok", "sql": "SELECT id, name FROM sales LIMIT 5;", "results": []},
+                provider="postgresql",
+                target_lang=lang,
+                question="Show 5 sales",
+            )
         self.assertEqual(out["query_language"], "sqlalchemy")
         self.assertEqual(out["query_language_label"], "SQLAlchemy (Python)")
         self.assertIn("sqlalchemy", out["sql"].lower())
