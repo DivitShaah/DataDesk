@@ -37,7 +37,13 @@ Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `u
 
 ---
 
-## 3. Latest Execution Summary (2026-12-16)
+## 3. Latest Execution Summary (2026-12-22)
+
+| Suite | Executed Command | PASS | FAIL | SKIPPED | NOT RUN | Duration |
+|---|---|---|---|---|---|---|
+| **Full Automated Test Suite** *(all unit, RBAC, connector, security audit & live Supabase `nl2sql_app` integration tests)* | `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v` | 118 | 1 *(known flaky live-LLM: `test_connector_query_languages_and_translation`)* | 2 *(opt-in `RUN_DEMO_AUDIT_MUTATION_TESTS=1`)* | 0 | 34.036s |
+
+### Previous Execution Summary (2026-12-16)
 
 | Suite | Executed Command | PASS | FAIL | SKIPPED | NOT RUN | Duration |
 |---|---|---|---|---|---|---|
