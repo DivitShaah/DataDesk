@@ -997,6 +997,14 @@ insert_statements = (
 )
 
 engine = create_admin_database_engine()
+_host = str(engine.url.host or "")
+_user = str(engine.url.username or "")
+_ref = _user.split(".", 1)[1] if "." in _user else ""
+_masked_host = (_host[:3] + "***." + _host.rsplit(".", 1)[-1]) if "." in _host else "***"
+_masked_ref = (_ref[:4] + "***" + _ref[-2:]) if len(_ref) > 6 else "***"
+print(f"Target DB: host={_masked_host}, project_ref={_masked_ref}, db={engine.url.database}")
+if input("Type CONFIRM to proceed: ").strip() != "CONFIRM":
+    raise SystemExit("Aborted: CONFIRM not entered.")
 try:
     with engine.begin() as connection:
         for statement in schema_statements:
