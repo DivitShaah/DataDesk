@@ -72,7 +72,7 @@ class WebAppTests(unittest.TestCase):
     def test_app_page_and_health_endpoint(self):
         login_res = _run(web_app.page_login(_make_request("GET", "/login")))
         self.assertEqual(login_res.status_code, 200)
-        self.assertIn("Sign in to <em>NL2SQL.ai</em>", login_res.body.decode("utf-8"))
+        self.assertIn("Sign in to <em>DataDesk</em>", login_res.body.decode("utf-8"))
 
         ws_res = _run(web_app.page_workspace(_make_request("GET", "/workspace")))
         self.assertEqual(ws_res.status_code, 200)
@@ -181,7 +181,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(html_res.status_code, 404)
         html_body = html_res.body.decode("utf-8")
         self.assertIn("404", html_body)
-        self.assertIn("NL2SQL", html_body)
+        self.assertIn("DataDesk", html_body)
         self.assertIn("hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4", html_body)
 
         api_res = _run(web_app.page_not_found(_make_request("GET", "/api/does-not-exist"), Exception("404")))

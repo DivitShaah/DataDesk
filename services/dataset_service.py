@@ -352,7 +352,7 @@ def import_url_dataset(
         sheet_id = sheet_match.group(1)
         cleaned_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
 
-    req = urllib.request.Request(cleaned_url, headers={"User-Agent": "NL2SQL.ai/1.0"})
+    req = urllib.request.Request(cleaned_url, headers={"User-Agent": "DataDesk/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw_bytes = resp.read(MAX_UPLOAD_BYTES + 1)

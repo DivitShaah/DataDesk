@@ -1,9 +1,9 @@
-# Natural Language to SQL Generator
+# DataDesk
 
-A multi-user **Natural Language to SQL (NL2SQL)** SaaS platform built with Python, Streamlit, Groq, SQLGlot, and Supabase. Visitors can explore a safe 3-table **Public Demo** with no login required, registered users sign in via Supabase Auth to connect and query their own PostgreSQL or Supabase databases, a dedicated **Presentation Demo** login showcases the 23-table synthetic company dataset (`1,520,828` rows), and verified **Administrators** monitor users, audit trails, and database health.
+A multi-user **DataDesk** SaaS platform built with Python, Streamlit, Groq, SQLGlot, and Supabase. Visitors can explore a safe 3-table **Public Demo** with no login required, registered users sign in via Supabase Auth to connect and query their own PostgreSQL or Supabase databases, a dedicated **Presentation Demo** login showcases the 23-table synthetic company dataset (`1,520,828` rows), and verified **Administrators** monitor users, audit trails, and database health.
 
 Screenshot of the tool:
-![Natural Language to SQL Generator](docs/screenshot.png)
+![DataDesk](docs/screenshot.png)
 
 ## Who it is for
 

@@ -17,7 +17,7 @@ from ui.shared import (
 )
 from ui.workspace import render_workspace_block
 
-st.set_page_config(page_title="Natural Language to SQL Generator", layout="centered")
+st.set_page_config(page_title="DataDesk", layout="centered")
 
 # Read environment settings from the root .env file and sync Streamlit secrets
 load_dotenv(Path(__file__).parent / ".env")
@@ -254,7 +254,7 @@ def _resolve_verified_user():
 
 verified_user = _resolve_verified_user()
 
-st.title("Natural Language to SQL Generator")
+st.title("DataDesk")
 
 nav_options = ["Public Demo", "User Workspace"]
 if verified_user is not None and verified_user.role == "admin":

@@ -1,11 +1,11 @@
 # Development Plan
 
-This document tracks the evolution of **Natural Language to SQL Generator (NL2SQL)** from its verified Phase 0 baseline into a three-block multi-user SaaS platform.
+This document tracks the evolution of **DataDesk** from its verified Phase 0 baseline into a three-block multi-user SaaS platform.
 
 ## Product Structure
 
 1. **Block 1 – Public Demo, Auth, Tenant Workspaces & Admin Dashboard** *(Core SaaS Foundation — Implemented; awaiting Supabase SQL migration + `.env` Auth keys for live multi-user execution)*
-   - **Public Guest Demo:** Unauthenticated visitors explore NL2SQL against an isolated 3-table sample SQLite database (`departments`, `employees`, `customers`), protected by sliding-window session rate limiting and zero access to the 23-table Supabase DB or `company.db`.
+   - **Public Guest Demo:** Unauthenticated visitors explore DataDesk against an isolated 3-table sample SQLite database (`departments`, `employees`, `customers`), protected by sliding-window session rate limiting and zero access to the 23-table Supabase DB or `company.db`.
    - **Supabase Authentication & Audit Trail:** Signup, Login, Logout, server-side JWT verification/refresh, password reset, email verification handling, and Supabase audit logs (`auth_audit_logs`, `query_logs`).
    - **Presentation Demo Account (`role = 'demo'`):** Dedicated authenticated workspace pre-connected read-only (`nl2sql_app`) to the 23-table, 1.52M-row synthetic company Supabase dataset.
    - **Customer PostgreSQL / Supabase Workspace (`role = 'user' / 'admin'`):** Add/test/save PostgreSQL or Supabase connections with SSRF protection, `Fernet` encrypted credentials (`DB_CREDENTIAL_KEY`), `information_schema` discovery, table selection, dynamic AST validation, and `(user_id, connection_id)` pool isolation. *(Optional CSV/SQLite upload deferred until after PostgreSQL workspace verification.)*

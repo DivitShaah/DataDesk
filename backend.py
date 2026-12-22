@@ -273,7 +273,7 @@ def build_intelligent_system_prompt(
     dialect: str = "PostgreSQL",
     language: str = "en",
 ) -> str:
-    """Build a multilingual, multi-query, clarification-aware NL2SQL system prompt."""
+    """Build a multilingual, multi-query, clarification-aware DataDesk system prompt."""
     from services.ai_intelligence import MAX_SUB_QUERIES, language_display_name
 
     lang_name = language_display_name(language)

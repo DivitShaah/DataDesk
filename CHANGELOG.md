@@ -153,6 +153,11 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
+## 2026-12-21 — Product Rename
+- **What was done:** Renamed the product to DataDesk.
+
+---
+
 ## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.

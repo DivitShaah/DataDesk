@@ -1,6 +1,6 @@
 # User Guide
 
-Welcome to the **Natural Language to SQL Generator (NL2SQL)** platform. The application is organized into three sections matching your access level.
+Welcome to the **DataDesk** platform. The application is organized into three sections matching your access level.
 
 ---
 
@@ -40,7 +40,7 @@ Switch to **User Workspace** to create an account or sign in.
    - Connection Name, Provider (`postgresql` or `supabase`), Host, Port, Database Name, Read-Only Username, Password, and SSL Mode (`require`, `verify-ca`, or `verify-full`).
    - Private/local hosts (such as `localhost` or `127.0.0.1`) are blocked for security.
 3. Click **Test Connection** to verify live read-only (`SELECT 1`) connectivity, or **Save & Discover Schema** to encrypt your password server-side and inspect public tables.
-4. Choose which discovered tables NL2SQL is allowed to query (**Permitted Tables for NL2SQL**).
+4. Choose which discovered tables DataDesk is allowed to query (**Permitted Tables for DataDesk**).
 5. Switch to **Query Database**, pick your saved connection, type a question, and click **Generate SQL**.
 
 ### Presentation Demo Account (`role = demo`)

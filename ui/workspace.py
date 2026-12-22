@@ -291,7 +291,7 @@ def _render_customer_connections_manager(
             available_tables = list(conn.cached_schema.keys())
             if available_tables:
                 chosen = st.multiselect(
-                    "Permitted Tables for NL2SQL",
+                    "Permitted Tables for DataDesk",
                     options=available_tables,
                     default=[t for t in conn.selected_tables if t in available_tables],
                     key=f"tables_pick_{conn.id}",
@@ -330,7 +330,7 @@ def _render_customer_connections_manager(
 
 
 def _render_customer_query_workspace(verified_user: AuthenticatedUser) -> None:
-    """Render authenticated customer workspace (connections + NL2SQL query runner)."""
+    """Render authenticated customer workspace (connections + DataDesk query runner)."""
     st.session_state.setdefault("cust_question", "")
     st.session_state.setdefault("cust_outcome", None)
 

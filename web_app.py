@@ -1,4 +1,4 @@
-"""Starlette + Uvicorn web server delivering the custom HTML/CSS/JS frontend and NL2SQL API."""
+"""Starlette + Uvicorn web server delivering the custom HTML/CSS/JS frontend and DataDesk API."""
 
 from __future__ import annotations
 

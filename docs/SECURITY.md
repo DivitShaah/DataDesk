@@ -1,6 +1,6 @@
 # Security Architecture & Controls
 
-This document details the security controls currently implemented in **Natural Language to SQL Generator (NL2SQL)** and the requirements governing upcoming Blocks 2 and 3. Historical Phase 0/1 role setup notes remain preserved in [`docs/PHASE_1_SECURITY.md`](PHASE_1_SECURITY.md).
+This document details the security controls currently implemented in **DataDesk** and the requirements governing upcoming Blocks 2 and 3. Historical Phase 0/1 role setup notes remain preserved in [`docs/PHASE_1_SECURITY.md`](PHASE_1_SECURITY.md).
 
 ---
 

@@ -49,7 +49,7 @@ def render_public_demo_block(*, user_id: str | None = None) -> None:
         "database—or view the 23-table Presentation Demo—switch to **User Workspace**."
     )
 
-    with st.expander("How NL2SQL works", expanded=False):
+    with st.expander("How DataDesk works", expanded=False):
         st.markdown(
             "1. **Natural Language Understanding**: Your question and the permitted schema are sent to Groq (or the local rule demo offline).\n"
             "2. **AST Security Validation**: SQLGlot parses the SQL into an abstract syntax tree and allows only one `SELECT` over approved tables.\n"

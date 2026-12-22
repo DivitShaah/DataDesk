@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>NL2SQL.ai — Operational AI SQL Infrastructure</title>
+<title>DataDesk — Operational AI SQL Infrastructure</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2309090b'/%3E%3Cg fill='%23ffffff' transform='translate(12 12) scale(0.74) translate(-12 -12) rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -141,7 +141,7 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 
-/* Animated How It Works showcase (NL2SQL.ai dark theme) */
+/* Animated How It Works showcase (DataDesk dark theme) */
 .hiw-grid{display:flex;flex-wrap:wrap;gap:48px;align-items:flex-start}
 .hiw-left{flex:1 1 380px;min-width:0}
 .hiw-sub{margin:12px 0 28px;color:var(--muted);max-width:440px;font-size:15px;line-height:1.55}
@@ -286,9 +286,9 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 <div class="page">
   <div class="menu-backdrop"></div>
   <header class="header">
-    <a class="logo appear appear--scale" href="#top" aria-label="NL2SQL.ai" style="--d:.08s">
+    <a class="logo appear appear--scale" href="#top" aria-label="DataDesk" style="--d:.08s">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><g transform="rotate(-30 12 12)"><circle cx="7.3" cy="3.2" r="1.45"/><rect x="5.5" y="4.7" width="3.6" height="14.6" rx="1.8"/><rect x="14.9" y="4.7" width="3.6" height="14.6" rx="1.8"/><circle cx="16.7" cy="20.8" r="1.45"/></g></svg>
-      <span>NL2SQL<span class="logo-suffix">.ai</span></span>
+      <span>DataDesk</span>
     </a>
     <nav id="site-nav" aria-label="Primary">
       <a class="appear appear--scale" href="#how-it-works" style="--d:.16s">How It Works</a>
@@ -341,7 +341,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
           <h2 class="section-title">See the <em>working</em>, not just the answer</h2>
           <p class="hiw-sub">Every answer shows the SQL behind it, an explanation in your language, and the AST checks that passed.</p>
           <div class="hiw-row"><strong>Several questions at once</strong><span>Ask multiple things in one prompt and get separate validated answers.</span></div>
-          <div class="hiw-row"><strong>Clarifying questions</strong><span>If a prompt is vague, NL2SQL.ai asks what you mean with quick options.</span></div>
+          <div class="hiw-row"><strong>Clarifying questions</strong><span>If a prompt is vague, DataDesk asks what you mean with quick options.</span></div>
           <div class="hiw-row"><strong>Aggregate-only summaries</strong><span>Two-sentence totals-only summary. Raw PII rows never reach the AI.</span></div>
           <div class="hiw-row"><strong>Charts, CSV &amp; Excel</strong><span>Auto bar or line charts when they fit, plus Copy SQL, CSV, and .xlsx export.</span></div>
           <div class="hiw-row"><strong>Safe SQL correction</strong><span>Bounded retry (up to 2 attempts) with mandatory SQLGlot AST revalidation.</span></div>
@@ -350,7 +350,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         <div class="hiw-right">
           <div class="hiw-card" role="img" aria-label="Animated demo: a Hinglish question is typed, five checks run, and the answer 155,000 appears">
             <div class="hiw-top">
-              <span>NL2SQL.ai &middot; Live Pipeline</span>
+              <span>DataDesk &middot; Live Pipeline</span>
               <span class="hiw-lang" id="hiw-lang">Hinglish detected</span>
             </div>
             <div class="hiw-input"><span id="hiw-typed"></span><span class="hiw-caret"></span></div>
@@ -420,7 +420,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       </div>
       <div class="faq-list">
         <details class="faq-item">
-          <summary>How does NL2SQL.ai keep my database safe from destructive queries?</summary>
+          <summary>How does DataDesk keep my database safe from destructive queries?</summary>
           <p>Every generated query is parsed by SQLGlot into an abstract syntax tree (AST) and restricted to a single read-only <code>SELECT</code> statement over approved tables and functions. PostgreSQL queries run inside <code>SET TRANSACTION READ ONLY</code> with a 5-second statement timeout and a strict 1,000-row cap.</p>
         </details>
         <details class="faq-item">
@@ -437,7 +437,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         </details>
         <details class="faq-item">
           <summary>What is the difference between Public Demo and Workspace?</summary>
-          <p>The <strong>Public Demo</strong> runs unauthenticated on an isolated 3-table sample SQLite database so anyone can test NL2SQL safely. Signing in unlocks your private <strong>Workspace</strong> for your own PostgreSQL/Supabase databases, query history, and role-based access.</p>
+          <p>The <strong>Public Demo</strong> runs unauthenticated on an isolated 3-table sample SQLite database so anyone can test DataDesk safely. Signing in unlocks your private <strong>Workspace</strong> for your own PostgreSQL/Supabase databases, query history, and role-based access.</p>
         </details>
       </div>
     </section>
@@ -449,9 +449,9 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 <footer class="site-footer">
   <div class="footer-grid">
     <div>
-      <a class="logo" href="#top" aria-label="NL2SQL.ai">
+      <a class="logo" href="#top" aria-label="DataDesk">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><g transform="rotate(-30 12 12)"><circle cx="7.3" cy="3.2" r="1.45"/><rect x="5.5" y="4.7" width="3.6" height="14.6" rx="1.8"/><rect x="14.9" y="4.7" width="3.6" height="14.6" rx="1.8"/><circle cx="16.7" cy="20.8" r="1.45"/></g></svg>
-        <span>NL2SQL<span class="logo-suffix">.ai</span></span>
+        <span>DataDesk</span>
       </a>
       <p class="muted" style="margin-top:12px;max-width:300px;font-size:13.5px">Natural-language analytics with AST-validated read-only SQL execution and tenant-isolated workspaces.</p>
     </div>
@@ -488,7 +488,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   </div>
 
   <div class="footer-bottom">
-    <span>&copy; 2026 NL2SQL.ai. All rights reserved.</span>
+    <span>&copy; 2026 DataDesk. All rights reserved.</span>
     <span>Read-only AST validated &middot; Encrypted tenant connections</span>
   </div>
 </footer>
@@ -561,7 +561,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   document.addEventListener('keydown',function(e){if(e.key==='Escape')setMenu(false)});
   window.matchMedia('(min-width:901px)').addEventListener('change',function(m){if(m.matches)setMenu(false)});
 
-  /* Integrated NL2SQL App Logic */
+  /* Integrated DataDesk App Logic */
   var state = { user: null, connections: [], adminData: null, adminTab: "users" };
 
   function setTokens(_access, _refresh){
@@ -943,7 +943,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   var modalContent = {
     privacy: {
       title: "Privacy Policy",
-      html: "<p>NL2SQL.ai processes natural-language questions to generate read-only SQL queries while minimizing data exposure.</p><ul><li><strong>No raw row egress:</strong> Query result rows and personally identifiable records are never sent to external LLM providers for summarization.</li><li><strong>Credential encryption:</strong> Saved PostgreSQL/Supabase passwords are encrypted server-side using Fernet symmetric encryption and never returned to the browser.</li><li><strong>Audit logging:</strong> Authentication events and sanitized query metadata are logged per account for workspace security and governance.</li></ul>"
+      html: "<p>DataDesk processes natural-language questions to generate read-only SQL queries while minimizing data exposure.</p><ul><li><strong>No raw row egress:</strong> Query result rows and personally identifiable records are never sent to external LLM providers for summarization.</li><li><strong>Credential encryption:</strong> Saved PostgreSQL/Supabase passwords are encrypted server-side using Fernet symmetric encryption and never returned to the browser.</li><li><strong>Audit logging:</strong> Authentication events and sanitized query metadata are logged per account for workspace security and governance.</li></ul>"
     },
     security: {
       title: "Security Architecture",
@@ -951,7 +951,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     },
     terms: {
       title: "Terms of Service",
-      html: "<p>NL2SQL.ai is provided for read-only analytical querying of authorized databases.</p><ul><li>Only connect databases using least-privilege read-only credentials (<code>SELECT</code> only).</li><li>Generated SQL should be reviewed before making operational or business decisions.</li><li>Abuse, automated scraping, or attempts to bypass sandbox or tenant boundaries are prohibited.</li></ul>"
+      html: "<p>DataDesk is provided for read-only analytical querying of authorized databases.</p><ul><li>Only connect databases using least-privilege read-only credentials (<code>SELECT</code> only).</li><li>Generated SQL should be reviewed before making operational or business decisions.</li><li>Abuse, automated scraping, or attempts to bypass sandbox or tenant boundaries are prohibited.</li></ul>"
     },
     contact: {
       title: "Contact &amp; Support",
