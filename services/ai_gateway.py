@@ -53,6 +53,9 @@ def set_ai_request_context(
     tenant_id: str | None = None,
     user_id: str | None = None,
     workspace_scope: str = "tenant",
+    question_id: str | None = None,
+    step: str = "generate",
+    token_budget: int | None = None,
 ) -> contextvars.Token[dict[str, Any] | None]:
     """Bind server-resolved request/question billing context for the current query."""
     return _AI_REQUEST_CTX.set(
@@ -60,9 +63,28 @@ def set_ai_request_context(
             "tenant_id": tenant_id or "",
             "user_id": user_id or "",
             "workspace_scope": workspace_scope,
+            "question_id": question_id or str(uuid.uuid4()),
+            "step": step,
+            "token_budget": token_budget,
+            "tokens_used": 0,
             "trial_unit_consumed": False,
         }
     )
+
+
+def get_ai_request_context() -> dict[str, Any] | None:
+    """Return the active per-question AI request context, if any."""
+    return _AI_REQUEST_CTX.get()
+
+
+def set_ai_step(step: str) -> str:
+    """Update the active agent step ('plan', 'generate', 'review', 'repair') and return previous."""
+    ctx = _AI_REQUEST_CTX.get()
+    if ctx is None:
+        return "generate"
+    prev = str(ctx.get("step") or "generate")
+    ctx["step"] = step
+    return prev
 
 
 def reset_ai_request_context(token: contextvars.Token[dict[str, Any] | None]) -> None:
@@ -236,6 +258,7 @@ def _execute_metered_platform_for_tenant(
     consume_trial = True
     if req_ctx is not None:
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
+        req_ctx["tokens_used"] = int(req_ctx.get("tokens_used") or 0) + int(resp.input_tokens or 0) + int(resp.output_tokens or 0)
 
     settle_tenant_usage(
         request_id=request_id,
@@ -289,6 +312,13 @@ def invoke_ai_chat(
         return resp.text
 
     req_ctx = _AI_REQUEST_CTX.get()
+    if req_ctx is not None and req_ctx.get("token_budget") is not None:
+        if int(req_ctx.get("tokens_used") or 0) >= int(req_ctx["token_budget"]):
+            raise BillingBlockedError(
+                "agent_token_budget",
+                "Question token budget reached.",
+                status_code=429,
+            )
     effective_tenant_id = tenant_id if tenant_id is not None else ((req_ctx or {}).get("tenant_id") or "")
     effective_user_id = ((req_ctx or {}).get("user_id") or "") or None
     workspace_scope = (req_ctx or {}).get("workspace_scope") or ("tenant" if effective_tenant_id else "platform")
@@ -339,6 +369,8 @@ def invoke_ai_chat(
                     cost_minor=0,
                     consume_trial_unit=False,
                 )
+                if req_ctx is not None:
+                    req_ctx["tokens_used"] = int(req_ctx.get("tokens_used") or 0) + int(resp.input_tokens or 0) + int(resp.output_tokens or 0)
                 return resp.text
             except ProviderCallError as exc:
                 release_tenant_usage(

@@ -189,6 +189,16 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
+## 2026-12-23 — Milestone 3: Intelligent SQL Planning & Verification Agent (Branch `feature/ai-provider-billing`)
+- **Status:** Implemented (Milestone 3); Unit/Security Tests Passed; Live PG Concurrency Tests Skipped (no isolated test DB); Migrations `005` & `006` Unapplied
+- **What was done:**
+  - **SQL Planning & Verification Agent (`services/sql_agent.py`, `services/query_service.py`):** Added opt-in per-tenant agent (OFF by default) with complexity gating, 4 RBAC-scoped tools (`list_allowed_tables`, `describe_table`, `analyze_sql_structure`, read-only `EXPLAIN` without `ANALYZE`), reviewer verdicts (`ok`, `simplify`, `incorrect`, `ambiguous`), bounded review/repair loops (`<= 2`), tool caps (`<= 6`), `token_budget` enforcement, and mandatory deterministic SQLGlot validation.
+  - **Gateway, API & UI (`services/ai_gateway.py`, `web_app.py`, `web/workspace.html`):** Added `question_id`, `step`, and `token_budget` tracking in `ai_gateway.py`, `GET/PUT /api/tenant/agent`, admin toggle in `Team & RBAC`, and concise step progress display in `Query Database`.
+  - **Migration `006_sql_agent.sql` (Not Applied):** Added `question_id`/`step` on `usage_events`, `tenant_agent_settings`, and `agent_runs` with RLS & `REVOKE ALL` lockdown.
+  - **Tests, Benchmark & Docs:** Added `tests/test_sql_agent.py` (`7` tests), `scripts/benchmark_sql_agent.py` (26 questions × 3 reps), and updated `docs/TECHNICAL.md` and `docs/TESTING.md`.
+
+---
+
 ## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.

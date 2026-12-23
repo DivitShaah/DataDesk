@@ -559,6 +559,33 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               </div>
               <div id="ai-billing-fb" style="margin-top:8px"></div>
             </div>
+            <div style="border-top:1px solid var(--border-soft);margin-top:14px;padding-top:12px">
+              <div class="row-between" style="margin-bottom:8px">
+                <strong style="font-size:14px">SQL Planning &amp; Verification Agent</strong>
+                <span class="muted" style="font-size:12px">Off by default; verifies complex queries</span>
+              </div>
+              <div class="grid-2" style="margin-bottom:10px">
+                <div>
+                  <label class="check-item" style="font-size:12.5px"><input type="checkbox" id="ai-agent-enabled"><span>Enable SQL Planning &amp; Verification Agent</span></label>
+                </div>
+                <div>
+                  <label class="field-label" for="ai-agent-budget">Token Budget per Question</label>
+                  <input type="number" id="ai-agent-budget" min="500" value="8000">
+                </div>
+              </div>
+              <div class="grid-2" style="margin-bottom:10px">
+                <div>
+                  <label class="field-label" for="ai-agent-attempts">Max Review Attempts (0–2)</label>
+                  <input type="number" id="ai-agent-attempts" min="0" max="2" value="2">
+                </div>
+                <div>
+                  <label class="field-label" for="ai-agent-tools">Max Tool Calls (1–6)</label>
+                  <input type="number" id="ai-agent-tools" min="1" max="6" value="6">
+                </div>
+              </div>
+              <button type="button" id="ai-agent-save-btn" class="btn btn-ghost btn-sm">Save Agent Settings</button>
+              <div id="ai-agent-fb" style="margin-top:8px"></div>
+            </div>
           </div>
 
           <!-- Role Create / Edit Modal -->
@@ -1485,6 +1512,13 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     if(outcome.status !== "ok" && outcome.status !== "partial"){
       containerEl.innerHTML = '<div class="panel"><div class="error-box">'+esc(outcome.error || ("Status: " + outcome.status))+'</div></div>';
       return;
+    }
+    if(outcome.agent_steps && outcome.agent_steps.length){
+      var stepsEl = document.createElement("div");
+      stepsEl.className = "muted";
+      stepsEl.style.cssText = "font-size:12px;margin-bottom:8px";
+      stepsEl.textContent = "SQL Agent: " + outcome.agent_steps.join(" \u2192 ");
+      containerEl.appendChild(stepsEl);
     }
     var items = (outcome.results && outcome.results.length) ? outcome.results : [outcome];
     items.forEach(function(item, idx){
@@ -2626,6 +2660,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
     }
     _syncAiBaseUrlVisibility();
+    loadAgentSettingsPanel();
     var br = await api("/api/tenant/billing");
     if(br.ok && br.data){
       var b = br.data;
@@ -2662,6 +2697,38 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       loadAiStatusLine();
     } else {
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update billing settings.")+'</div>';
+    }
+  });
+  async function loadAgentSettingsPanel(){
+    var ar = await api("/api/tenant/agent");
+    if(ar.ok && ar.data){
+      var en = document.getElementById("ai-agent-enabled");
+      var at = document.getElementById("ai-agent-attempts");
+      var tl = document.getElementById("ai-agent-tools");
+      var bg = document.getElementById("ai-agent-budget");
+      if(en) en.checked = !!ar.data.enabled;
+      if(at && ar.data.max_review_attempts != null) at.value = String(ar.data.max_review_attempts);
+      if(tl && ar.data.max_tool_calls != null) tl.value = String(ar.data.max_tool_calls);
+      if(bg && ar.data.token_budget != null) bg.value = String(ar.data.token_budget);
+    }
+  }
+  var aiAgentSaveBtn = document.getElementById("ai-agent-save-btn");
+  if(aiAgentSaveBtn) aiAgentSaveBtn.addEventListener("click", async function(){
+    var fb = document.getElementById("ai-agent-fb");
+    var r = await api("/api/tenant/agent", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: !!document.getElementById("ai-agent-enabled").checked,
+        max_review_attempts: parseInt(document.getElementById("ai-agent-attempts").value || "2", 10),
+        max_tool_calls: parseInt(document.getElementById("ai-agent-tools").value || "6", 10),
+        token_budget: parseInt(document.getElementById("ai-agent-budget").value || "8000", 10)
+      })
+    });
+    if(r.ok){
+      fb.innerHTML = '<div class="ok-box">SQL agent settings saved.</div>';
+      loadAgentSettingsPanel();
+    } else {
+      fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update agent settings.")+'</div>';
     }
   });
   var aiProvSel = document.getElementById("ai-key-provider");

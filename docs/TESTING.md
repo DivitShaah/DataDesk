@@ -162,3 +162,8 @@ Requires root `.env` settings for Supabase (`APP_DB_USER`, `APP_DB_PASSWORD`, `u
 ## Milestone 2 — Billing Enforcement & Metering Tests (`2026-12-23`)
 
 - `tests/test_billing_enforcement.py` (`7` tests): Verifies integer `model_pricing` math + zero-token honesty, BYOK bypassing platform deductions & surviving `PLATFORM_AI_KILL_SWITCH`, question-level `free_trial` allowance across multi-call questions + exhaustion block, `credits` deduction + `reconcile_tenant_credit_balance()` mismatch reporting, failure classification (`released`/`failed`/`uncertain` with 0 charge), `solo_usage` 25-query limit, and admin-only `GET/PUT /api/tenant/billing` RBAC + history preservation.
+
+## Milestone 3 — SQL Agent & Benchmark Tests (`2026-12-23`)
+
+- `tests/test_sql_agent.py` (`7` tests): Verifies RBAC-scoped `list_allowed_tables` / `describe_table` / `analyze_sql_structure` / `explain_query` (rejects `EXPLAIN ANALYZE` and disallowed tables), `enabled=False` passthrough, `ok`/`simplify`/`incorrect`/`ambiguous` verdicts, unsafe repair rejection, `max_review_attempts` & `token_budget` limits, 1-trial-unit-per-question billing with individual call metering, and admin-only `PUT /api/tenant/agent`.
+- `scripts/benchmark_sql_agent.py`: 26-question × 3-repetition synthetic benchmark comparing Baseline vs Agent-Enabled SQL generation.

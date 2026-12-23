@@ -544,3 +544,19 @@ Add a dated row here when making a project change. Note the files affected, why 
   - `connection_refused` -> `released` (0 charge); `auth_error`/`bad_request`/`rate_limit`/`quota_exhausted`/`server_error` -> `failed` (0 charge); `timeout`/`unknown` -> `uncertain` (0 charge to tenant; estimated `reserved_minor` kept for global cap & operator reconciliation).
   - `reconcile_tenant_credit_balance()` compares `tenant_billing.credits_balance_minor` against `SUM(credit_ledger.amount_minor)` and reports any mismatch without silently modifying balances.
 - **Endpoints & UI:** `GET /api/tenant/billing` (full summary for Company Admin, read-only quota line for members/solo), `PUT /api/tenant/billing` (admin-only `billing_mode`, `monthly_spend_limit_minor`, `allow_platform_fallback`), and the **Billing Mode & Usage** controls in [web/workspace.html](file:///c:/Users/Divit%20Shah/nl2sql/web/workspace.html).
+
+---
+
+## Milestone 3 — Intelligent SQL Planning & Verification Agent (`services/sql_agent.py`)
+
+- **Configuration (OFF by default):** Per-tenant `tenant_agent_settings` (`enabled = false`, `max_review_attempts = 2`, `max_tool_calls = 6`, `token_budget = 8000`), configurable by `Company Admin` via `GET/PUT /api/tenant/agent` and the `Team & RBAC` UI panel in [web/workspace.html](file:///c:/Users/Divit%20Shah/nl2sql/web/workspace.html).
+- **Workflow & Complexity Gate:**
+  1. When `enabled = false`, the single-call NL-to-SQL flow is unchanged.
+  2. When `enabled = true`, `needs_agent_verification()` skips extra LLM calls for simple valid single-table queries and activates for joins, CTEs, `SELECT *`, wide projections, or aggregation/analytical cues.
+  3. Runs RBAC-scoped tools (`list_allowed_tables`, `describe_table`, `analyze_sql_structure`, and read-only `explain_query` — never `EXPLAIN ANALYZE`, never returns result rows).
+  4. Reviewer LLM (`step = "review"`) emits a verdict (`ok`, `simplify`, `incorrect`, `ambiguous`). Only `simplify` and `incorrect` trigger repair (`step = "repair"`), followed by mandatory deterministic SQLGlot validation (`parse_read_only_select`).
+- **Billing & Security:** All agent calls pass through `services/ai_gateway.py` with a shared `question_id` and `step` (`plan`/`generate`/`review`/`repair`), consuming **1** free-trial unit per user question while metering every actual provider call individually. Zero database result rows or chain-of-thought ever leave the server; UI shows only simple step labels (`Planning → Generating SQL → Checking SQL → Improving SQL`).
+- **Migration `006_sql_agent.sql` (Not Applied):** Adds `question_id`/`step` to `usage_events`, `tenant_agent_settings`, and `agent_runs` with RLS enabled, zero `anon`/`authenticated` policies, and `REVOKE ALL` from `PUBLIC`, `anon`, `authenticated`, and `nl2sql_app`.
+- **Synthetic Benchmark (`scripts/benchmark_sql_agent.py`, 26 questions × 3 reps = 78 runs, mocked reviewer/repair responses):**
+  - Baseline: `60/78` (`76.9%`) correct, `9` unnecessary JOINs, `15` `SELECT *` queries, `22,230` tokens, `234` minor units, `4.355 ms` avg latency.
+  - Agent-Enabled: `66/78` (`84.6%`) correct, `0` unnecessary JOINs, `0` `SELECT *` queries, `96` review calls, `30` repair calls, `50,820` tokens, `486` minor units, `8.698 ms` avg latency.

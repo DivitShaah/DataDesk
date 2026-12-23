@@ -121,6 +121,7 @@ def process_intelligent_question(
     max_rows: int = MAX_RETURNED_ROWS,
     fallback_generator=None,
     executor_fn: Callable[..., pd.DataFrame] | None = None,
+    agent_config: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Run Block 2 pipeline: multilingual, clarify, multi-query, bounded retry + summary."""
     if not question.strip():
@@ -161,6 +162,7 @@ def process_intelligent_question(
         return {"status": "api_error"}
 
     results: list[dict[str, object]] = []
+    collected_agent_steps: list[str] = []
     for item in items:
         sub_q = str(item.get("sub_question") or question)
         current_sql = str(item.get("sql") or "")
@@ -170,6 +172,50 @@ def process_intelligent_question(
         final_status = "sql_error"
         df: pd.DataFrame | None = None
         summary = ""
+
+        if agent_config and agent_config.get("enabled"):
+            from services.ai_gateway import get_ai_request_context
+            from services.sql_agent import record_agent_run, run_sql_agent_verification
+
+            try:
+                agent_res = run_sql_agent_verification(
+                    question=sub_q,
+                    initial_sql=current_sql,
+                    initial_explanation=current_explanation,
+                    schema_text=schema_text,
+                    allowed_tables=allowed_tables,
+                    allowed_functions=allowed_functions,
+                    dialect=dialect,
+                    engine_factory=engine_factory,
+                    agent_config=dict(agent_config),
+                )
+            except SQLValidationError:
+                return {"status": "blocked", "language": language}
+
+            collected_agent_steps = list(agent_res.get("steps") or [])
+            req_ctx = get_ai_request_context() or {}
+            if req_ctx.get("tenant_id"):
+                record_agent_run(
+                    question_id=str(req_ctx.get("question_id") or ""),
+                    tenant_id=str(req_ctx["tenant_id"]),
+                    user_id=req_ctx.get("user_id") or None,
+                    status=str(agent_res.get("status") or "ok"),
+                    verdict=str(agent_res.get("verdict") or "ok"),
+                    attempts=int(agent_res.get("attempts") or 0),
+                    tool_calls=int(agent_res.get("tool_calls") or 0),
+                    token_usage=int(req_ctx.get("tokens_used") or 0),
+                    duration_ms=int(agent_res.get("duration_ms") or 0),
+                )
+            if agent_res.get("status") == "clarify":
+                return {
+                    "status": "clarify",
+                    "language": language,
+                    "clarifying_question": str(agent_res.get("clarifying_question") or ""),
+                    "options": list(agent_res.get("options") or []),
+                    "agent_steps": collected_agent_steps,
+                }
+            current_sql = str(agent_res.get("sql") or current_sql)
+            current_explanation = str(agent_res.get("explanation") or current_explanation)
 
         for attempt in range(MAX_SQL_RETRIES + 1):
             try:
@@ -250,12 +296,14 @@ def process_intelligent_question(
                 "df": single["df"],
                 "retries_used": single["retries_used"],
                 "results": results,
+                **({"agent_steps": collected_agent_steps} if collected_agent_steps else {}),
             }
         return {
             "status": single["status"],
             "language": language,
             "sql": single["sql"],
             "results": results,
+            **({"agent_steps": collected_agent_steps} if collected_agent_steps else {}),
         }
 
     overall_status = (
@@ -267,6 +315,7 @@ def process_intelligent_question(
         "status": overall_status,
         "language": language,
         "results": results,
+        **({"agent_steps": collected_agent_steps} if collected_agent_steps else {}),
     }
 
 

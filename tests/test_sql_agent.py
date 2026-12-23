@@ -1,0 +1,277 @@
+"""Milestone 3 tests: Intelligent SQL Planning & Verification Agent."""
+
+import json
+import os
+import unittest
+from unittest.mock import MagicMock, patch
+
+from sqlalchemy import create_engine
+from starlette.requests import Request
+
+from services.ai_gateway import get_ai_request_context, reset_ai_request_context, set_ai_request_context
+from services.ai_providers import ProviderResponse
+from services.auth_service import AuthenticatedUser
+from services.query_service import process_intelligent_question
+from services.sql_agent import (
+    AgentAccessError,
+    AgentValidationError,
+    analyze_sql_structure,
+    describe_table,
+    explain_query,
+    list_allowed_tables,
+    run_sql_agent_verification,
+    update_tenant_agent_settings,
+)
+from services.sql_validation import SQLValidationError
+from services.tenant_service import TenantContext
+from tests.test_billing_enforcement import _FakeBillingServiceClient, _run_coro
+
+
+class SqlAgentUnitAndSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.schema = (
+            "Table sales (id, customer_id, product, amount, sale_date)\n"
+            "Table customers (id, name, region)\n"
+            "Table vendor_invoices (id, vendor_id, total_amount)"
+        )
+        self.sales_tables = frozenset({"sales", "customers"})
+
+    def test_agent_tools_enforce_rbac_and_reject_explain_analyze(self):
+        self.assertEqual(list_allowed_tables(self.sales_tables), ["customers", "sales"])
+
+        # Role-restricted describe_table blocks unpermitted vendor_invoices
+        denied = describe_table("vendor_invoices", self.schema, self.sales_tables)
+        self.assertIn("Access denied", denied["error"])
+
+        ok_desc = describe_table("sales", self.schema, self.sales_tables)
+        self.assertEqual(ok_desc["table"], "sales")
+        self.assertIn("amount", ok_desc["columns"])
+
+        # explain_query rejects EXPLAIN ANALYZE and non-SELECTs
+        res_analyze = explain_query("SELECT * FROM sales ANALYZE", None, self.sales_tables)
+        self.assertFalse(res_analyze["ok"])
+        res_write = explain_query("DELETE FROM sales", None, self.sales_tables)
+        self.assertFalse(res_write["ok"])
+        res_unpermitted = explain_query("SELECT id FROM vendor_invoices", None, self.sales_tables)
+        self.assertFalse(res_unpermitted["ok"])
+
+        struct = analyze_sql_structure("SELECT s.id, c.name FROM sales s JOIN customers c ON s.customer_id = c.id", self.sales_tables)
+        self.assertTrue(struct["valid"])
+        self.assertEqual(struct["joins_count"], 1)
+        self.assertFalse(struct["has_select_star"])
+
+    def test_agent_disabled_leaves_existing_pipeline_unchanged(self):
+        from services.dataset_service import execute_readonly_sqlite_query
+
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as c:
+            c.exec_driver_sql("CREATE TABLE sales (id INTEGER, customer_id INTEGER, product TEXT, amount INTEGER, sale_date TEXT)")
+            c.exec_driver_sql("INSERT INTO sales VALUES (1, 10, 'Pro', 500, '2026-01-01')")
+
+        with patch("services.sql_agent.run_sql_agent_verification") as m_agent, patch.dict(
+            os.environ, {"GROQ_API_KEY": ""}, clear=False
+        ):
+            out = process_intelligent_question(
+                "Show first 10 rows from sales",
+                lambda: eng,
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="sqlite",
+                executor_fn=lambda e, s, p, max_rows=10: execute_readonly_sqlite_query(
+                    e, s, p, allowed_tables=self.sales_tables, max_rows=max_rows
+                ),
+                fallback_generator=lambda _q: {
+                    "sql": "SELECT id, product, amount FROM sales LIMIT 10",
+                    "explanation": "Selects sales rows.",
+                },
+                agent_config={"enabled": False},
+            )
+            self.assertEqual(out["status"], "ok")
+            m_agent.assert_not_called()
+
+    def test_ok_verdict_keeps_sql_unchanged_and_runs_before_execution(self):
+        initial = "SELECT c.region, SUM(s.amount) AS total FROM sales s JOIN customers c ON s.customer_id = c.id GROUP BY c.region"
+        with patch(
+            "services.sql_agent.invoke_ai_chat",
+            return_value=json.dumps({"verdict": "ok", "issue": ""}),
+        ) as m_llm:
+            res = run_sql_agent_verification(
+                question="Total sales per region",
+                initial_sql=initial,
+                initial_explanation="Sums sales by region.",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="PostgreSQL",
+                agent_config={"enabled": True},
+            )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["verdict"], "ok")
+        self.assertEqual(res["sql"], initial)
+        m_llm.assert_called_once()
+        # Verify no database result rows are ever sent in reviewer prompt
+        self.assertNotIn("rows", m_llm.call_args.args[1].lower())
+
+    def test_simplify_and_incorrect_repairs_revalidate_deterministically(self):
+        bad_sql = "SELECT * FROM sales s JOIN customers c ON s.customer_id = c.id"
+        simplified_sql = "SELECT id, product, amount FROM sales LIMIT 50"
+        side_effects = [
+            json.dumps({"verdict": "simplify", "issue": "Unnecessary JOIN and SELECT *"}),
+            json.dumps({"sql": simplified_sql, "explanation": "Direct sales query without unnecessary JOIN."}),
+            json.dumps({"verdict": "ok", "issue": ""}),
+        ]
+        with patch("services.sql_agent.invoke_ai_chat", side_effect=side_effects):
+            res = run_sql_agent_verification(
+                question="Show sales products and amounts",
+                initial_sql=bad_sql,
+                initial_explanation="Initial.",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="PostgreSQL",
+                agent_config={"enabled": True, "max_review_attempts": 2},
+            )
+        self.assertEqual(res["status"], "simplified")
+        self.assertEqual(res["sql"], simplified_sql)
+        self.assertIn("Improving SQL", res["steps"])
+
+        # Unsafe repair SQL (touching disallowed table) is rejected by deterministic validation
+        unsafe_side_effects = [
+            json.dumps({"verdict": "incorrect", "issue": "Needs repair"}),
+            json.dumps({"sql": "SELECT id FROM vendor_invoices", "explanation": "Bad"}),
+            json.dumps({"verdict": "ok", "issue": ""}),
+        ]
+        with patch("services.sql_agent.invoke_ai_chat", side_effect=unsafe_side_effects):
+            res2 = run_sql_agent_verification(
+                question="Show total sales",
+                initial_sql="SELECT SUM(amount) AS total FROM sales",
+                initial_explanation="Initial.",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="PostgreSQL",
+                agent_config={"enabled": True, "max_review_attempts": 2},
+            )
+        self.assertEqual(res2["sql"], "SELECT SUM(amount) AS total FROM sales")
+
+    def test_ambiguous_verdict_returns_clarify_and_respects_max_attempts_and_budget(self):
+        with patch(
+            "services.sql_agent.invoke_ai_chat",
+            return_value=json.dumps(
+                {
+                    "verdict": "ambiguous",
+                    "clarifying_question": "By top customers, do you mean total amount or order count?",
+                    "options": ["Top customers by total amount", "Top customers by count"],
+                }
+            ),
+        ):
+            res = run_sql_agent_verification(
+                question="Show top customers",
+                initial_sql="SELECT customer_id, SUM(amount) FROM sales GROUP BY customer_id",
+                initial_explanation="Initial.",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                agent_config={"enabled": True},
+            )
+        self.assertEqual(res["status"], "clarify")
+        self.assertEqual(len(res["options"]), 2)
+
+        # Max review attempts cap (2) prevents infinite repair loops
+        with patch(
+            "services.sql_agent.invoke_ai_chat",
+            side_effect=[
+                json.dumps({"verdict": "incorrect", "issue": "Fix 1"}),
+                json.dumps({"sql": "SELECT SUM(amount) FROM sales", "explanation": "R1"}),
+                json.dumps({"verdict": "incorrect", "issue": "Fix 2"}),
+                json.dumps({"sql": "SELECT SUM(amount) AS total FROM sales", "explanation": "R2"}),
+            ],
+        ):
+            res_max = run_sql_agent_verification(
+                question="Total sales amount",
+                initial_sql="SELECT amount FROM sales",
+                initial_explanation="Init",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                agent_config={"enabled": True, "max_review_attempts": 2},
+            )
+        self.assertEqual(res_max["attempts"], 2)
+
+        # Token budget exhaustion stops before calling reviewer
+        tok = set_ai_request_context(tenant_id="t-1", user_id="u-1", token_budget=500)
+        try:
+            ctx = get_ai_request_context()
+            ctx["tokens_used"] = 600
+            res_budget = run_sql_agent_verification(
+                question="Total sales per region",
+                initial_sql="SELECT SUM(amount) FROM sales",
+                initial_explanation="Init",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                agent_config={"enabled": True, "token_budget": 500},
+            )
+            self.assertEqual(res_budget["status"], "budget_exceeded")
+            self.assertEqual(res_budget["attempts"], 0)
+        finally:
+            reset_ai_request_context(tok)
+
+    def test_billing_integration_one_trial_unit_per_question_and_individual_metering(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-agent",
+                "billing_mode": "free_trial",
+                "free_quota_total": 5,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        responses = [
+            ProviderResponse(json.dumps({"verdict": "simplify", "issue": "Drop *"}), 80, 20, "llama-3.3-70b-versatile", "groq"),
+            ProviderResponse(json.dumps({"sql": "SELECT id, amount FROM sales LIMIT 10", "explanation": "Clean"}), 90, 30, "llama-3.3-70b-versatile", "groq"),
+            ProviderResponse(json.dumps({"verdict": "ok", "issue": ""}), 70, 15, "llama-3.3-70b-versatile", "groq"),
+        ]
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_platform_12345678", "PLATFORM_AI_KILL_SWITCH": "0"}, clear=False):
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.create_service_client", return_value=svc
+            ), patch("services.ai_gateway.GroqAdapter.chat_completion", side_effect=responses):
+                tok = set_ai_request_context(tenant_id="t-agent", user_id="u-1", workspace_scope="tenant", token_budget=8000)
+                try:
+                    res = run_sql_agent_verification(
+                        question="Show total sales by product",
+                        initial_sql="SELECT * FROM sales",
+                        initial_explanation="Init",
+                        schema_text=self.schema,
+                        allowed_tables=self.sales_tables,
+                        agent_config={"enabled": True, "max_review_attempts": 2},
+                    )
+                finally:
+                    reset_ai_request_context(tok)
+
+        self.assertEqual(res["status"], "simplified")
+        # 3 provider calls metered individually, but only 1 free-trial allowance unit consumed!
+        self.assertEqual(len(svc.store["usage_events"]), 3)
+        self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 1)
+
+    def test_admin_only_agent_settings_and_tenant_isolation(self):
+        import web_app
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_agent_settings"] = []
+        with self.assertRaises(AgentAccessError):
+            update_tenant_agent_settings("t-1", user_id="u-s", is_admin=False, enabled=True, service_client_factory=lambda: svc)
+        with self.assertRaises(AgentValidationError):
+            update_tenant_agent_settings("t-1", user_id="u-a", is_admin=True, max_review_attempts=9, service_client_factory=lambda: svc)
+
+        sales_user = AuthenticatedUser("u-s", "s@acme.test", "Sales", "user", True, True, "tok", "")
+        sales_ctx = TenantContext("t-1", "Acme", "acme", "r-s", "Sales", False, False, True, True)
+
+        async def _recv():
+            return {"type": "http.request", "body": b'{"enabled":true}', "more_body": False}
+
+        req = Request({"type": "http", "method": "PUT", "path": "/api/tenant/agent", "headers": [(b"x-requested-with", b"fetch")], "query_string": b"", "client": ("127.0.0.1", 1)}, _recv)
+        with patch("web_app._require_verified_user", return_value=sales_user), patch("web_app._resolve_tenant_ctx", return_value=sales_ctx):
+            resp = _run_coro(web_app.api_tenant_agent_update(req))
+            self.assertEqual(resp.status_code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

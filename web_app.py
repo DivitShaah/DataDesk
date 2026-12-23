@@ -250,6 +250,7 @@ def _serialize_outcome(outcome: dict[str, Any], *, row_cap: int) -> dict[str, An
         "row_cap": row_cap,
         "chart_spec": None if top_blocked else recommend_chart_spec(top_table["columns"], top_table["rows"]),
         "results": results,
+        **({"agent_steps": outcome["agent_steps"]} if outcome.get("agent_steps") else {}),
         **top_table,
     }
 
@@ -1097,11 +1098,18 @@ async def api_connections_query(request: Request) -> JSONResponse:
 
     from services.ai_gateway import reset_ai_request_context, set_ai_request_context
     from services.billing_service import BillingBlockedError
+    from services.sql_agent import get_tenant_agent_settings
 
+    agent_cfg = (
+        get_tenant_agent_settings(tenant_ctx.tenant_id, is_admin=True)
+        if tenant_ctx is not None
+        else {"enabled": False}
+    )
     ai_token = set_ai_request_context(
         tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
         user_id=user.user_id,
         workspace_scope="tenant" if tenant_ctx else "solo",
+        token_budget=int(agent_cfg.get("token_budget") or 8000) if agent_cfg.get("enabled") else None,
     )
     try:
         if summary.provider in POSTGRES_WIRE_PROVIDERS and engine is not None:
@@ -1112,6 +1120,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
                 allowed_tables=frozenset(permitted),
                 dialect=dialect,
                 max_rows=MAX_RETURNED_ROWS,
+                agent_config=agent_cfg,
             )
         elif summary.provider == "mongodb":
             from services.ai_gateway import invoke_ai_chat
@@ -1369,11 +1378,18 @@ async def api_datasets_query(request: Request) -> JSONResponse:
     allowed_frozenset = frozenset(allowed_tables)
     from services.ai_gateway import reset_ai_request_context, set_ai_request_context
     from services.billing_service import BillingBlockedError
+    from services.sql_agent import get_tenant_agent_settings
 
+    agent_cfg = (
+        get_tenant_agent_settings(tenant_ctx.tenant_id, is_admin=True)
+        if tenant_ctx is not None
+        else {"enabled": False}
+    )
     ai_token = set_ai_request_context(
         tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
         user_id=user.user_id,
         workspace_scope="tenant" if tenant_ctx else "solo",
+        token_budget=int(agent_cfg.get("token_budget") or 8000) if agent_cfg.get("enabled") else None,
     )
     try:
         outcome = process_intelligent_question(
@@ -1387,6 +1403,7 @@ async def api_datasets_query(request: Request) -> JSONResponse:
                 eng, sql, params, allowed_tables=allowed_frozenset, max_rows=max_rows
             ),
             max_rows=MAX_RETURNED_ROWS,
+            agent_config=agent_cfg,
         )
         serialized = _apply_target_language(
             _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
@@ -1688,6 +1705,57 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_tenant_agent_get(request: Request) -> JSONResponse:
+    """Return SQL agent configuration (full for Company Admin, enabled flag for members)."""
+    try:
+        user = _require_verified_user(request)
+        ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    from services.sql_agent import get_tenant_agent_settings
+
+    return JSONResponse(
+        get_tenant_agent_settings(
+            ctx.tenant_id if ctx else None,
+            is_admin=bool(ctx and ctx.is_admin),
+        )
+    )
+
+
+async def api_tenant_agent_update(request: Request) -> JSONResponse:
+    """Admin-only update of tenant SQL Planning & Verification Agent settings."""
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    from services.sql_agent import (
+        AgentAccessError,
+        AgentValidationError,
+        update_tenant_agent_settings,
+    )
+
+    body = await request.json()
+    try:
+        settings = update_tenant_agent_settings(
+            ctx.tenant_id,
+            user_id=user.user_id,
+            user_email=user.email,
+            role_name=ctx.role_name,
+            is_admin=ctx.is_admin,
+            enabled=body.get("enabled"),
+            max_review_attempts=body.get("max_review_attempts"),
+            max_tool_calls=body.get("max_tool_calls"),
+            token_budget=body.get("token_budget"),
+        )
+        return JSONResponse(settings)
+    except AgentAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except (AgentValidationError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def api_tenant_billing_get(request: Request) -> JSONResponse:
     """Return billing summary (full for Company Admin, safe quota line for members/solo)."""
     try:
@@ -1931,6 +1999,8 @@ routes = [
     Route("/api/tenant/members", api_tenant_member_provision, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/role", api_tenant_member_role, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/active", api_tenant_member_active, methods=["POST"]),
+    Route("/api/tenant/agent", api_tenant_agent_get, methods=["GET"]),
+    Route("/api/tenant/agent", api_tenant_agent_update, methods=["PUT"]),
     Route("/api/tenant/billing", api_tenant_billing_get, methods=["GET"]),
     Route("/api/tenant/billing", api_tenant_billing_update, methods=["PUT"]),
     Route("/api/tenant/ai-status", api_tenant_ai_status, methods=["GET"]),
