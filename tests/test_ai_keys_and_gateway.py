@@ -1,0 +1,454 @@
+"""Milestone 1 tests: Fernet key encryption, log redaction, provider adapters,
+centralized AI gateway, admin-only BYOK endpoints, and migration 005 lockdown.
+"""
+import io
+import json
+import logging
+import os
+import pathlib
+import re
+import unittest
+from unittest.mock import MagicMock, patch
+
+from cryptography.fernet import Fernet
+from starlette.requests import Request
+
+
+def _run_coro(coro):
+    try:
+        coro.send(None)
+    except StopIteration as exc:
+        return exc.value
+    raise RuntimeError("Coroutine unexpectedly suspended.")
+
+from services.ai_gateway import invoke_ai_chat, is_gemini_fallback_enabled
+from services.ai_key_crypto import (
+    AIKeyCryptoError,
+    ApiKeyRedactionFilter,
+    decrypt_ai_api_key,
+    encrypt_ai_api_key,
+    mask_api_key_last4,
+    redact_secrets,
+)
+from services.ai_key_service import (
+    AIKeyAccessError,
+    AIKeyValidationError,
+    delete_tenant_ai_key,
+    get_tenant_ai_key_status,
+    set_tenant_ai_key,
+)
+from services.ai_providers import (
+    ProviderCallError,
+    ProviderResponse,
+    get_provider_adapter,
+    list_supported_providers,
+)
+from services.auth_service import AuthenticatedUser
+from services.tenant_service import TenantContext
+
+
+class _FakeQuery:
+    def __init__(self, store: dict[str, list[dict]], table: str):
+        self.store = store
+        self.table = table
+        self._op = "select"
+        self._payload = None
+        self._filters: list[tuple[str, str, object]] = []
+        self._limit: int | None = None
+
+    def select(self, *_args):
+        self._op = "select"
+        return self
+
+    def insert(self, payload):
+        self._op = "insert"
+        self._payload = payload
+        return self
+
+    def update(self, payload):
+        self._op = "update"
+        self._payload = payload
+        return self
+
+    def eq(self, col, val):
+        self._filters.append(("eq", col, val))
+        return self
+
+    def is_(self, col, val):
+        self._filters.append(("is", col, val))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, n: int):
+        self._limit = n
+        return self
+
+    def _matches(self, row: dict) -> bool:
+        for kind, col, val in self._filters:
+            if kind == "eq" and row.get(col) != val:
+                return False
+            if kind == "is" and val == "null" and row.get(col) is not None:
+                return False
+        return True
+
+    def execute(self):
+        rows = self.store.setdefault(self.table, [])
+        res = MagicMock()
+        if self._op == "insert":
+            item = dict(self._payload)
+            item.setdefault("id", f"{self.table}-{len(rows) + 1}")
+            item.setdefault("created_at", "2026-12-23T00:00:00+00:00")
+            rows.append(item)
+            res.data = [dict(item)]
+            return res
+        if self._op == "update":
+            updated = []
+            for row in rows:
+                if self._matches(row):
+                    row.update(self._payload)
+                    updated.append(dict(row))
+            res.data = updated
+            return res
+        matched = [dict(r) for r in rows if self._matches(r)]
+        if self._limit is not None:
+            matched = matched[: self._limit]
+        res.data = matched
+        return res
+
+
+class _FakeServiceClient:
+    def __init__(self):
+        self.store: dict[str, list[dict]] = {
+            "tenant_api_keys": [],
+            "auth_audit_logs": [],
+        }
+
+    def table(self, name: str):
+        return _FakeQuery(self.store, name)
+
+
+class AIKeyCryptoAndRedactionTests(unittest.TestCase):
+    def test_encrypt_decrypt_and_version_rotation(self):
+        k1 = Fernet.generate_key().decode()
+        k2 = Fernet.generate_key().decode()
+        secret = "sk-test-super-secret-value-9988"
+
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": k1}, clear=False):
+            ct1, ver1, last4 = encrypt_ai_api_key(secret)
+            self.assertEqual(ver1, 1)
+            self.assertEqual(last4, "9988")
+            self.assertNotIn(secret, ct1)
+            self.assertEqual(decrypt_ai_api_key(ct1, key_version=ver1), secret)
+            self.assertEqual(mask_api_key_last4(last4), "••••9988")
+
+        # Rotate to v2 while v1 ciphertext still decrypts
+        with patch.dict(
+            os.environ,
+            {"AI_KEY_MASTER_KEY": k1, "AI_KEY_MASTER_KEY_V2": k2},
+            clear=False,
+        ):
+            self.assertEqual(decrypt_ai_api_key(ct1, key_version=1), secret)
+            ct2, ver2, _ = encrypt_ai_api_key(secret)
+            self.assertEqual(ver2, 2)
+            self.assertEqual(decrypt_ai_api_key(ct2, key_version=2), secret)
+
+    def test_missing_master_key_raises_without_generating(self):
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": ""}, clear=False):
+            with patch("services.ai_key_crypto.get_setting", return_value=""):
+                with self.assertRaises(AIKeyCryptoError):
+                    encrypt_ai_api_key("sk-test-12345678")
+
+    def test_log_redaction_filter_scrubs_secrets(self):
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(ApiKeyRedactionFilter())
+        test_logger = logging.getLogger("test.redaction")
+        test_logger.handlers = [handler]
+        test_logger.setLevel(logging.INFO)
+        test_logger.propagate = False
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_live_abc123456789xyz"}, clear=False):
+            test_logger.error(
+                "Auth failed with gsk_live_abc123456789xyz and sk-ant-secretkey12345 and AIzaSyDemoKeyValue123456"
+            )
+        logged = stream.getvalue()
+        self.assertNotIn("gsk_live_abc123456789xyz", logged)
+        self.assertNotIn("sk-ant-secretkey12345", logged)
+        self.assertNotIn("AIzaSyDemoKeyValue123456", logged)
+        self.assertIn("[REDACTED_API_KEY]", logged)
+        self.assertNotIn("sk-proj-", redact_secrets("Authorization: Bearer sk-proj-abcdef1234567890"))
+
+
+class ProviderAdapterAndGatewayTests(unittest.TestCase):
+    def test_universal_provider_registry_and_custom_https_guard(self):
+        ids = {p["provider"] for p in list_supported_providers()}
+        for expected in ("groq", "openai", "anthropic", "gemini", "deepseek", "openrouter", "mistral", "custom"):
+            self.assertIn(expected, ids)
+
+        custom = get_provider_adapter("custom")
+        with self.assertRaises(ProviderCallError):
+            custom.chat_completion(
+                "sk-custom-12345678",
+                "sys",
+                "user",
+                base_url="http://insecure.example.com/v1",
+            )
+
+    def test_gateway_uses_groq_by_default_and_gates_gemini(self):
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "gsk_test_12345678", "GEMINI_API_KEY": "AIzaTest1234567890123"},
+            clear=False,
+        ):
+            self.assertFalse(is_gemini_fallback_enabled())
+            with patch(
+                "services.ai_gateway.GroqAdapter.chat_completion",
+                return_value=ProviderResponse("{}", 10, 5, "llama-3.3-70b-versatile", "groq"),
+            ) as mock_groq, patch(
+                "services.ai_gateway.GeminiAdapter.chat_completion"
+            ) as mock_gemini:
+                out = invoke_ai_chat("sys", "user")
+                self.assertEqual(out, "{}")
+                mock_groq.assert_called_once()
+                mock_gemini.assert_not_called()
+
+    def test_gateway_gemini_fallback_only_when_explicitly_enabled(self):
+        with patch.dict(
+            os.environ,
+            {
+                "GROQ_API_KEY": "gsk_test_12345678",
+                "GEMINI_API_KEY": "AIzaTest1234567890123",
+                "ENABLE_GEMINI_FALLBACK": "1",
+            },
+            clear=False,
+        ):
+            self.assertTrue(is_gemini_fallback_enabled())
+            with patch(
+                "services.ai_gateway.GroqAdapter.chat_completion",
+                side_effect=ProviderCallError("rate_limit", "rate limit"),
+            ), patch(
+                "services.ai_gateway.GeminiAdapter.chat_completion",
+                return_value=ProviderResponse('{"ok":true}', 12, 6, "gemini-2.5-flash", "gemini"),
+            ) as mock_gemini:
+                out = invoke_ai_chat("sys", "user")
+                self.assertEqual(out, '{"ok":true}')
+                mock_gemini.assert_called_once()
+
+    def test_no_groq_or_gemini_calls_outside_ai_gateway_and_providers(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        allowed = {
+            root / "services" / "ai_gateway.py",
+            root / "services" / "ai_providers.py",
+        }
+        forbidden_patterns = (
+            re.compile(r"\bfrom\s+groq\s+import\b"),
+            re.compile(r"\bimport\s+groq\b"),
+            re.compile(r"\bGroq\s*\("),
+            re.compile(r"generativelanguage\.googleapis\.com"),
+        )
+        for py_file in list(root.glob("*.py")) + list((root / "services").glob("*.py")):
+            if py_file in allowed:
+                continue
+            text = py_file.read_text(encoding="utf-8")
+            for pat in forbidden_patterns:
+                self.assertIsNone(
+                    pat.search(text),
+                    f"Forbidden direct LLM call ({pat.pattern}) found in {py_file.name}; must go through services/ai_gateway.py.",
+                )
+
+        # Verify MongoDB path in web_app.py imports invoke_ai_chat from services.ai_gateway
+        web_text = (root / "web_app.py").read_text(encoding="utf-8")
+        self.assertIn("from services.ai_gateway import invoke_ai_chat", web_text)
+
+
+class TenantBYOKKeyServiceAndEndpointTests(unittest.TestCase):
+    def test_service_validates_encrypts_masks_and_audits_without_key_material(self):
+        svc = _FakeServiceClient()
+        master_key = Fernet.generate_key().decode()
+        raw_api_key = "sk-openai-secret-987654321"
+
+        bad_adapter = MagicMock()
+        bad_adapter.provider_id = "openai"
+        bad_adapter.validate_key.return_value = (False, "Your API key was rejected by the provider.")
+
+        good_adapter = MagicMock()
+        good_adapter.provider_id = "openai"
+        good_adapter.validate_key.return_value = (True, "ok")
+
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": master_key}, clear=False):
+            # Non-admin denied
+            with self.assertRaises(AIKeyAccessError):
+                set_tenant_ai_key(
+                    "tenant-1",
+                    user_id="u-sales",
+                    is_admin=False,
+                    provider="openai",
+                    api_key=raw_api_key,
+                    service_client_factory=lambda: svc,
+                    adapter_resolver=lambda _p: good_adapter,
+                )
+
+            # Invalid key fails validation and stores nothing
+            with self.assertRaises(AIKeyValidationError):
+                set_tenant_ai_key(
+                    "tenant-1",
+                    user_id="u-admin",
+                    is_admin=True,
+                    provider="openai",
+                    api_key="sk-bad-key-0000",
+                    service_client_factory=lambda: svc,
+                    adapter_resolver=lambda _p: bad_adapter,
+                )
+            self.assertEqual(len(svc.store["tenant_api_keys"]), 0)
+
+            # Valid key saves encrypted value, returns masked only
+            status = set_tenant_ai_key(
+                "tenant-1",
+                user_id="u-admin",
+                user_email="admin@acme.test",
+                is_admin=True,
+                provider="openai",
+                api_key=raw_api_key,
+                service_client_factory=lambda: svc,
+                adapter_resolver=lambda _p: good_adapter,
+            )
+            self.assertTrue(status["has_key"])
+            self.assertEqual(status["last4"], "4321")
+            self.assertEqual(status["masked_key"], "••••4321")
+            self.assertNotIn(raw_api_key, json.dumps(status))
+
+            stored_row = svc.store["tenant_api_keys"][0]
+            self.assertNotIn(raw_api_key, stored_row["encrypted_secret"])
+            self.assertEqual(
+                decrypt_ai_api_key(stored_row["encrypted_secret"], key_version=stored_row["key_version"]),
+                raw_api_key,
+            )
+
+            # Audit log contains api_key_set and NO raw key
+            audit_json = json.dumps(svc.store["auth_audit_logs"])
+            self.assertIn("api_key_set", audit_json)
+            self.assertNotIn(raw_api_key, audit_json)
+
+            # Delete revokes and audits api_key_deleted
+            deleted = delete_tenant_ai_key(
+                "tenant-1",
+                user_id="u-admin",
+                user_email="admin@acme.test",
+                is_admin=True,
+                service_client_factory=lambda: svc,
+            )
+            self.assertFalse(deleted["has_key"])
+            self.assertIn("api_key_deleted", json.dumps(svc.store["auth_audit_logs"]))
+
+    def test_http_endpoints_enforce_admin_role_and_ignore_client_tenant(self):
+        import web_app
+
+        def _req(method: str, path: str, body: dict | None = None) -> Request:
+            raw = json.dumps(body or {}).encode("utf-8") if body is not None else b""
+
+            async def _receive():
+                return {"type": "http.request", "body": raw, "more_body": False}
+
+            scope = {
+                "type": "http",
+                "method": method,
+                "path": path,
+                "headers": [(b"x-requested-with", b"fetch")],
+                "query_string": b"",
+                "client": ("127.0.0.1", 12345),
+            }
+            return Request(scope, _receive)
+
+        sales_user = AuthenticatedUser(
+            "u-sales", "sales@acme.test", "Sales", "user", True, True, "tok", ""
+        )
+        sales_ctx = TenantContext(
+            tenant_id="tenant-a",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-sales",
+            role_name="Sales",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=True,
+        )
+        with patch("web_app._require_verified_user", return_value=sales_user), patch(
+            "web_app._resolve_tenant_ctx", return_value=sales_ctx
+        ):
+            r1 = _run_coro(web_app.api_tenant_ai_key_get(_req("GET", "/api/tenant/ai-key")))
+            self.assertEqual(r1.status_code, 403)
+            r2 = _run_coro(
+                web_app.api_tenant_ai_key_set(
+                    _req(
+                        "POST",
+                        "/api/tenant/ai-key",
+                        {"tenant_id": "tenant-b", "provider": "openai", "api_key": "sk-12345678"},
+                    )
+                )
+            )
+            self.assertEqual(r2.status_code, 403)
+
+        admin_user = AuthenticatedUser(
+            "u-admin", "admin@acme.test", "Admin", "user", True, True, "tok", ""
+        )
+        admin_ctx = TenantContext(
+            tenant_id="tenant-a",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-admin",
+            role_name="Company Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+        with patch("web_app._require_verified_user", return_value=admin_user), patch(
+            "web_app._resolve_tenant_ctx", return_value=admin_ctx
+        ), patch("services.ai_key_service.set_tenant_ai_key", return_value={"has_key": True, "last4": "5678"}) as mock_set:
+            r3 = _run_coro(
+                web_app.api_tenant_ai_key_set(
+                    _req(
+                        "POST",
+                        "/api/tenant/ai-key",
+                        {"tenant_id": "tenant-b", "provider": "openai", "api_key": "sk-12345678"},
+                    )
+                )
+            )
+            self.assertEqual(r3.status_code, 200)
+            self.assertEqual(mock_set.call_args.args[0], "tenant-a")
+
+
+class Migration005SecurityInspectionTests(unittest.TestCase):
+    def test_migration_005_locks_down_tables_and_rpcs(self):
+        mig = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "migrations"
+            / "005_ai_provider_billing.sql"
+        ).read_text(encoding="utf-8")
+
+        for tbl in (
+            "tenant_billing",
+            "tenant_api_keys",
+            "usage_events",
+            "credit_ledger",
+            "model_pricing",
+            "platform_limits",
+            "usage_alerts",
+            "solo_usage",
+        ):
+            self.assertIn(f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY;", mig)
+            self.assertIn(f"public.{tbl}", mig)
+
+        self.assertNotIn("CREATE POLICY", mig)
+        self.assertIn("FROM PUBLIC, anon, authenticated;", mig)
+        self.assertIn("FROM nl2sql_app;", mig)
+        self.assertIn("SECURITY DEFINER", mig)
+        self.assertIn("SET search_path = public, pg_temp", mig)
+        self.assertIn("TO service_role;", mig)
+
+
+if __name__ == "__main__":
+    unittest.main()

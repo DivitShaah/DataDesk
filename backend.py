@@ -191,64 +191,16 @@ def complete_chat_with_fallback(
     json_mode: bool = True,
     groq_model: str = MODEL,
 ) -> str:
-    """Call Google Gemini as primary LLM, falling back automatically to Groq."""
-    import logging
-    import os
-    import urllib.request
-    from services.config import sync_llm_env_from_secrets
+    """Delegate all LLM chat completions to the centralized AI Gateway."""
+    from services.ai_gateway import invoke_ai_chat
 
-    sync_llm_env_from_secrets()
-    logger = logging.getLogger(__name__)
-    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    gemini_model = (os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
-
-    if gemini_key:
-        try:
-            gen_cfg: dict[str, object] = {"temperature": temperature}
-            if json_mode:
-                gen_cfg["responseMimeType"] = "application/json"
-            payload = {
-                "system_instruction": {"parts": [{"text": system_prompt}]},
-                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": gen_cfg,
-            }
-            req = urllib.request.Request(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent",
-                data=json.dumps(payload).encode("utf-8"),
-                method="POST",
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": gemini_key,
-                },
-            )
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            candidates = data.get("candidates") or []
-            if candidates:
-                parts = (candidates[0].get("content") or {}).get("parts") or []
-                text = "".join(str(p.get("text") or "") for p in parts).strip()
-                if text:
-                    return text
-            raise ValueError("Gemini returned an empty response.")
-        except Exception as exc:
-            logger.warning("Gemini API failed (%s); falling back to Groq.", exc.__class__.__name__)
-
-    groq_key = (os.environ.get("GROQ_API_KEY") or "").strip()
-    if groq_key:
-        from groq import Groq
-
-        client = Groq()
-        completion = client.chat.completions.create(
-            model=groq_model,
-            temperature=temperature,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        )
-        return (completion.choices[0].message.content or "").strip()
-
-    raise RuntimeError("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
+    return invoke_ai_chat(
+        system_prompt,
+        user_prompt,
+        temperature=temperature,
+        json_mode=json_mode,
+        groq_model=groq_model,
+    )
 
 
 def generate_sql_for_schema(question, schema_text, *, dialect="PostgreSQL"):

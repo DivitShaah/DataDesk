@@ -1087,7 +1087,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
             max_rows=MAX_RETURNED_ROWS,
         )
     elif summary.provider == "mongodb":
-        from backend import complete_chat_with_fallback
+        from services.ai_gateway import invoke_ai_chat
         from services.ai_intelligence import compute_aggregate_summary_stats, _offline_aggregate_summary
         try:
             sys_p = (
@@ -1096,7 +1096,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
                 'Reply with JSON only: {"collection": "...", "filter": {}, "limit": 50, "explanation": "..."}'
                 ' or {"collection": "...", "pipeline": [...], "explanation": "..."}. Never use $out or $merge.'
             )
-            raw = complete_chat_with_fallback(sys_p, question, temperature=0.0)
+            raw = invoke_ai_chat(sys_p, question, temperature=0.0)
             import re as _re
 
             m_json = _re.search(r"\{.*\}", raw, _re.DOTALL)
@@ -1642,6 +1642,92 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_tenant_ai_providers(request: Request) -> JSONResponse:
+    try:
+        _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    from services.ai_providers import list_supported_providers
+
+    return JSONResponse({"providers": list_supported_providers()})
+
+
+async def api_tenant_ai_key_get(request: Request) -> JSONResponse:
+    try:
+        _user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    from services.ai_key_service import AIKeyAccessError, AIKeyValidationError, get_tenant_ai_key_status
+
+    try:
+        status = get_tenant_ai_key_status(ctx.tenant_id, is_admin=ctx.is_admin)
+        return JSONResponse(status)
+    except AIKeyAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except AIKeyValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tenant_ai_key_set(request: Request) -> JSONResponse:
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    from services.ai_key_crypto import AIKeyCryptoError
+    from services.ai_key_service import AIKeyAccessError, AIKeyValidationError, set_tenant_ai_key
+
+    body = await request.json()
+    try:
+        status = set_tenant_ai_key(
+            ctx.tenant_id,
+            user_id=user.user_id,
+            user_email=user.email,
+            role_name=ctx.role_name,
+            is_admin=ctx.is_admin,
+            provider=str(body.get("provider") or ""),
+            api_key=str(body.get("api_key") or ""),
+            model_override=str(body.get("model_override") or ""),
+            base_url=str(body.get("base_url") or ""),
+        )
+        return JSONResponse(status)
+    except AIKeyAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except (AIKeyValidationError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except AIKeyCryptoError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+async def api_tenant_ai_key_delete(request: Request) -> JSONResponse:
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    from services.ai_key_service import AIKeyAccessError, AIKeyValidationError, delete_tenant_ai_key
+
+    try:
+        status = delete_tenant_ai_key(
+            ctx.tenant_id,
+            user_id=user.user_id,
+            user_email=user.email,
+            role_name=ctx.role_name,
+            is_admin=ctx.is_admin,
+        )
+        return JSONResponse(status)
+    except AIKeyAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except AIKeyValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def api_admin_overview(request: Request) -> JSONResponse:
     access_token, _ = _extract_bearer_tokens(request)
     try:
@@ -1735,6 +1821,10 @@ routes = [
     Route("/api/tenant/members", api_tenant_member_provision, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/role", api_tenant_member_role, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/active", api_tenant_member_active, methods=["POST"]),
+    Route("/api/tenant/ai-providers", api_tenant_ai_providers, methods=["GET"]),
+    Route("/api/tenant/ai-key", api_tenant_ai_key_get, methods=["GET"]),
+    Route("/api/tenant/ai-key", api_tenant_ai_key_set, methods=["POST"]),
+    Route("/api/tenant/ai-key", api_tenant_ai_key_delete, methods=["DELETE"]),
     Route("/api/admin/overview", api_admin_overview, methods=["GET"]),
     Route("/api/admin/users/{user_id}/active", api_admin_user_active, methods=["POST"]),
     Route("/api/admin/users/{user_id}/role", api_admin_user_role, methods=["POST"]),

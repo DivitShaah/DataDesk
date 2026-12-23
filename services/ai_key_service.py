@@ -1,0 +1,217 @@
+"""Tenant BYOK AI key management (encrypted at rest, admin-only, pre-validated)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from services.ai_key_crypto import (
+    encrypt_ai_api_key,
+    mask_api_key_last4,
+)
+from services.ai_providers import get_provider_adapter
+from services.auth_service import write_audit_log
+from services.supabase_client import create_service_client
+
+
+class AIKeyAccessError(PermissionError):
+    """Raised when a non-admin attempts to read or modify tenant AI key settings."""
+
+
+class AIKeyValidationError(ValueError):
+    """Raised when a tenant AI key fails validation or has invalid parameters."""
+
+
+def _require_billing_admin(*, is_admin: bool, can_manage_billing: bool = False) -> None:
+    if not (is_admin or can_manage_billing):
+        raise AIKeyAccessError("Only Company Admins can manage tenant AI provider keys.")
+
+
+def _masked_key_payload(row: dict[str, Any] | None) -> dict[str, Any]:
+    if not row:
+        return {
+            "has_key": False,
+            "provider": None,
+            "model_override": "",
+            "base_url": "",
+            "last4": "",
+            "masked_key": "",
+            "validated_at": None,
+            "key_version": None,
+        }
+    last4 = str(row.get("last4") or "")
+    return {
+        "has_key": True,
+        "provider": str(row.get("provider") or ""),
+        "model_override": str(row.get("model_override") or ""),
+        "base_url": str(row.get("base_url") or ""),
+        "last4": last4,
+        "masked_key": mask_api_key_last4(last4),
+        "validated_at": row.get("validated_at"),
+        "key_version": row.get("key_version"),
+    }
+
+
+def get_tenant_ai_key_status(
+    tenant_id: str,
+    *,
+    is_admin: bool,
+    can_manage_billing: bool = False,
+    service_client_factory=create_service_client,
+) -> dict[str, Any]:
+    """Return masked metadata for the tenant's active BYOK key (never the key itself)."""
+    _require_billing_admin(is_admin=is_admin, can_manage_billing=can_manage_billing)
+    if not tenant_id:
+        raise AIKeyValidationError("Tenant context is required.")
+    svc = service_client_factory()
+    res = (
+        svc.table("tenant_api_keys")
+        .select("id,tenant_id,provider,model_override,base_url,last4,validated_at,key_version,created_at,revoked_at")
+        .eq("tenant_id", tenant_id)
+        .is_("revoked_at", "null")
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    rows = res.data or []
+    return _masked_key_payload(rows[0] if rows else None)
+
+
+def set_tenant_ai_key(
+    tenant_id: str,
+    *,
+    user_id: str,
+    user_email: str = "",
+    role_name: str = "Company Admin",
+    is_admin: bool,
+    can_manage_billing: bool = False,
+    provider: str,
+    api_key: str,
+    model_override: str = "",
+    base_url: str = "",
+    service_client_factory=create_service_client,
+    adapter_resolver=get_provider_adapter,
+) -> dict[str, Any]:
+    """Validate a BYOK key with one test call, encrypt it, and save/replace it."""
+    _require_billing_admin(is_admin=is_admin, can_manage_billing=can_manage_billing)
+    if not tenant_id:
+        raise AIKeyValidationError("Tenant context is required.")
+
+    clean_provider = (provider or "").strip().lower()
+    clean_key = (api_key or "").strip()
+    clean_model = (model_override or "").strip()
+    clean_base_url = (base_url or "").strip()
+
+    try:
+        adapter = adapter_resolver(clean_provider)
+    except Exception as exc:
+        raise AIKeyValidationError(str(exc)) from exc
+
+    ok, msg = adapter.validate_key(
+        clean_key,
+        model=clean_model,
+        base_url=clean_base_url,
+    )
+    if not ok:
+        raise AIKeyValidationError(msg or "Your API key was rejected by the provider.")
+
+    encrypted_secret, key_version, last4 = encrypt_ai_api_key(clean_key)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    svc = service_client_factory()
+    existing_res = (
+        svc.table("tenant_api_keys")
+        .select("id")
+        .eq("tenant_id", tenant_id)
+        .is_("revoked_at", "null")
+        .execute()
+    )
+    had_existing = bool(existing_res.data)
+    if had_existing:
+        (
+            svc.table("tenant_api_keys")
+            .update({"revoked_at": now_iso})
+            .eq("tenant_id", tenant_id)
+            .is_("revoked_at", "null")
+            .execute()
+        )
+
+    inserted = (
+        svc.table("tenant_api_keys")
+        .insert(
+            {
+                "tenant_id": tenant_id,
+                "provider": adapter.provider_id,
+                "model_override": clean_model,
+                "base_url": clean_base_url,
+                "encrypted_secret": encrypted_secret,
+                "key_version": key_version,
+                "last4": last4,
+                "validated_at": now_iso,
+                "created_by": user_id,
+            }
+        )
+        .execute()
+    )
+    row = (inserted.data or [{}])[0]
+
+    event_type = "api_key_replaced" if had_existing else "api_key_set"
+    write_audit_log(
+        event_type=event_type,
+        email=user_email,
+        user_id=user_id,
+        tenant_id=tenant_id,
+        actor_role=role_name,
+        status="ok",
+        detail=f"provider={adapter.provider_id} last4={last4} key_version={key_version}",
+        service_client_factory=service_client_factory,
+    )
+
+    return _masked_key_payload(row)
+
+
+def delete_tenant_ai_key(
+    tenant_id: str,
+    *,
+    user_id: str,
+    user_email: str = "",
+    role_name: str = "Company Admin",
+    is_admin: bool,
+    can_manage_billing: bool = False,
+    service_client_factory=create_service_client,
+) -> dict[str, Any]:
+    """Revoke the tenant's active BYOK key and record an audit event without key material."""
+    _require_billing_admin(is_admin=is_admin, can_manage_billing=can_manage_billing)
+    if not tenant_id:
+        raise AIKeyValidationError("Tenant context is required.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    svc = service_client_factory()
+    existing_res = (
+        svc.table("tenant_api_keys")
+        .select("id,provider,last4")
+        .eq("tenant_id", tenant_id)
+        .is_("revoked_at", "null")
+        .execute()
+    )
+    rows = existing_res.data or []
+    if rows:
+        (
+            svc.table("tenant_api_keys")
+            .update({"revoked_at": now_iso})
+            .eq("tenant_id", tenant_id)
+            .is_("revoked_at", "null")
+            .execute()
+        )
+        first = rows[0]
+        write_audit_log(
+            event_type="api_key_deleted",
+            email=user_email,
+            user_id=user_id,
+            tenant_id=tenant_id,
+            actor_role=role_name,
+            status="ok",
+            detail=f"provider={first.get('provider', '')} last4={first.get('last4', '')}",
+            service_client_factory=service_client_factory,
+        )
+    return _masked_key_payload(None)
