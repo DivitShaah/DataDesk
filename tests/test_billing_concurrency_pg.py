@@ -193,6 +193,8 @@ class LivePostgresBillingConcurrencyTests(unittest.TestCase):
             "public.billing_reserve_solo_usage(text, uuid, text, text, integer, boolean, text, text, integer, bigint, integer)",
             "public.billing_settle_solo_usage(text, integer, integer, boolean, bigint)",
             "public.billing_release_solo_usage(text, text)",
+            "public.billing_reserve_public_demo_usage(text, text, text, integer, text, text, integer, bigint)",
+            "public.billing_settle_public_demo_usage(text, integer, integer, bigint)",
         )
         with self.conn.cursor() as cur:
             for role in ("PUBLIC", "anon", "authenticated", "nl2sql_app"):

@@ -379,6 +379,57 @@ class _FakeBillingServiceClient:
             res.data = {"released": True, "status": params["p_final_status"]}
             return res
 
+        if fn_name == "billing_reserve_public_demo_usage":
+            if not self._check_global_cap(int(params.get("p_reserved_minor") or 0)):
+                res.data = {"allowed": False, "reason": "global_daily_cap"}
+                return res
+            demo_cap = int(params.get("p_demo_daily_cap") or 200)
+            demo_today = sum(
+                1
+                for e in self.store["usage_events"]
+                if e.get("workspace_scope") == "public_demo"
+                and e.get("status") in ("reserved", "settled", "uncertain")
+                and str(e.get("created_at") or "")[:10] >= "2099-01-01"
+            )
+            if demo_cap > 0 and demo_today >= demo_cap:
+                res.data = {"allowed": False, "reason": "public_demo_daily_cap", "used": demo_today, "total": demo_cap}
+                return res
+            self.store["usage_events"].append(
+                {
+                    "id": f"ev-{len(self.store['usage_events']) + 1}",
+                    "request_id": params["p_request_id"],
+                    "tenant_id": None,
+                    "user_id": None,
+                    "workspace_scope": "public_demo",
+                    "provider": params.get("p_provider") or "groq",
+                    "model": params.get("p_model") or "llama-3.3-70b-versatile",
+                    "key_source": "platform",
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "estimated_tokens": int(params.get("p_estimated_tokens") or 0),
+                    "reserved_minor": int(params.get("p_reserved_minor") or 0),
+                    "cost_minor": 0,
+                    "status": "reserved",
+                    "question_id": params.get("p_question_id"),
+                    "step": params.get("p_step"),
+                    "created_at": "2099-01-01T00:00:00+00:00",
+                }
+            )
+            res.data = {"allowed": True}
+            return res
+
+        if fn_name == "billing_settle_public_demo_usage":
+            ev = next((e for e in self.store["usage_events"] if e["request_id"] == params["p_request_id"]), None)
+            if not ev or ev["status"] != "reserved":
+                res.data = {"settled": False, "reason": "already_finalized"}
+                return res
+            ev["input_tokens"] = params["p_input_tokens"]
+            ev["output_tokens"] = params["p_output_tokens"]
+            ev["cost_minor"] = int(params.get("p_cost_minor") or 0)
+            ev["status"] = "settled"
+            res.data = {"settled": True}
+            return res
+
         res.data = {}
         return res
 

@@ -32,8 +32,11 @@ from services.billing_service import (
     record_non_tenant_usage_event,
     release_solo_usage,
     release_tenant_usage,
+    reserve_public_demo_usage,
     reserve_solo_usage,
     reserve_tenant_usage,
+    resolve_actual_settlement_cost_minor,
+    settle_public_demo_usage,
     settle_solo_usage,
     settle_tenant_usage,
 )
@@ -253,7 +256,13 @@ def _execute_metered_platform_for_tenant(
         release_tenant_usage(request_id=request_id, final_status="failed")
         raise
 
-    actual_cost = calculate_token_cost_minor(resp.input_tokens, resp.output_tokens, pricing)
+    actual_cost = resolve_actual_settlement_cost_minor(
+        response_text=resp.text,
+        input_tokens=resp.input_tokens,
+        output_tokens=resp.output_tokens,
+        pricing=pricing,
+        reserved_minor=est_minor,
+    )
     consume_trial = True
     if req_ctx is not None:
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
@@ -424,31 +433,45 @@ def invoke_ai_chat(
     question_id = (req_ctx or {}).get("question_id") or None
     step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
     solo_reserved = False
+    demo_reserved = False
     solo_consume_trial = not bool((req_ctx or {}).get("trial_unit_consumed"))
 
-    solo_pricing: dict[str, Any] = {}
+    platform_pricing: dict[str, Any] = {}
+    platform_est_minor = 0
     if workspace_scope in ("public_demo", "solo"):
         check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
+        platform_model = groq_model or DEFAULT_GROQ_MODEL
+        platform_pricing = get_model_pricing("groq", platform_model, strict=True)
+        platform_est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + bounded_max_tokens, 1)
+        platform_est_minor = estimate_reservation_minor(
+            len(system_prompt) + len(user_prompt), bounded_max_tokens, platform_pricing, strict=True
+        )
         if workspace_scope == "solo" and effective_user_id:
-            solo_model = groq_model or DEFAULT_GROQ_MODEL
-            solo_pricing = get_model_pricing("groq", solo_model, strict=True)
-            solo_est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + bounded_max_tokens, 1)
-            solo_est_minor = estimate_reservation_minor(
-                len(system_prompt) + len(user_prompt), bounded_max_tokens, solo_pricing, strict=True
-            )
             res_solo = reserve_solo_usage(
                 request_id=request_id,
                 user_id=effective_user_id,
                 provider="groq",
-                model=solo_model,
+                model=platform_model,
                 limits=limits,
                 consume_trial_unit=solo_consume_trial,
                 question_id=question_id,
                 step=step,
-                estimated_tokens=solo_est_tokens,
-                reserved_minor=solo_est_minor,
+                estimated_tokens=platform_est_tokens,
+                reserved_minor=platform_est_minor,
             )
             solo_reserved = not bool(res_solo.get("untracked"))
+        elif workspace_scope == "public_demo":
+            res_demo = reserve_public_demo_usage(
+                request_id=request_id,
+                provider="groq",
+                model=platform_model,
+                limits=limits,
+                question_id=question_id,
+                step=step,
+                estimated_tokens=platform_est_tokens,
+                reserved_minor=platform_est_minor,
+            )
+            demo_reserved = not bool(res_demo.get("untracked"))
 
     try:
         resp = _call_platform_provider(
@@ -462,7 +485,13 @@ def invoke_ai_chat(
             request_id=request_id,
         )
         if workspace_scope == "solo" and effective_user_id and solo_reserved:
-            solo_actual_cost = calculate_token_cost_minor(resp.input_tokens, resp.output_tokens, solo_pricing)
+            solo_actual_cost = resolve_actual_settlement_cost_minor(
+                response_text=resp.text,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                pricing=platform_pricing,
+                reserved_minor=platform_est_minor,
+            )
             settle_solo_usage(
                 request_id=request_id,
                 input_tokens=resp.input_tokens,
@@ -472,6 +501,20 @@ def invoke_ai_chat(
             )
             if req_ctx is not None:
                 req_ctx["trial_unit_consumed"] = True
+        elif workspace_scope == "public_demo" and demo_reserved:
+            demo_actual_cost = resolve_actual_settlement_cost_minor(
+                response_text=resp.text,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                pricing=platform_pricing,
+                reserved_minor=platform_est_minor,
+            )
+            settle_public_demo_usage(
+                request_id=request_id,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                cost_minor=demo_actual_cost,
+            )
         elif workspace_scope in ("public_demo", "solo"):
             record_non_tenant_usage_event(
                 request_id=request_id,
@@ -492,6 +535,11 @@ def invoke_ai_chat(
                 request_id=request_id,
                 final_status=classify_provider_failure(exc),
             )
+        elif workspace_scope == "public_demo" and demo_reserved:
+            release_tenant_usage(
+                request_id=request_id,
+                final_status=classify_provider_failure(exc),
+            )
         elif workspace_scope in ("public_demo", "solo"):
             record_non_tenant_usage_event(
                 request_id=request_id,
@@ -509,4 +557,6 @@ def invoke_ai_chat(
     except Exception:
         if workspace_scope == "solo" and effective_user_id and solo_reserved:
             release_solo_usage(request_id=request_id, final_status="failed")
+        elif workspace_scope == "public_demo" and demo_reserved:
+            release_tenant_usage(request_id=request_id, final_status="failed")
         raise

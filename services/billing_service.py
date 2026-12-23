@@ -85,6 +85,31 @@ def calculate_token_cost_minor(
     return base_cost + margin_cost
 
 
+def resolve_actual_settlement_cost_minor(
+    *,
+    response_text: str,
+    input_tokens: int,
+    output_tokens: int,
+    pricing: dict[str, Any],
+    reserved_minor: int,
+) -> int:
+    """Compute actual cost; fall back conservatively to reserved_minor if provider omits token metadata."""
+    actual = calculate_token_cost_minor(input_tokens, output_tokens, pricing)
+    if (
+        actual == 0
+        and int(input_tokens or 0) <= 0
+        and int(output_tokens or 0) <= 0
+        and bool((response_text or "").strip())
+        and int(reserved_minor or 0) > 0
+    ):
+        logger.warning(
+            "Provider returned completion without token usage metadata; retaining conservative reserved_minor=%s.",
+            int(reserved_minor),
+        )
+        return int(reserved_minor)
+    return actual
+
+
 def estimate_reservation_minor(
     prompt_chars: int,
     max_output_tokens: int,
@@ -327,6 +352,7 @@ def check_platform_caps(
                 svc.table("usage_events")
                 .select("id")
                 .eq("workspace_scope", "public_demo")
+                .in_("status", ["reserved", "settled", "uncertain"])
                 .gte("created_at", today_start)
                 .execute()
             )
@@ -584,6 +610,88 @@ def settle_solo_usage(
     except Exception as exc:
         if not _is_missing_billing_schema_error(exc):
             logger.warning("Could not settle solo usage event %s (%s)", request_id, exc.__class__.__name__)
+        return {}
+
+
+def reserve_public_demo_usage(
+    *,
+    request_id: str,
+    provider: str,
+    model: str,
+    limits: dict[str, str],
+    question_id: str | None = None,
+    step: str | None = None,
+    estimated_tokens: int = 0,
+    reserved_minor: int = 0,
+    service_client_factory=None,
+) -> dict[str, Any]:
+    """Atomically reserve global + public_demo daily capacity before calling the platform provider."""
+    demo_cap = max(int(limits.get("public_demo_daily_cap") or 200), 0)
+    clean_step = step if step in _VALID_AGENT_STEPS else None
+    rpc_params: dict[str, Any] = {
+        "p_request_id": request_id,
+        "p_provider": provider,
+        "p_model": model,
+        "p_demo_daily_cap": demo_cap,
+        "p_estimated_tokens": max(int(estimated_tokens), 0),
+        "p_reserved_minor": max(int(reserved_minor), 0),
+    }
+    if question_id is not None:
+        rpc_params["p_question_id"] = question_id
+    if clean_step is not None:
+        rpc_params["p_step"] = clean_step
+
+    try:
+        svc = (service_client_factory or create_service_client)()
+        res = svc.rpc("billing_reserve_public_demo_usage", rpc_params).execute()
+        payload = res.data if isinstance(res.data, dict) else {}
+        if payload and payload.get("allowed") is False:
+            reason = str(payload.get("reason") or "public_demo_daily_cap")
+            if reason == "global_daily_cap":
+                raise BillingBlockedError(
+                    "global_daily_cap",
+                    "Platform daily AI capacity reached. Configure your own API key (BYOK) or try again tomorrow.",
+                    status_code=429,
+                )
+            raise BillingBlockedError(
+                "public_demo_daily_cap",
+                "Public Demo daily AI limit reached. Sign in to continue.",
+                status_code=429,
+            )
+        return payload
+    except BillingBlockedError:
+        raise
+    except Exception as exc:
+        if _is_missing_billing_schema_error(exc):
+            return {"allowed": True, "untracked": True}
+        _raise_billing_unavailable(exc)
+    return {"allowed": True}
+
+
+def settle_public_demo_usage(
+    *,
+    request_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    cost_minor: int = 0,
+    service_client_factory=None,
+) -> dict[str, Any]:
+    """Settle a reserved Public Demo usage event on provider success."""
+    try:
+        svc = (service_client_factory or create_service_client)()
+        res = svc.rpc(
+            "billing_settle_public_demo_usage",
+            {
+                "p_request_id": request_id,
+                "p_input_tokens": max(int(input_tokens or 0), 0),
+                "p_output_tokens": max(int(output_tokens or 0), 0),
+                "p_cost_minor": max(int(cost_minor or 0), 0),
+            },
+        ).execute()
+        return res.data if isinstance(res.data, dict) else {}
+    except Exception as exc:
+        if not _is_missing_billing_schema_error(exc):
+            logger.warning("Could not settle public_demo usage event %s (%s)", request_id, exc.__class__.__name__)
         return {}
 
 

@@ -889,6 +889,117 @@ class AuditFindings1To4Tests(unittest.TestCase):
             self.assertEqual(ctx_db.exception.status_code, 503)
             self.assertEqual(ctx_db.exception.code, "billing_unavailable")
 
+    # ------------------------------------------------------------------
+    # Settlement overrun, Public Demo atomic cap, and missing token metadata
+    # ------------------------------------------------------------------
+    def test_settlement_overrun_public_demo_cap_and_missing_usage_metadata_policy(self):
+        svc = _FakeBillingServiceClient()
+        next(r for r in svc.store["platform_limits"] if r["key"] == "global_daily_cap_minor")["value"] = "200"
+        svc.store["usage_events"].append(
+            {
+                "id": "ev-base",
+                "request_id": "req-base",
+                "tenant_id": "t-base",
+                "workspace_scope": "tenant",
+                "key_source": "platform",
+                "reserved_minor": 100,
+                "cost_minor": 100,
+                "status": "settled",
+                "created_at": "2099-01-01T00:00:00+00:00",
+            }
+        )
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-over",
+                "billing_mode": "credits",
+                "free_quota_total": 0,
+                "free_quota_used": 0,
+                "credits_balance_minor": 5000,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+
+        # 1. Request reserves 50 (100 + 50 <= 200), settles at actual cost 120 -> full 120 recorded (220 total)
+        from services.billing_service import settle_tenant_usage
+
+        r_over = reserve_tenant_usage(
+            request_id="req-over",
+            tenant_id="t-over",
+            user_id="u-1",
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            key_source="platform",
+            estimated_tokens=100,
+            reserved_minor=50,
+            service_client_factory=lambda: svc,
+        )
+        self.assertTrue(r_over["allowed"])
+        self.assertTrue(
+            settle_tenant_usage(
+                request_id="req-over", input_tokens=5000, output_tokens=5000, cost_minor=120, service_client_factory=lambda: svc
+            )
+        )
+        ev_over = next(e for e in svc.store["usage_events"] if e["request_id"] == "req-over")
+        self.assertEqual(ev_over["cost_minor"], 120)
+
+        # Subsequent reservation is blocked because actual spend (220) >= cap (200)
+        with self.assertRaises(BillingBlockedError) as ctx_blk:
+            reserve_solo_usage(
+                request_id="req-after-over",
+                user_id="solo-after",
+                provider="groq",
+                model="llama-3.3-70b-versatile",
+                estimated_tokens=10,
+                reserved_minor=1,
+                limits={"global_daily_cap_minor": "200"},
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(ctx_blk.exception.code, "global_daily_cap")
+
+        # 2. Public Demo uses atomic reservation/settlement and respects global_daily_cap_minor & missing metadata policy
+        next(r for r in svc.store["platform_limits"] if r["key"] == "global_daily_cap_minor")["value"] = "5000"
+        with patch.dict(
+            os.environ,
+            {"APP_ENV": "production", "GROQ_API_KEY": "gsk_test_plat_1234", "PLATFORM_AI_KILL_SWITCH": "0"},
+            clear=False,
+        ):
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_gateway.GroqAdapter.chat_completion",
+                return_value=ProviderResponse('{"sql":"SELECT 1"}', 0, 0, "llama-3.3-70b-versatile", "groq"),
+            ):
+                t_demo = set_ai_request_context(workspace_scope="public_demo")
+                try:
+                    invoke_ai_chat("sys", "demo question")
+                finally:
+                    reset_ai_request_context(t_demo)
+
+        demo_evs = [e for e in svc.store["usage_events"] if e.get("workspace_scope") == "public_demo"]
+        self.assertEqual(len(demo_evs), 1)
+        self.assertEqual(demo_evs[0]["status"], "settled")
+        self.assertGreater(demo_evs[0]["reserved_minor"], 0)
+        # Missing token metadata (0, 0) on non-empty completion retains conservative reserved_minor instead of 0
+        self.assertEqual(demo_evs[0]["cost_minor"], demo_evs[0]["reserved_minor"])
+
+        # Public Demo is also blocked when global_daily_cap_minor is reached
+        next(r for r in svc.store["platform_limits"] if r["key"] == "global_daily_cap_minor")["value"] = "220"
+        with patch.dict(
+            os.environ,
+            {"APP_ENV": "production", "GROQ_API_KEY": "gsk_test_plat_1234", "PLATFORM_AI_KILL_SWITCH": "0"},
+            clear=False,
+        ):
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_gateway.GroqAdapter.chat_completion"
+            ) as mock_groq:
+                t_demo2 = set_ai_request_context(workspace_scope="public_demo")
+                try:
+                    with self.assertRaises(BillingBlockedError) as ctx_demo_blk:
+                        invoke_ai_chat("sys", "demo blocked")
+                finally:
+                    reset_ai_request_context(t_demo2)
+                self.assertEqual(ctx_demo_blk.exception.code, "global_daily_cap")
+                mock_groq.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
