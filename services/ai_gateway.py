@@ -22,16 +22,19 @@ from services.billing_service import (
     check_monthly_spend_limit_and_alerts,
     check_platform_caps,
     classify_provider_failure,
-    consume_solo_query_allowance,
     enforce_prompt_and_output_limits,
     enforce_tenant_rate_limit,
     estimate_reservation_minor,
+    evaluate_post_settlement_usage_alerts,
     get_model_pricing,
     get_or_init_tenant_billing,
     get_platform_limits,
     record_non_tenant_usage_event,
+    release_solo_usage,
     release_tenant_usage,
+    reserve_solo_usage,
     reserve_tenant_usage,
+    settle_solo_usage,
     settle_tenant_usage,
 )
 from services.config import get_setting, sync_llm_env_from_secrets
@@ -218,6 +221,8 @@ def _execute_metered_platform_for_tenant(
     est_minor = estimate_reservation_minor(len(system_prompt) + len(user_prompt), max_output_tokens, pricing) if is_credits_charge else 0
 
     consume_trial = True
+    question_id = (req_ctx or {}).get("question_id") or None
+    step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
     if req_ctx is not None:
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
 
@@ -231,6 +236,8 @@ def _execute_metered_platform_for_tenant(
         estimated_tokens=est_tokens,
         reserved_minor=est_minor,
         consume_trial_unit=consume_trial,
+        question_id=question_id,
+        step=step,
     )
 
     try:
@@ -260,7 +267,7 @@ def _execute_metered_platform_for_tenant(
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
         req_ctx["tokens_used"] = int(req_ctx.get("tokens_used") or 0) + int(resp.input_tokens or 0) + int(resp.output_tokens or 0)
 
-    settle_tenant_usage(
+    settled = settle_tenant_usage(
         request_id=request_id,
         input_tokens=resp.input_tokens,
         output_tokens=resp.output_tokens,
@@ -269,6 +276,8 @@ def _execute_metered_platform_for_tenant(
     )
     if req_ctx is not None:
         req_ctx["trial_unit_consumed"] = True
+    if settled and actual_cost > 0 and billing_row is not None:
+        evaluate_post_settlement_usage_alerts(tenant_id, billing_row)
     return resp.text
 
 
@@ -339,6 +348,8 @@ def invoke_ai_chat(
         if use_byok and byok is not None:
             adapter = get_provider_adapter(byok["provider"])
             chosen_model = (byok.get("model_override") or "").strip() or adapter.default_model
+            question_id = (req_ctx or {}).get("question_id") or None
+            step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
             reserve_tenant_usage(
                 request_id=request_id,
                 tenant_id=effective_tenant_id,
@@ -348,6 +359,9 @@ def invoke_ai_chat(
                 key_source="tenant",
                 estimated_tokens=0,
                 reserved_minor=0,
+                consume_trial_unit=False,
+                question_id=question_id,
+                step=step,
             )
             try:
                 resp = adapter.chat_completion(
@@ -415,12 +429,25 @@ def invoke_ai_chat(
         )
 
     # 2. Public Demo or Solo user platform call
+    question_id = (req_ctx or {}).get("question_id") or None
+    step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
+    solo_reserved = False
+    solo_consume_trial = not bool((req_ctx or {}).get("trial_unit_consumed"))
+
     if workspace_scope in ("public_demo", "solo"):
         check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
-        if workspace_scope == "solo" and effective_user_id and not (req_ctx or {}).get("trial_unit_consumed"):
-            consume_solo_query_allowance(effective_user_id, limits)
-            if req_ctx is not None:
-                req_ctx["trial_unit_consumed"] = True
+        if workspace_scope == "solo" and effective_user_id:
+            res_solo = reserve_solo_usage(
+                request_id=request_id,
+                user_id=effective_user_id,
+                provider="groq",
+                model=groq_model or DEFAULT_GROQ_MODEL,
+                limits=limits,
+                consume_trial_unit=solo_consume_trial,
+                question_id=question_id,
+                step=step,
+            )
+            solo_reserved = not bool(res_solo.get("untracked"))
 
     try:
         resp = _call_platform_provider(
@@ -433,7 +460,16 @@ def invoke_ai_chat(
             timeout_seconds=timeout_seconds,
             request_id=request_id,
         )
-        if workspace_scope in ("public_demo", "solo"):
+        if workspace_scope == "solo" and effective_user_id and solo_reserved:
+            settle_solo_usage(
+                request_id=request_id,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                consume_trial_unit=solo_consume_trial,
+            )
+            if req_ctx is not None:
+                req_ctx["trial_unit_consumed"] = True
+        elif workspace_scope in ("public_demo", "solo"):
             record_non_tenant_usage_event(
                 request_id=request_id,
                 user_id=effective_user_id,
@@ -443,10 +479,17 @@ def invoke_ai_chat(
                 input_tokens=resp.input_tokens,
                 output_tokens=resp.output_tokens,
                 status="settled",
+                question_id=question_id,
+                step=step,
             )
         return resp.text
     except ProviderCallError as exc:
-        if workspace_scope in ("public_demo", "solo"):
+        if workspace_scope == "solo" and effective_user_id and solo_reserved:
+            release_solo_usage(
+                request_id=request_id,
+                final_status=classify_provider_failure(exc),
+            )
+        elif workspace_scope in ("public_demo", "solo"):
             record_non_tenant_usage_event(
                 request_id=request_id,
                 user_id=effective_user_id,
@@ -456,5 +499,11 @@ def invoke_ai_chat(
                 input_tokens=0,
                 output_tokens=0,
                 status=classify_provider_failure(exc),
+                question_id=question_id,
+                step=step,
             )
         raise RuntimeError(exc.safe_message) from exc
+    except Exception:
+        if workspace_scope == "solo" and effective_user_id and solo_reserved:
+            release_solo_usage(request_id=request_id, final_status="failed")
+        raise

@@ -223,6 +223,8 @@ class _FakeBillingServiceClient:
                     "reserved_minor": params["p_reserved_minor"],
                     "cost_minor": 0,
                     "status": "reserved",
+                    "question_id": params.get("p_question_id"),
+                    "step": params.get("p_step"),
                     "created_at": "2099-01-01T00:00:00+00:00",
                 }
             )
@@ -271,17 +273,69 @@ class _FakeBillingServiceClient:
             res.data = {"released": True, "status": params["p_final_status"]}
             return res
 
-        if fn_name == "billing_consume_solo_quota":
+        if fn_name in ("billing_reserve_solo_usage", "billing_consume_solo_quota"):
             uid = params["p_user_id"]
             s = next((x for x in self.store["solo_usage"] if x["user_id"] == uid), None)
             if s is None:
-                s = {"user_id": uid, "free_quota_total": params["p_default_quota"], "free_quota_used": 0}
+                s = {"user_id": uid, "free_quota_total": params.get("p_default_quota", 25), "free_quota_used": 0}
                 self.store["solo_usage"].append(s)
-            if s["free_quota_used"] >= s["free_quota_total"]:
+            pending_solo = sum(
+                1
+                for e in self.store["usage_events"]
+                if e.get("user_id") == uid and e.get("workspace_scope") == "solo" and e.get("status") == "reserved"
+            )
+            if params.get("p_consume_trial_unit", True) and (s["free_quota_used"] + pending_solo >= s["free_quota_total"]):
                 res.data = {"allowed": False, "used": s["free_quota_used"], "total": s["free_quota_total"]}
                 return res
-            s["free_quota_used"] += 1
+            if fn_name == "billing_reserve_solo_usage":
+                self.store["usage_events"].append(
+                    {
+                        "id": f"ev-{len(self.store['usage_events']) + 1}",
+                        "request_id": params["p_request_id"],
+                        "tenant_id": None,
+                        "user_id": uid,
+                        "workspace_scope": "solo",
+                        "provider": params.get("p_provider") or "groq",
+                        "model": params.get("p_model") or "llama-3.3-70b-versatile",
+                        "key_source": "platform",
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "estimated_tokens": 0,
+                        "reserved_minor": 0,
+                        "cost_minor": 0,
+                        "status": "reserved",
+                        "question_id": params.get("p_question_id"),
+                        "step": params.get("p_step"),
+                        "created_at": "2099-01-01T00:00:00+00:00",
+                    }
+                )
+            else:
+                s["free_quota_used"] += 1
             res.data = {"allowed": True, "used": s["free_quota_used"], "total": s["free_quota_total"]}
+            return res
+
+        if fn_name == "billing_settle_solo_usage":
+            ev = next((e for e in self.store["usage_events"] if e["request_id"] == params["p_request_id"]), None)
+            if not ev or ev["status"] != "reserved":
+                res.data = {"settled": False, "reason": "already_finalized"}
+                return res
+            if params.get("p_consume_trial_unit", True):
+                s = next((x for x in self.store["solo_usage"] if x["user_id"] == ev["user_id"]), None)
+                if s is not None:
+                    s["free_quota_used"] += 1
+            ev["input_tokens"] = params["p_input_tokens"]
+            ev["output_tokens"] = params["p_output_tokens"]
+            ev["status"] = "settled"
+            res.data = {"settled": True}
+            return res
+
+        if fn_name == "billing_release_solo_usage":
+            ev = next((e for e in self.store["usage_events"] if e["request_id"] == params["p_request_id"]), None)
+            if not ev or ev["status"] != "reserved":
+                res.data = {"released": False, "reason": "already_finalized"}
+                return res
+            ev["status"] = params["p_final_status"]
+            res.data = {"released": True, "status": params["p_final_status"]}
             return res
 
         res.data = {}

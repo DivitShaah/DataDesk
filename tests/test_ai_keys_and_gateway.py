@@ -384,7 +384,20 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
 
 class TenantBYOKKeyServiceAndEndpointTests(unittest.TestCase):
     def test_service_validates_encrypts_masks_and_audits_without_key_material(self):
-        svc = _FakeServiceClient()
+        from tests.test_billing_enforcement import _FakeBillingServiceClient
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "tenant-byok",
+                "billing_mode": "own_key",
+                "free_quota_total": 50,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
         master_key = Fernet.generate_key().decode()
         raw_api_key = "sk-openai-secret-987654321"
 
@@ -540,7 +553,20 @@ class TenantBYOKKeyServiceAndEndpointTests(unittest.TestCase):
             self.assertEqual(mock_set.call_args.args[0], "tenant-a")
 
     def test_cross_tenant_key_isolation_for_get_and_delete(self):
-        svc = _FakeServiceClient()
+        from tests.test_billing_enforcement import _FakeBillingServiceClient
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "tenant-byok",
+                "billing_mode": "own_key",
+                "free_quota_total": 50,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
         master_key = Fernet.generate_key().decode()
         good_adapter = MagicMock()
         good_adapter.provider_id = "openai"
@@ -585,7 +611,20 @@ class TenantBYOKKeyServiceAndEndpointTests(unittest.TestCase):
                 _receive,
             )
 
-        svc = _FakeServiceClient()
+        from tests.test_billing_enforcement import _FakeBillingServiceClient
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "tenant-byok",
+                "billing_mode": "own_key",
+                "free_quota_total": 50,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
         master_key = Fernet.generate_key().decode()
         good_adapter = MagicMock()
         good_adapter.provider_id = "openai"
@@ -609,6 +648,8 @@ class TenantBYOKKeyServiceAndEndpointTests(unittest.TestCase):
             try:
                 with patch(
                     "services.ai_key_service.create_service_client", return_value=svc
+                ), patch(
+                    "services.billing_service.create_service_client", return_value=svc
                 ), patch(
                     "services.ai_providers.OpenAICompatibleAdapter.chat_completion",
                     return_value=ProviderResponse('{"sql":"SELECT 1"}', 15, 7, "gpt-4o-mini", "openai"),

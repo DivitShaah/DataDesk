@@ -137,6 +137,45 @@ def get_model_pricing(
     }
 
 
+_VALID_AGENT_STEPS = frozenset({"plan", "generate", "review", "repair"})
+
+
+def _is_billing_fail_closed() -> bool:
+    val = (get_setting("BILLING_FAIL_CLOSED") or os.environ.get("BILLING_FAIL_CLOSED") or "0").strip().lower()
+    return val in ("1", "true", "yes", "on")
+
+
+def _is_missing_billing_schema_error(exc: Exception) -> bool:
+    """Return True ONLY when migration 005/006 tables/RPCs are absent and fail-closed is off."""
+    if _is_billing_fail_closed():
+        return False
+    code = str(getattr(exc, "code", "") or "").upper()
+    msg = str(exc).lower()
+    if code in ("42P01", "42883", "PGRST205", "PGRST202"):
+        return True
+    if any(
+        needle in msg
+        for needle in (
+            "does not exist",
+            "could not find the table",
+            "could not find the function",
+            "pgrst205",
+            "pgrst202",
+        )
+    ):
+        return True
+    return False
+
+
+def _raise_billing_unavailable(exc: Exception) -> None:
+    logger.warning("Billing DB check failed closed (%s).", exc.__class__.__name__)
+    raise BillingBlockedError(
+        "billing_unavailable",
+        "AI billing verification is temporarily unavailable. Please try again shortly.",
+        status_code=503,
+    ) from exc
+
+
 def get_platform_limits(*, service_client_factory=None) -> dict[str, str]:
     """Load platform_limits rows with safe defaults; env kill switch always wins."""
     limits = dict(DEFAULT_PLATFORM_LIMITS)
@@ -148,6 +187,7 @@ def get_platform_limits(*, service_client_factory=None) -> dict[str, str]:
             if k:
                 limits[k] = str(row.get("value") or "")
     except Exception:
+        # Safe in-memory defaults remain active; platform-funded caps still fail closed in check_platform_caps().
         pass
     env_kill = (get_setting("PLATFORM_AI_KILL_SWITCH") or os.environ.get("PLATFORM_AI_KILL_SWITCH") or "").strip().lower()
     if env_kill in ("1", "true", "yes", "on"):
@@ -263,9 +303,28 @@ def check_platform_caps(
                 )
     except BillingBlockedError:
         raise
-    except Exception:
-        # Before migration 005 is applied, platform tables do not exist yet.
-        pass
+    except Exception as exc:
+        if not _is_missing_billing_schema_error(exc):
+            _raise_billing_unavailable(exc)
+
+
+def _fetch_monthly_settled_spend_minor(
+    tenant_id: str,
+    *,
+    service_client_factory=None,
+) -> int:
+    month_start = _utc_month_start_iso()
+    svc = (service_client_factory or create_service_client)()
+    res = (
+        svc.table("usage_events")
+        .select("cost_minor")
+        .eq("tenant_id", tenant_id)
+        .in_("key_source", ["platform", "platform_fallback"])
+        .eq("status", "settled")
+        .gte("created_at", month_start)
+        .execute()
+    )
+    return sum(int(r.get("cost_minor") or 0) for r in (res.data or []))
 
 
 def check_monthly_spend_limit_and_alerts(
@@ -274,7 +333,7 @@ def check_monthly_spend_limit_and_alerts(
     *,
     service_client_factory=None,
 ) -> None:
-    """Enforce monthly_spend_limit_minor (100%) and emit 50/80/100% usage_alerts."""
+    """Pre-call check: block if monthly_spend_limit_minor (100%) is already reached."""
     limit_minor = billing_row.get("monthly_spend_limit_minor")
     if limit_minor is None:
         return
@@ -285,29 +344,10 @@ def check_monthly_spend_limit_and_alerts(
             "Monthly AI spending limit reached. Increase the limit in Team & RBAC to continue.",
         )
 
-    month_start = _utc_month_start_iso()
-    period = _utc_month_period()
     try:
-        svc = (service_client_factory or create_service_client)()
-        res = (
-            svc.table("usage_events")
-            .select("cost_minor")
-            .eq("tenant_id", tenant_id)
-            .in_("key_source", ["platform", "platform_fallback"])
-            .eq("status", "settled")
-            .gte("created_at", month_start)
-            .execute()
+        spent_month = _fetch_monthly_settled_spend_minor(
+            tenant_id, service_client_factory=service_client_factory
         )
-        spent_month = sum(int(r.get("cost_minor") or 0) for r in (res.data or []))
-        pct = (spent_month * 100) // limit_val
-        for threshold in (50, 80, 100):
-            if pct >= threshold:
-                try:
-                    svc.table("usage_alerts").insert(
-                        {"tenant_id": tenant_id, "threshold": threshold, "period": period}
-                    ).execute()
-                except Exception:
-                    pass
         if spent_month >= limit_val:
             raise BillingBlockedError(
                 "monthly_spend_limit",
@@ -315,8 +355,53 @@ def check_monthly_spend_limit_and_alerts(
             )
     except BillingBlockedError:
         raise
+    except Exception as exc:
+        if not _is_missing_billing_schema_error(exc):
+            _raise_billing_unavailable(exc)
+
+
+def evaluate_post_settlement_usage_alerts(
+    tenant_id: str,
+    billing_row: dict[str, Any] | None,
+    *,
+    service_client_factory=None,
+) -> list[int]:
+    """Evaluate 50/80/100% spend thresholds after actual settlement using integer math."""
+    if not billing_row:
+        return []
+    limit_minor = billing_row.get("monthly_spend_limit_minor")
+    if limit_minor is None or int(limit_minor) <= 0:
+        return []
+    limit_val = int(limit_minor)
+    period = _utc_month_period()
+    triggered: list[int] = []
+    try:
+        svc = (service_client_factory or create_service_client)()
+        spent_month = _fetch_monthly_settled_spend_minor(
+            tenant_id, service_client_factory=service_client_factory
+        )
+        pct = (spent_month * 100) // limit_val
+        existing_res = (
+            svc.table("usage_alerts")
+            .select("threshold")
+            .eq("tenant_id", tenant_id)
+            .eq("period", period)
+            .execute()
+        )
+        existing_thresholds = {int(r.get("threshold") or 0) for r in (existing_res.data or [])}
+        for threshold in (50, 80, 100):
+            if pct >= threshold and threshold not in existing_thresholds:
+                try:
+                    svc.table("usage_alerts").insert(
+                        {"tenant_id": tenant_id, "threshold": threshold, "period": period}
+                    ).execute()
+                    triggered.append(threshold)
+                except Exception:
+                    # Ignore unique-constraint races from concurrent settlements
+                    pass
     except Exception:
         pass
+    return triggered
 
 
 def get_or_init_tenant_billing(
@@ -325,7 +410,7 @@ def get_or_init_tenant_billing(
     default_free_quota: int = 50,
     service_client_factory=None,
 ) -> dict[str, Any] | None:
-    """Load tenant_billing row (creating default free_trial if missing). Returns None if 005 unapplied."""
+    """Load tenant_billing row (creating default free_trial if missing). Fails closed on DB errors."""
     try:
         svc = (service_client_factory or create_service_client)()
         res = (
@@ -352,36 +437,113 @@ def get_or_init_tenant_billing(
         )
         if ins.data:
             return dict(ins.data[0])
-    except Exception:
-        return None
+    except Exception as exc:
+        if _is_missing_billing_schema_error(exc):
+            return None
+        _raise_billing_unavailable(exc)
     return None
 
 
-def consume_solo_query_allowance(
-    user_id: str,
-    limits: dict[str, str],
+def reserve_solo_usage(
     *,
+    request_id: str,
+    user_id: str,
+    provider: str,
+    model: str,
+    limits: dict[str, str],
+    consume_trial_unit: bool = True,
+    question_id: str | None = None,
+    step: str | None = None,
     service_client_factory=None,
-) -> None:
-    """Atomically check & consume 1 solo query allowance (25 default) via RPC."""
+) -> dict[str, Any]:
+    """Atomically reserve 1 solo free-allowance slot before calling the provider."""
     default_quota = max(int(limits.get("solo_free_quota_total") or 25), 0)
+    clean_step = step if step in _VALID_AGENT_STEPS else None
+    rpc_params: dict[str, Any] = {
+        "p_request_id": request_id,
+        "p_user_id": user_id,
+        "p_provider": provider,
+        "p_model": model,
+        "p_default_quota": default_quota,
+        "p_consume_trial_unit": bool(consume_trial_unit),
+    }
+    if question_id is not None:
+        rpc_params["p_question_id"] = question_id
+    if clean_step is not None:
+        rpc_params["p_step"] = clean_step
+
     try:
         svc = (service_client_factory or create_service_client)()
-        res = svc.rpc(
-            "billing_consume_solo_quota",
-            {"p_user_id": user_id, "p_default_quota": default_quota},
-        ).execute()
+        try:
+            res = svc.rpc("billing_reserve_solo_usage", rpc_params).execute()
+        except Exception as exc_inner:
+            if ("p_question_id" in rpc_params or "p_step" in rpc_params) and _is_missing_billing_schema_error(exc_inner):
+                rpc_params.pop("p_question_id", None)
+                rpc_params.pop("p_step", None)
+                res = svc.rpc("billing_reserve_solo_usage", rpc_params).execute()
+            else:
+                raise
         payload = res.data if isinstance(res.data, dict) else {}
         if payload and payload.get("allowed") is False:
             raise BillingBlockedError(
                 "solo_quota_exhausted",
                 "Create or join a company to continue.",
             )
+        return payload
     except BillingBlockedError:
         raise
-    except Exception:
-        # Before migration 005 is applied, solo access continues uninterrupted.
-        pass
+    except Exception as exc:
+        if _is_missing_billing_schema_error(exc):
+            return {"allowed": True, "untracked": True}
+        _raise_billing_unavailable(exc)
+    return {"allowed": True}
+
+
+def settle_solo_usage(
+    *,
+    request_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    consume_trial_unit: bool = True,
+    service_client_factory=None,
+) -> dict[str, Any]:
+    """Settle a reserved solo usage event on provider success."""
+    try:
+        svc = (service_client_factory or create_service_client)()
+        res = svc.rpc(
+            "billing_settle_solo_usage",
+            {
+                "p_request_id": request_id,
+                "p_input_tokens": max(int(input_tokens or 0), 0),
+                "p_output_tokens": max(int(output_tokens or 0), 0),
+                "p_consume_trial_unit": bool(consume_trial_unit),
+            },
+        ).execute()
+        return res.data if isinstance(res.data, dict) else {}
+    except Exception as exc:
+        if not _is_missing_billing_schema_error(exc):
+            logger.warning("Could not settle solo usage event %s (%s)", request_id, exc.__class__.__name__)
+        return {}
+
+
+def release_solo_usage(
+    *,
+    request_id: str,
+    final_status: str,
+    service_client_factory=None,
+) -> dict[str, Any]:
+    """Release a reserved solo usage event on provider failure/timeout without consuming quota."""
+    try:
+        svc = (service_client_factory or create_service_client)()
+        res = svc.rpc(
+            "billing_release_solo_usage",
+            {"p_request_id": request_id, "p_final_status": final_status},
+        ).execute()
+        return res.data if isinstance(res.data, dict) else {}
+    except Exception as exc:
+        if not _is_missing_billing_schema_error(exc):
+            logger.warning("Could not release solo usage event %s (%s)", request_id, exc.__class__.__name__)
+        return {}
 
 
 def reserve_tenant_usage(
@@ -395,25 +557,39 @@ def reserve_tenant_usage(
     estimated_tokens: int,
     reserved_minor: int,
     consume_trial_unit: bool = True,
+    question_id: str | None = None,
+    step: str | None = None,
     service_client_factory=None,
 ) -> dict[str, Any]:
     """Reserve quota or credits atomically via billing_reserve_usage RPC."""
+    clean_step = step if step in _VALID_AGENT_STEPS else None
+    rpc_params: dict[str, Any] = {
+        "p_request_id": request_id,
+        "p_tenant_id": tenant_id,
+        "p_user_id": user_id,
+        "p_provider": provider,
+        "p_model": model,
+        "p_key_source": key_source,
+        "p_estimated_tokens": max(int(estimated_tokens), 0),
+        "p_reserved_minor": max(int(reserved_minor), 0),
+        "p_consume_trial_unit": bool(consume_trial_unit),
+    }
+    if question_id is not None:
+        rpc_params["p_question_id"] = question_id
+    if clean_step is not None:
+        rpc_params["p_step"] = clean_step
+
     try:
         svc = (service_client_factory or create_service_client)()
-        res = svc.rpc(
-            "billing_reserve_usage",
-            {
-                "p_request_id": request_id,
-                "p_tenant_id": tenant_id,
-                "p_user_id": user_id,
-                "p_provider": provider,
-                "p_model": model,
-                "p_key_source": key_source,
-                "p_estimated_tokens": max(int(estimated_tokens), 0),
-                "p_reserved_minor": max(int(reserved_minor), 0),
-                "p_consume_trial_unit": bool(consume_trial_unit),
-            },
-        ).execute()
+        try:
+            res = svc.rpc("billing_reserve_usage", rpc_params).execute()
+        except Exception as exc_inner:
+            if ("p_question_id" in rpc_params or "p_step" in rpc_params) and _is_missing_billing_schema_error(exc_inner):
+                rpc_params.pop("p_question_id", None)
+                rpc_params.pop("p_step", None)
+                res = svc.rpc("billing_reserve_usage", rpc_params).execute()
+            else:
+                raise
         data = res.data if isinstance(res.data, dict) else {}
         if data.get("allowed") is False:
             reason = str(data.get("reason") or "blocked")
@@ -429,8 +605,11 @@ def reserve_tenant_usage(
         return data
     except BillingBlockedError:
         raise
-    except Exception:
-        return {"allowed": True, "untracked": True}
+    except Exception as exc:
+        if _is_missing_billing_schema_error(exc):
+            return {"allowed": True, "untracked": True}
+        _raise_billing_unavailable(exc)
+    return {"allowed": True}
 
 
 def settle_tenant_usage(
@@ -441,10 +620,10 @@ def settle_tenant_usage(
     cost_minor: int,
     consume_trial_unit: bool = True,
     service_client_factory=None,
-) -> None:
+) -> bool:
     try:
         svc = (service_client_factory or create_service_client)()
-        svc.rpc(
+        res = svc.rpc(
             "billing_settle_usage",
             {
                 "p_request_id": request_id,
@@ -455,8 +634,11 @@ def settle_tenant_usage(
                 "p_consume_trial_unit": bool(consume_trial_unit),
             },
         ).execute()
-    except Exception:
-        logger.warning("Could not settle usage event %s", request_id)
+        data = res.data if isinstance(res.data, dict) else {}
+        return bool(data.get("settled", True))
+    except Exception as exc:
+        logger.warning("Could not settle usage event %s (%s)", request_id, exc.__class__.__name__)
+        return False
 
 
 def release_tenant_usage(
@@ -488,28 +670,40 @@ def record_non_tenant_usage_event(
     input_tokens: int,
     output_tokens: int,
     status: str,
+    question_id: str | None = None,
+    step: str | None = None,
     service_client_factory=None,
 ) -> None:
     """Best-effort observability row for public_demo or solo platform calls."""
+    clean_step = step if step in _VALID_AGENT_STEPS else None
+    payload: dict[str, Any] = {
+        "request_id": request_id,
+        "tenant_id": None,
+        "user_id": user_id,
+        "workspace_scope": workspace_scope,
+        "provider": provider,
+        "model": model,
+        "key_source": "platform",
+        "input_tokens": max(int(input_tokens or 0), 0),
+        "output_tokens": max(int(output_tokens or 0), 0),
+        "estimated_tokens": 0,
+        "reserved_minor": 0,
+        "cost_minor": 0,
+        "status": status,
+    }
+    if question_id:
+        payload["question_id"] = question_id
+    if clean_step:
+        payload["step"] = clean_step
     try:
         svc = (service_client_factory or create_service_client)()
-        svc.table("usage_events").insert(
-            {
-                "request_id": request_id,
-                "tenant_id": None,
-                "user_id": user_id,
-                "workspace_scope": workspace_scope,
-                "provider": provider,
-                "model": model,
-                "key_source": "platform",
-                "input_tokens": max(int(input_tokens or 0), 0),
-                "output_tokens": max(int(output_tokens or 0), 0),
-                "estimated_tokens": 0,
-                "reserved_minor": 0,
-                "cost_minor": 0,
-                "status": status,
-            }
-        ).execute()
+        try:
+            svc.table("usage_events").insert(payload).execute()
+        except Exception as exc_inner:
+            if ("question_id" in payload or "step" in payload) and _is_missing_billing_schema_error(exc_inner):
+                payload.pop("question_id", None)
+                payload.pop("step", None)
+                svc.table("usage_events").insert(payload).execute()
     except Exception:
         pass
 
