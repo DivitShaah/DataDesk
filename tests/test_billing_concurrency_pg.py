@@ -193,10 +193,11 @@ class LivePostgresBillingConcurrencyTests(unittest.TestCase):
                     cur.execute("SELECT has_table_privilege(%s, %s, 'SELECT')", (role, f"public.{tbl}"))
                     self.assertFalse(cur.fetchone()[0], f"{role} must not have SELECT on {tbl}")
                 for fn in (
-                    "public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint)",
-                    "public.billing_settle_usage(text, integer, integer, bigint, text)",
+                    "public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint, boolean)",
+                    "public.billing_settle_usage(text, integer, integer, bigint, text, boolean)",
                     "public.billing_release_usage(text, text)",
                     "public.billing_apply_credit_entry(uuid, text, bigint, text, uuid)",
+                    "public.billing_consume_solo_quota(uuid, integer)",
                 ):
                     cur.execute("SELECT has_function_privilege(%s, %s, 'EXECUTE')", (role, fn))
                     self.assertFalse(cur.fetchone()[0], f"{role} must not have EXECUTE on {fn}")

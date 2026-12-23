@@ -534,6 +534,31 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               <button type="button" id="ai-key-delete-btn" class="btn btn-ghost btn-sm hidden">Revoke Key</button>
             </div>
             <div id="ai-key-fb" style="margin-top:10px"></div>
+            <div style="border-top:1px solid var(--border-soft);margin-top:14px;padding-top:12px">
+              <div class="row-between" style="margin-bottom:8px">
+                <strong style="font-size:14px">Billing Mode &amp; Usage</strong>
+                <span class="muted" id="ai-billing-summary-line" style="font-size:12.5px">Loading billing status...</span>
+              </div>
+              <div class="grid-2" style="margin-bottom:10px">
+                <div>
+                  <label class="field-label" for="ai-billing-mode">Billing Mode</label>
+                  <select id="ai-billing-mode">
+                    <option value="free_trial">Free Trial (Platform Key)</option>
+                    <option value="credits">Pay-As-You-Go Credits (Platform Key)</option>
+                    <option value="own_key">Own API Key (BYOK)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="ai-billing-limit">Monthly Spend Limit (minor units, optional)</label>
+                  <input type="number" id="ai-billing-limit" min="0" placeholder="No limit">
+                </div>
+              </div>
+              <div class="row-between" style="flex-wrap:wrap;gap:8px">
+                <label class="check-item" style="font-size:12.5px"><input type="checkbox" id="ai-billing-fallback"><span>Allow platform fallback if own key fails</span></label>
+                <button type="button" id="ai-billing-save-btn" class="btn btn-ghost btn-sm">Save Billing Settings</button>
+              </div>
+              <div id="ai-billing-fb" style="margin-top:8px"></div>
+            </div>
           </div>
 
           <!-- Role Create / Edit Modal -->
@@ -2553,11 +2578,16 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   async function loadAiStatusLine(){
     var el = document.getElementById("cust-ai-status-line");
     if(!el) return;
-    var r = await api("/api/tenant/ai-status");
+    var r = await api("/api/tenant/billing");
     if(r.ok && r.data){
-      el.textContent = r.data.mode === "own_key"
-        ? ("AI: Own Key (" + (r.data.provider || "BYOK") + ")")
-        : ("AI: Platform (" + (r.data.provider || "groq") + ")");
+      var d = r.data;
+      if(d.billing_mode === "own_key" || d.has_active_key){
+        el.textContent = "AI: Own Key (" + (d.provider || "BYOK") + ")";
+      } else if(d.billing_mode === "credits"){
+        el.textContent = d.is_admin ? ("AI: Credits (" + (d.credits_balance_minor || 0) + ")") : "AI: Pay-as-you-go";
+      } else {
+        el.textContent = "AI: Free Trial (" + (d.free_quota_remaining != null ? d.free_quota_remaining : 0) + "/" + (d.free_quota_total != null ? d.free_quota_total : 0) + " left)";
+      }
     }
   }
   function _syncAiBaseUrlVisibility(){
@@ -2596,7 +2626,44 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
     }
     _syncAiBaseUrlVisibility();
+    var br = await api("/api/tenant/billing");
+    if(br.ok && br.data){
+      var b = br.data;
+      var modeEl = document.getElementById("ai-billing-mode");
+      var limEl = document.getElementById("ai-billing-limit");
+      var fbEl = document.getElementById("ai-billing-fallback");
+      var sumEl = document.getElementById("ai-billing-summary-line");
+      if(modeEl && b.billing_mode) modeEl.value = b.billing_mode;
+      if(limEl) limEl.value = (b.monthly_spend_limit_minor != null ? String(b.monthly_spend_limit_minor) : "");
+      if(fbEl) fbEl.checked = !!b.allow_platform_fallback;
+      if(sumEl){
+        sumEl.textContent = "Free: " + (b.free_quota_remaining || 0) + "/" + (b.free_quota_total || 0) +
+          " · Credits: " + (b.credits_balance_minor || 0) +
+          " · Queries: " + (b.total_queries || 0) +
+          " · Tokens: " + ((b.total_input_tokens || 0) + (b.total_output_tokens || 0));
+      }
+    }
   }
+  var aiBillSaveBtn = document.getElementById("ai-billing-save-btn");
+  if(aiBillSaveBtn) aiBillSaveBtn.addEventListener("click", async function(){
+    var fb = document.getElementById("ai-billing-fb");
+    var limRaw = (document.getElementById("ai-billing-limit").value || "").trim();
+    var r = await api("/api/tenant/billing", {
+      method: "PUT",
+      body: JSON.stringify({
+        billing_mode: document.getElementById("ai-billing-mode").value,
+        monthly_spend_limit_minor: limRaw === "" ? null : parseInt(limRaw, 10),
+        allow_platform_fallback: !!document.getElementById("ai-billing-fallback").checked
+      })
+    });
+    if(r.ok){
+      fb.innerHTML = '<div class="ok-box">Billing settings updated.</div>';
+      loadTenantAiKeyPanel();
+      loadAiStatusLine();
+    } else {
+      fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update billing settings.")+'</div>';
+    }
+  });
   var aiProvSel = document.getElementById("ai-key-provider");
   if(aiProvSel) aiProvSel.addEventListener("change", _syncAiBaseUrlVisibility);
   var aiSaveBtn = document.getElementById("ai-key-save-btn");

@@ -139,7 +139,11 @@ def process_intelligent_question(
             dialect=dialect,
             fallback_generator=fallback_generator,
         )
-    except Exception:
+    except Exception as exc:
+        from services.billing_service import BillingBlockedError
+
+        if isinstance(exc, BillingBlockedError):
+            raise
         logging.exception("Could not generate SQL plan.")
         return {"status": "api_error"}
 

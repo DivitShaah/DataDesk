@@ -552,7 +552,16 @@ async def api_demo_query(request: Request) -> JSONResponse:
     body = await request.json()
     question = str(body.get("question") or "")
 
-    outcome = process_demo_question(question, _get_demo_engine)
+    from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+    from services.billing_service import BillingBlockedError
+
+    ai_token = set_ai_request_context(workspace_scope="public_demo")
+    try:
+        outcome = process_demo_question(question, _get_demo_engine)
+    except BillingBlockedError as exc:
+        return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=exc.status_code)
+    finally:
+        reset_ai_request_context(ai_token)
     serialized = _serialize_outcome(outcome, row_cap=DEMO_MAX_ROWS)
 
     bg_task = None
@@ -765,15 +774,24 @@ async def api_presentation_query(request: Request) -> JSONResponse:
 
     body = await request.json()
     question = str(body.get("question") or "")
-    outcome = process_intelligent_question(
-        question,
-        _get_company_engine,
-        schema_text=SCHEMA_TEXT,
-        allowed_tables=ALLOWED_TABLES,
-        dialect="PostgreSQL",
-        max_rows=MAX_RETURNED_ROWS,
-        fallback_generator=generate_sql_demo,
-    )
+    from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+    from services.billing_service import BillingBlockedError
+
+    ai_token = set_ai_request_context(user_id=user.user_id, workspace_scope="solo")
+    try:
+        outcome = process_intelligent_question(
+            question,
+            _get_company_engine,
+            schema_text=SCHEMA_TEXT,
+            allowed_tables=ALLOWED_TABLES,
+            dialect="PostgreSQL",
+            max_rows=MAX_RETURNED_ROWS,
+            fallback_generator=generate_sql_demo,
+        )
+    except BillingBlockedError as exc:
+        return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=exc.status_code)
+    finally:
+        reset_ai_request_context(ai_token)
     serialized = _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS)
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
@@ -1077,9 +1095,14 @@ async def api_connections_query(request: Request) -> JSONResponse:
     meta = CONNECTOR_BY_ID.get(summary.provider) or {}
     dialect = str(meta.get("dialect") or "postgres")
 
-    from services.ai_gateway import reset_ai_tenant_context, set_ai_tenant_context
+    from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+    from services.billing_service import BillingBlockedError
 
-    ai_token = set_ai_tenant_context(tenant_ctx.tenant_id if tenant_ctx else "")
+    ai_token = set_ai_request_context(
+        tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+        user_id=user.user_id,
+        workspace_scope="tenant" if tenant_ctx else "solo",
+    )
     try:
         if summary.provider in POSTGRES_WIRE_PROVIDERS and engine is not None:
             outcome = process_intelligent_question(
@@ -1118,6 +1141,8 @@ async def api_connections_query(request: Request) -> JSONResponse:
                     "summary": _offline_aggregate_summary(compute_aggregate_summary_stats(df), "en"),
                     "df": df,
                 }
+            except BillingBlockedError:
+                raise
             except Exception as exc:
                 logger.warning("MongoDB query failed: %s", exc.__class__.__name__)
                 outcome = {"status": "sql_error", "language": "en"}
@@ -1150,8 +1175,10 @@ async def api_connections_query(request: Request) -> JSONResponse:
             target_lang=target_lang,
             question=question,
         )
+    except BillingBlockedError as exc:
+        return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=exc.status_code)
     finally:
-        reset_ai_tenant_context(ai_token)
+        reset_ai_request_context(ai_token)
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
@@ -1340,9 +1367,14 @@ async def api_datasets_query(request: Request) -> JSONResponse:
     )
 
     allowed_frozenset = frozenset(allowed_tables)
-    from services.ai_gateway import reset_ai_tenant_context, set_ai_tenant_context
+    from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+    from services.billing_service import BillingBlockedError
 
-    ai_token = set_ai_tenant_context(tenant_ctx.tenant_id if tenant_ctx else "")
+    ai_token = set_ai_request_context(
+        tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+        user_id=user.user_id,
+        workspace_scope="tenant" if tenant_ctx else "solo",
+    )
     try:
         outcome = process_intelligent_question(
             question,
@@ -1362,8 +1394,10 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             target_lang=target_lang,
             question=question,
         )
+    except BillingBlockedError as exc:
+        return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=exc.status_code)
     finally:
-        reset_ai_tenant_context(ai_token)
+        reset_ai_request_context(ai_token)
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
@@ -1654,6 +1688,58 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_tenant_billing_get(request: Request) -> JSONResponse:
+    """Return billing summary (full for Company Admin, safe quota line for members/solo)."""
+    try:
+        user = _require_verified_user(request)
+        ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    from services.billing_service import get_tenant_billing_summary
+
+    return JSONResponse(
+        get_tenant_billing_summary(
+            ctx.tenant_id if ctx else None,
+            user_id=user.user_id,
+            is_admin=bool(ctx and ctx.is_admin),
+        )
+    )
+
+
+async def api_tenant_billing_update(request: Request) -> JSONResponse:
+    """Admin-only update of billing_mode, monthly_spend_limit_minor, and fallback toggle."""
+    try:
+        user, ctx = _require_tenant_admin(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    except TenantAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    from services.billing_service import (
+        BillingAccessError,
+        BillingValidationError,
+        update_tenant_billing_settings,
+    )
+
+    body = await request.json()
+    try:
+        limit_arg = body["monthly_spend_limit_minor"] if "monthly_spend_limit_minor" in body else ...
+        summary = update_tenant_billing_settings(
+            ctx.tenant_id,
+            user_id=user.user_id,
+            user_email=user.email,
+            role_name=ctx.role_name,
+            is_admin=ctx.is_admin,
+            billing_mode=body.get("billing_mode"),
+            monthly_spend_limit_minor=limit_arg,
+            allow_platform_fallback=body.get("allow_platform_fallback"),
+        )
+        return JSONResponse(summary)
+    except BillingAccessError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except (BillingValidationError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def api_tenant_ai_status(request: Request) -> JSONResponse:
     """Non-secret active AI mode/provider status for any authenticated workspace member."""
     try:
@@ -1845,6 +1931,8 @@ routes = [
     Route("/api/tenant/members", api_tenant_member_provision, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/role", api_tenant_member_role, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/active", api_tenant_member_active, methods=["POST"]),
+    Route("/api/tenant/billing", api_tenant_billing_get, methods=["GET"]),
+    Route("/api/tenant/billing", api_tenant_billing_update, methods=["PUT"]),
     Route("/api/tenant/ai-status", api_tenant_ai_status, methods=["GET"]),
     Route("/api/tenant/ai-providers", api_tenant_ai_providers, methods=["GET"]),
     Route("/api/tenant/ai-key", api_tenant_ai_key_get, methods=["GET"]),

@@ -16,6 +16,24 @@ from services.ai_providers import (
     ProviderResponse,
     get_provider_adapter,
 )
+from services.billing_service import (
+    BillingBlockedError,
+    calculate_token_cost_minor,
+    check_monthly_spend_limit_and_alerts,
+    check_platform_caps,
+    classify_provider_failure,
+    consume_solo_query_allowance,
+    enforce_prompt_and_output_limits,
+    enforce_tenant_rate_limit,
+    estimate_reservation_minor,
+    get_model_pricing,
+    get_or_init_tenant_billing,
+    get_platform_limits,
+    record_non_tenant_usage_event,
+    release_tenant_usage,
+    reserve_tenant_usage,
+    settle_tenant_usage,
+)
 from services.config import get_setting, sync_llm_env_from_secrets
 
 logger = logging.getLogger(__name__)
@@ -25,23 +43,210 @@ DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_OUTPUT_TOKENS = 1500
 
-_AI_TENANT_ID: contextvars.ContextVar[str] = contextvars.ContextVar("_AI_TENANT_ID", default="")
+_AI_REQUEST_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_AI_REQUEST_CTX", default=None
+)
 
 
-def set_ai_tenant_context(tenant_id: str | None) -> contextvars.Token[str]:
-    """Bind the server-resolved tenant_id for centralized gateway BYOK resolution."""
-    return _AI_TENANT_ID.set(tenant_id or "")
+def set_ai_request_context(
+    *,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+    workspace_scope: str = "tenant",
+) -> contextvars.Token[dict[str, Any] | None]:
+    """Bind server-resolved request/question billing context for the current query."""
+    return _AI_REQUEST_CTX.set(
+        {
+            "tenant_id": tenant_id or "",
+            "user_id": user_id or "",
+            "workspace_scope": workspace_scope,
+            "trial_unit_consumed": False,
+        }
+    )
 
 
-def reset_ai_tenant_context(token: contextvars.Token[str]) -> None:
-    """Restore the previous tenant context after a request completes."""
-    _AI_TENANT_ID.reset(token)
+def reset_ai_request_context(token: contextvars.Token[dict[str, Any] | None]) -> None:
+    _AI_REQUEST_CTX.reset(token)
+
+
+def set_ai_tenant_context(tenant_id: str | None) -> contextvars.Token[dict[str, Any] | None]:
+    """Backwards-compatible wrapper binding tenant_id for centralized gateway calls."""
+    return set_ai_request_context(
+        tenant_id=tenant_id,
+        workspace_scope="tenant" if tenant_id else "solo",
+    )
+
+
+def reset_ai_tenant_context(token: contextvars.Token[dict[str, Any] | None]) -> None:
+    reset_ai_request_context(token)
+
+
+def is_tenant_byok_active() -> bool:
+    """Return True when the current request context has a tenant BYOK key available."""
+    req_ctx = _AI_REQUEST_CTX.get()
+    tid = (req_ctx or {}).get("tenant_id") or ""
+    if not tid:
+        return False
+    from services.ai_key_service import get_decrypted_tenant_ai_key
+
+    return bool(get_decrypted_tenant_ai_key(tid))
 
 
 def is_gemini_fallback_enabled() -> bool:
     """Return True only when ENABLE_GEMINI_FALLBACK is explicitly enabled."""
     val = (get_setting("ENABLE_GEMINI_FALLBACK") or os.environ.get("ENABLE_GEMINI_FALLBACK") or "0").strip().lower()
     return val in ("1", "true", "yes", "on")
+
+
+def _call_platform_provider(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    json_mode: bool,
+    groq_model: str,
+    max_output_tokens: int,
+    timeout_seconds: float,
+    request_id: str,
+) -> ProviderResponse:
+    groq_key = (os.environ.get("GROQ_API_KEY") or get_setting("GROQ_API_KEY") or "").strip()
+    if groq_key:
+        try:
+            resp = GroqAdapter().chat_completion(
+                groq_key,
+                system_prompt,
+                user_prompt,
+                model=groq_model or DEFAULT_GROQ_MODEL,
+                temperature=temperature,
+                json_mode=json_mode,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=timeout_seconds,
+                request_id=request_id,
+            )
+            if resp.text:
+                return resp
+            raise ProviderCallError("server_error", "AI provider returned an empty response.")
+        except ProviderCallError as exc:
+            logger.warning("Platform Groq call failed (%s): %s", exc.category, redact_secrets(exc.safe_message))
+            if not is_gemini_fallback_enabled():
+                raise
+        except Exception as exc:
+            logger.warning("Platform Groq call failed: %s", exc.__class__.__name__)
+            if not is_gemini_fallback_enabled():
+                raise ProviderCallError("server_error", "AI query generation failed.") from exc
+
+    if is_gemini_fallback_enabled():
+        gemini_key = (os.environ.get("GEMINI_API_KEY") or get_setting("GEMINI_API_KEY") or "").strip()
+        if gemini_key:
+            gemini_model = (os.environ.get("GEMINI_MODEL") or get_setting("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+            resp = GeminiAdapter().chat_completion(
+                gemini_key,
+                system_prompt,
+                user_prompt,
+                model=gemini_model,
+                temperature=temperature,
+                json_mode=json_mode,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=timeout_seconds,
+                request_id=request_id,
+            )
+            if resp.text:
+                return resp
+
+    if not groq_key:
+        raise RuntimeError("GROQ_API_KEY is not configured.")
+    raise ProviderCallError("server_error", "AI query generation failed.")
+
+
+def _execute_metered_platform_for_tenant(
+    *,
+    tenant_id: str,
+    user_id: str | None,
+    billing_row: dict[str, Any] | None,
+    limits: dict[str, str],
+    key_source: str,
+    req_ctx: dict[str, Any] | None,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    json_mode: bool,
+    groq_model: str,
+    max_output_tokens: int,
+    timeout_seconds: float,
+    request_id: str,
+) -> str:
+    enforce_tenant_rate_limit(tenant_id)
+    check_platform_caps(tenant_id=tenant_id, limits=limits, workspace_scope="tenant")
+    if billing_row is not None:
+        check_monthly_spend_limit_and_alerts(tenant_id, billing_row)
+
+    model_name = groq_model or DEFAULT_GROQ_MODEL
+    pricing = get_model_pricing("groq", model_name)
+    is_credits_charge = bool(
+        billing_row
+        and (
+            billing_row.get("billing_mode") == "credits"
+            or (
+                key_source == "platform_fallback"
+                and int(billing_row.get("free_quota_used") or 0) >= int(billing_row.get("free_quota_total") or 0)
+            )
+        )
+    )
+    est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + max_output_tokens, 1)
+    est_minor = estimate_reservation_minor(len(system_prompt) + len(user_prompt), max_output_tokens, pricing) if is_credits_charge else 0
+
+    consume_trial = True
+    if req_ctx is not None:
+        consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
+
+    reserve_tenant_usage(
+        request_id=request_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        provider="groq",
+        model=model_name,
+        key_source=key_source,
+        estimated_tokens=est_tokens,
+        reserved_minor=est_minor,
+        consume_trial_unit=consume_trial,
+    )
+
+    try:
+        resp = _call_platform_provider(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            json_mode=json_mode,
+            groq_model=model_name,
+            max_output_tokens=max_output_tokens,
+            timeout_seconds=timeout_seconds,
+            request_id=request_id,
+        )
+    except ProviderCallError as exc:
+        release_tenant_usage(
+            request_id=request_id,
+            final_status=classify_provider_failure(exc),
+        )
+        raise RuntimeError(exc.safe_message) from exc
+    except Exception:
+        release_tenant_usage(request_id=request_id, final_status="failed")
+        raise
+
+    actual_cost = calculate_token_cost_minor(resp.input_tokens, resp.output_tokens, pricing) if is_credits_charge else 0
+    consume_trial = True
+    if req_ctx is not None:
+        consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
+
+    settle_tenant_usage(
+        request_id=request_id,
+        input_tokens=resp.input_tokens,
+        output_tokens=resp.output_tokens,
+        cost_minor=actual_cost,
+        consume_trial_unit=consume_trial,
+    )
+    if req_ctx is not None:
+        req_ctx["trial_unit_consumed"] = True
+    return resp.text
 
 
 def invoke_ai_chat(
@@ -59,11 +264,14 @@ def invoke_ai_chat(
     base_url_override: str = "",
     tenant_id: str | None = None,
 ) -> str:
-    """Route every LLM call through one central gateway (BYOK if active, else Groq default)."""
+    """Centralized AI Gateway: resolves BYOK or platform metering, enforces limits, and settles usage."""
     sync_llm_env_from_secrets()
     request_id = str(uuid.uuid4())
+    limits = get_platform_limits()
+    bounded_max_tokens = enforce_prompt_and_output_limits(
+        system_prompt, user_prompt, max_output_tokens, limits
+    )
 
-    # Direct BYOK/adapter override path
     if api_key_override and provider_override:
         adapter = get_provider_adapter(provider_override)
         resp = adapter.chat_completion(
@@ -73,80 +281,148 @@ def invoke_ai_chat(
             model=model_override,
             temperature=temperature,
             json_mode=json_mode,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=bounded_max_tokens,
             timeout_seconds=timeout_seconds,
             request_id=request_id,
             base_url=base_url_override,
         )
         return resp.text
 
-    # Tenant BYOK resolution (server-side only from encrypted tenant_api_keys)
-    effective_tenant_id = tenant_id if tenant_id is not None else _AI_TENANT_ID.get()
+    req_ctx = _AI_REQUEST_CTX.get()
+    effective_tenant_id = tenant_id if tenant_id is not None else ((req_ctx or {}).get("tenant_id") or "")
+    effective_user_id = ((req_ctx or {}).get("user_id") or "") or None
+    workspace_scope = (req_ctx or {}).get("workspace_scope") or ("tenant" if effective_tenant_id else "platform")
+
+    # 1. Tenant-scoped AI call (BYOK or metered free_trial / credits)
     if effective_tenant_id:
         from services.ai_key_service import get_decrypted_tenant_ai_key
 
+        billing_row = get_or_init_tenant_billing(
+            effective_tenant_id,
+            default_free_quota=int(limits.get("default_tenant_free_quota") or 50),
+        )
         byok = get_decrypted_tenant_ai_key(effective_tenant_id)
-        if byok and byok.get("api_key") and byok.get("provider"):
+        use_byok = bool(byok and byok.get("api_key") and byok.get("provider")) and (
+            billing_row is None or billing_row.get("billing_mode") == "own_key"
+        )
+
+        if use_byok and byok is not None:
             adapter = get_provider_adapter(byok["provider"])
-            resp = adapter.chat_completion(
-                byok["api_key"],
-                system_prompt,
-                user_prompt,
-                model=byok.get("model_override") or "",
-                temperature=temperature,
-                json_mode=json_mode,
-                max_output_tokens=max_output_tokens,
-                timeout_seconds=timeout_seconds,
+            chosen_model = (byok.get("model_override") or "").strip() or adapter.default_model
+            reserve_tenant_usage(
                 request_id=request_id,
-                base_url=byok.get("base_url") or "",
+                tenant_id=effective_tenant_id,
+                user_id=effective_user_id,
+                provider=adapter.provider_id,
+                model=chosen_model,
+                key_source="tenant",
+                estimated_tokens=0,
+                reserved_minor=0,
             )
-            return resp.text
-
-    # Platform path: Groq default
-    groq_key = (os.environ.get("GROQ_API_KEY") or get_setting("GROQ_API_KEY") or "").strip()
-    if groq_key:
-        try:
-            resp: ProviderResponse = GroqAdapter().chat_completion(
-                groq_key,
-                system_prompt,
-                user_prompt,
-                model=groq_model or DEFAULT_GROQ_MODEL,
-                temperature=temperature,
-                json_mode=json_mode,
-                max_output_tokens=max_output_tokens,
-                timeout_seconds=timeout_seconds,
-                request_id=request_id,
-            )
-            if resp.text:
+            try:
+                resp = adapter.chat_completion(
+                    byok["api_key"],
+                    system_prompt,
+                    user_prompt,
+                    model=byok.get("model_override") or "",
+                    temperature=temperature,
+                    json_mode=json_mode,
+                    max_output_tokens=bounded_max_tokens,
+                    timeout_seconds=timeout_seconds,
+                    request_id=request_id,
+                    base_url=byok.get("base_url") or "",
+                )
+                settle_tenant_usage(
+                    request_id=request_id,
+                    input_tokens=resp.input_tokens,
+                    output_tokens=resp.output_tokens,
+                    cost_minor=0,
+                    consume_trial_unit=False,
+                )
                 return resp.text
-        except ProviderCallError as exc:
-            logger.warning("Platform Groq call failed (%s): %s", exc.category, redact_secrets(exc.safe_message))
-            if not is_gemini_fallback_enabled():
+            except ProviderCallError as exc:
+                release_tenant_usage(
+                    request_id=request_id,
+                    final_status=classify_provider_failure(exc),
+                )
+                allow_fallback = bool(billing_row and billing_row.get("allow_platform_fallback"))
+                if allow_fallback and exc.category in ("auth_error", "quota_exhausted", "rate_limit"):
+                    return _execute_metered_platform_for_tenant(
+                        tenant_id=effective_tenant_id,
+                        user_id=effective_user_id,
+                        billing_row=billing_row,
+                        limits=limits,
+                        key_source="platform_fallback",
+                        req_ctx=req_ctx,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=temperature,
+                        json_mode=json_mode,
+                        groq_model=groq_model,
+                        max_output_tokens=bounded_max_tokens,
+                        timeout_seconds=timeout_seconds,
+                        request_id=str(uuid.uuid4()),
+                    )
                 raise RuntimeError(exc.safe_message) from exc
-        except Exception as exc:
-            logger.warning("Platform Groq call failed: %s", exc.__class__.__name__)
-            if not is_gemini_fallback_enabled():
-                raise RuntimeError("AI query generation failed.") from exc
 
-    # Optional Gemini fallback — strictly disabled unless ENABLE_GEMINI_FALLBACK=1
-    if is_gemini_fallback_enabled():
-        gemini_key = (os.environ.get("GEMINI_API_KEY") or get_setting("GEMINI_API_KEY") or "").strip()
-        if gemini_key:
-            gemini_model = (os.environ.get("GEMINI_MODEL") or get_setting("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
-            resp = GeminiAdapter().chat_completion(
-                gemini_key,
-                system_prompt,
-                user_prompt,
-                model=gemini_model,
-                temperature=temperature,
-                json_mode=json_mode,
-                max_output_tokens=max_output_tokens,
-                timeout_seconds=timeout_seconds,
+        return _execute_metered_platform_for_tenant(
+            tenant_id=effective_tenant_id,
+            user_id=effective_user_id,
+            billing_row=billing_row,
+            limits=limits,
+            key_source="platform",
+            req_ctx=req_ctx,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            json_mode=json_mode,
+            groq_model=groq_model,
+            max_output_tokens=bounded_max_tokens,
+            timeout_seconds=timeout_seconds,
+            request_id=request_id,
+        )
+
+    # 2. Public Demo or Solo user platform call
+    if workspace_scope in ("public_demo", "solo"):
+        check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
+        if workspace_scope == "solo" and effective_user_id and not (req_ctx or {}).get("trial_unit_consumed"):
+            consume_solo_query_allowance(effective_user_id, limits)
+            if req_ctx is not None:
+                req_ctx["trial_unit_consumed"] = True
+
+    try:
+        resp = _call_platform_provider(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            json_mode=json_mode,
+            groq_model=groq_model,
+            max_output_tokens=bounded_max_tokens,
+            timeout_seconds=timeout_seconds,
+            request_id=request_id,
+        )
+        if workspace_scope in ("public_demo", "solo"):
+            record_non_tenant_usage_event(
                 request_id=request_id,
+                user_id=effective_user_id,
+                workspace_scope=workspace_scope,
+                provider=resp.provider,
+                model=resp.model,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                status="settled",
             )
-            if resp.text:
-                return resp.text
-
-    if not groq_key:
-        raise RuntimeError("GROQ_API_KEY is not configured.")
-    raise RuntimeError("AI query generation failed.")
+        return resp.text
+    except ProviderCallError as exc:
+        if workspace_scope in ("public_demo", "solo"):
+            record_non_tenant_usage_event(
+                request_id=request_id,
+                user_id=effective_user_id,
+                workspace_scope=workspace_scope,
+                provider="groq",
+                model=groq_model or DEFAULT_GROQ_MODEL,
+                input_tokens=0,
+                output_tokens=0,
+                status=classify_provider_failure(exc),
+            )
+        raise RuntimeError(exc.safe_message) from exc

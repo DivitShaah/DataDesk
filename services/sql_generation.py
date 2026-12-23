@@ -171,11 +171,13 @@ def generate_ai_plan(
         detect_language,
         split_multi_questions_heuristic,
     )
+    from services.ai_gateway import is_tenant_byok_active
+    from services.billing_service import BillingBlockedError
     from services.config import has_llm_api_key
 
     language = detect_language(question)
 
-    if has_llm_api_key():
+    if has_llm_api_key() or is_tenant_byok_active():
         from backend import analyze_and_generate_queries
 
         try:
@@ -185,6 +187,8 @@ def generate_ai_plan(
                 dialect=dialect,
                 language=language,
             )
+        except BillingBlockedError:
+            raise
         except Exception:
             if fallback_generator is None:
                 raise

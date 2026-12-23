@@ -266,7 +266,8 @@ CREATE OR REPLACE FUNCTION public.billing_reserve_usage(
     p_model text,
     p_key_source text,
     p_estimated_tokens integer,
-    p_reserved_minor bigint
+    p_reserved_minor bigint,
+    p_consume_trial_unit boolean DEFAULT true
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -326,7 +327,8 @@ BEGIN
           AND key_source IN ('platform', 'platform_fallback');
 
         IF v_billing.billing_mode = 'free_trial' THEN
-            IF (v_billing.free_quota_used + v_pending_count) >= v_billing.free_quota_total THEN
+            IF COALESCE(p_consume_trial_unit, true)
+               AND (v_billing.free_quota_used + v_pending_count) >= v_billing.free_quota_total THEN
                 RETURN jsonb_build_object('allowed', false, 'reason', 'free_quota_exhausted');
             END IF;
         ELSIF v_billing.billing_mode = 'credits' OR p_key_source = 'platform_fallback' THEN
@@ -365,7 +367,8 @@ CREATE OR REPLACE FUNCTION public.billing_settle_usage(
     p_input_tokens integer,
     p_output_tokens integer,
     p_cost_minor bigint,
-    p_reference text DEFAULT ''
+    p_reference text DEFAULT '',
+    p_consume_trial_unit boolean DEFAULT true
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -409,9 +412,11 @@ BEGIN
         IF v_billing.free_quota_used < v_billing.free_quota_total AND (
             v_billing.billing_mode = 'free_trial' OR v_event.key_source = 'platform_fallback'
         ) THEN
-            UPDATE public.tenant_billing
-            SET free_quota_used = free_quota_used + 1
-            WHERE tenant_id = v_event.tenant_id;
+            IF COALESCE(p_consume_trial_unit, true) THEN
+                UPDATE public.tenant_billing
+                SET free_quota_used = free_quota_used + 1
+                WHERE tenant_id = v_event.tenant_id;
+            END IF;
         ELSIF p_cost_minor > 0 THEN
             v_new_balance := GREATEST(v_billing.credits_balance_minor - p_cost_minor, 0);
             INSERT INTO public.credit_ledger (
@@ -537,6 +542,61 @@ BEGIN
 END;
 $$;
 
+-- 12b. Solo-user question-level free-allowance check & atomic increment
+CREATE OR REPLACE FUNCTION public.billing_consume_solo_quota(
+    p_user_id uuid,
+    p_default_quota integer DEFAULT 25
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_solo public.solo_usage%ROWTYPE;
+    v_quota integer;
+BEGIN
+    IF p_user_id IS NULL THEN
+        RAISE EXCEPTION 'p_user_id cannot be null.' USING ERRCODE = '22023';
+    END IF;
+    v_quota := GREATEST(COALESCE(p_default_quota, 25), 0);
+
+    SELECT * INTO v_solo
+    FROM public.solo_usage
+    WHERE user_id = p_user_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        INSERT INTO public.solo_usage (user_id, free_quota_total, free_quota_used)
+        VALUES (p_user_id, v_quota, 0)
+        ON CONFLICT (user_id) DO NOTHING;
+
+        SELECT * INTO v_solo
+        FROM public.solo_usage
+        WHERE user_id = p_user_id
+        FOR UPDATE;
+    END IF;
+
+    IF v_solo.free_quota_used >= v_solo.free_quota_total THEN
+        RETURN jsonb_build_object(
+            'allowed', false,
+            'used', v_solo.free_quota_used,
+            'total', v_solo.free_quota_total
+        );
+    END IF;
+
+    UPDATE public.solo_usage
+    SET free_quota_used = free_quota_used + 1
+    WHERE user_id = p_user_id;
+
+    RETURN jsonb_build_object(
+        'allowed', true,
+        'used', v_solo.free_quota_used + 1,
+        'total', v_solo.free_quota_total
+    );
+END;
+$$;
+
 -- 13. Row Level Security (enabled, ZERO policies for anon or authenticated)
 ALTER TABLE public.tenant_billing ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tenant_api_keys ENABLE ROW LEVEL SECURITY;
@@ -591,10 +651,11 @@ GRANT SELECT, INSERT ON TABLE public.credit_ledger TO service_role;
 REVOKE ALL ON FUNCTION
     public.prevent_credit_ledger_mutation(),
     public.guard_usage_events_mutation(),
-    public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint),
-    public.billing_settle_usage(text, integer, integer, bigint, text),
+    public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint, boolean),
+    public.billing_settle_usage(text, integer, integer, bigint, text, boolean),
     public.billing_release_usage(text, text),
-    public.billing_apply_credit_entry(uuid, text, bigint, text, uuid)
+    public.billing_apply_credit_entry(uuid, text, bigint, text, uuid),
+    public.billing_consume_solo_quota(uuid, integer)
 FROM PUBLIC, anon, authenticated;
 
 DO $$
@@ -603,17 +664,19 @@ BEGIN
         REVOKE ALL ON FUNCTION
             public.prevent_credit_ledger_mutation(),
             public.guard_usage_events_mutation(),
-            public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint),
-            public.billing_settle_usage(text, integer, integer, bigint, text),
+            public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint, boolean),
+            public.billing_settle_usage(text, integer, integer, bigint, text, boolean),
             public.billing_release_usage(text, text),
-            public.billing_apply_credit_entry(uuid, text, bigint, text, uuid)
+            public.billing_apply_credit_entry(uuid, text, bigint, text, uuid),
+            public.billing_consume_solo_quota(uuid, integer)
         FROM nl2sql_app;
     END IF;
 END $$;
 
 GRANT EXECUTE ON FUNCTION
-    public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint),
-    public.billing_settle_usage(text, integer, integer, bigint, text),
+    public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint, boolean),
+    public.billing_settle_usage(text, integer, integer, bigint, text, boolean),
     public.billing_release_usage(text, text),
-    public.billing_apply_credit_entry(uuid, text, bigint, text, uuid)
+    public.billing_apply_credit_entry(uuid, text, bigint, text, uuid),
+    public.billing_consume_solo_quota(uuid, integer)
 TO service_role;

@@ -1,0 +1,553 @@
+"""Milestone 2 tests: Billing modes, metering, limits, pricing, reconciliation, and RBAC."""
+
+import json
+import os
+import unittest
+from unittest.mock import MagicMock, patch
+
+from cryptography.fernet import Fernet
+from starlette.requests import Request
+
+from services.ai_gateway import invoke_ai_chat, reset_ai_request_context, set_ai_request_context
+from services.ai_key_service import set_tenant_ai_key
+from services.ai_providers import ProviderCallError, ProviderResponse
+from services.auth_service import AuthenticatedUser
+from services.billing_service import (
+    BillingAccessError,
+    BillingBlockedError,
+    BillingValidationError,
+    calculate_token_cost_minor,
+    classify_provider_failure,
+    get_tenant_billing_summary,
+    reconcile_tenant_credit_balance,
+    update_tenant_billing_settings,
+)
+from services.tenant_service import TenantContext
+
+
+def _run_coro(coro):
+    try:
+        coro.send(None)
+    except StopIteration as exc:
+        return exc.value
+    raise RuntimeError("Coroutine unexpectedly suspended.")
+
+
+class _FakeBillingQuery:
+    def __init__(self, store: dict[str, list[dict]], table: str):
+        self.store = store
+        self.table = table
+        self._op = "select"
+        self._payload = None
+        self._filters: list[tuple[str, str, object]] = []
+        self._limit: int | None = None
+
+    def select(self, *_args):
+        self._op = "select"
+        return self
+
+    def insert(self, payload):
+        self._op = "insert"
+        self._payload = payload
+        return self
+
+    def upsert(self, payload, **_kwargs):
+        self._op = "upsert"
+        self._payload = payload
+        return self
+
+    def update(self, payload):
+        self._op = "update"
+        self._payload = payload
+        return self
+
+    def eq(self, col, val):
+        self._filters.append(("eq", col, val))
+        return self
+
+    def in_(self, col, vals):
+        self._filters.append(("in", col, list(vals)))
+        return self
+
+    def gte(self, col, val):
+        self._filters.append(("gte", col, val))
+        return self
+
+    def is_(self, col, val):
+        self._filters.append(("is", col, val))
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, n: int):
+        self._limit = n
+        return self
+
+    def _matches(self, row: dict) -> bool:
+        for kind, col, val in self._filters:
+            if kind == "eq" and row.get(col) != val:
+                return False
+            if kind == "in" and row.get(col) not in val:
+                return False
+            if kind == "is" and val == "null" and row.get(col) is not None:
+                return False
+            if kind == "gte" and str(row.get(col) or "") < str(val):
+                return False
+        return True
+
+    def execute(self):
+        rows = self.store.setdefault(self.table, [])
+        res = MagicMock()
+        if self._op == "insert":
+            item = dict(self._payload)
+            item.setdefault("id", f"{self.table}-{len(rows) + 1}")
+            item.setdefault("created_at", "2099-01-01T00:00:00+00:00")
+            rows.append(item)
+            res.data = [dict(item)]
+            return res
+        if self._op == "upsert":
+            item = dict(self._payload)
+            tid = item.get("tenant_id")
+            for existing in rows:
+                if tid and existing.get("tenant_id") == tid:
+                    existing.update(item)
+                    res.data = [dict(existing)]
+                    return res
+            rows.append(item)
+            res.data = [dict(item)]
+            return res
+        if self._op == "update":
+            updated = []
+            for row in rows:
+                if self._matches(row):
+                    row.update(self._payload)
+                    updated.append(dict(row))
+            res.data = updated
+            return res
+        matched = [dict(r) for r in rows if self._matches(r)]
+        if self._limit is not None:
+            matched = matched[: self._limit]
+        res.data = matched
+        return res
+
+
+class _FakeBillingServiceClient:
+    def __init__(self):
+        self.store: dict[str, list[dict]] = {
+            "tenant_billing": [],
+            "tenant_api_keys": [],
+            "usage_events": [],
+            "credit_ledger": [],
+            "model_pricing": [
+                {
+                    "provider": "groq",
+                    "model": "llama-3.3-70b-versatile",
+                    "input_price_per_1k_minor": 6,
+                    "output_price_per_1k_minor": 8,
+                    "margin_bps": 2000,
+                    "active": True,
+                }
+            ],
+            "platform_limits": [
+                {"key": "platform_kill_switch", "value": "false"},
+                {"key": "global_daily_cap_minor", "value": "500000"},
+                {"key": "uncertain_daily_cap_per_tenant", "value": "10"},
+                {"key": "public_demo_daily_cap", "value": "200"},
+                {"key": "solo_free_quota_total", "value": "25"},
+                {"key": "default_tenant_free_quota", "value": "50"},
+                {"key": "max_prompt_chars", "value": "24000"},
+                {"key": "max_output_tokens", "value": "1500"},
+            ],
+            "usage_alerts": [],
+            "solo_usage": [],
+            "auth_audit_logs": [],
+        }
+
+    def table(self, name: str):
+        return _FakeBillingQuery(self.store, name)
+
+    def rpc(self, fn_name: str, params: dict):
+        res = self._exec_rpc(fn_name, params)
+        return type("RpcCall", (), {"execute": lambda _self: res})()
+
+    def _exec_rpc(self, fn_name: str, params: dict):
+        res = MagicMock()
+        if fn_name == "billing_reserve_usage":
+            tid = params["p_tenant_id"]
+            b = next((x for x in self.store["tenant_billing"] if x["tenant_id"] == tid), None)
+            if b is None:
+                b = {
+                    "tenant_id": tid,
+                    "billing_mode": "free_trial",
+                    "free_quota_total": 50,
+                    "free_quota_used": 0,
+                    "credits_balance_minor": 0,
+                }
+                self.store["tenant_billing"].append(b)
+            ks = params["p_key_source"]
+            if ks in ("platform", "platform_fallback"):
+                pending_cnt = sum(
+                    1
+                    for e in self.store["usage_events"]
+                    if e["tenant_id"] == tid and e["status"] == "reserved" and e["key_source"] in ("platform", "platform_fallback")
+                )
+                pending_min = sum(
+                    e["reserved_minor"]
+                    for e in self.store["usage_events"]
+                    if e["tenant_id"] == tid and e["status"] == "reserved" and e["key_source"] in ("platform", "platform_fallback")
+                )
+                if b["billing_mode"] == "free_trial":
+                    if params.get("p_consume_trial_unit", True) and (b["free_quota_used"] + pending_cnt >= b["free_quota_total"]):
+                        res.data = {"allowed": False, "reason": "free_quota_exhausted"}
+                        return res
+                elif b["billing_mode"] == "credits" or ks == "platform_fallback":
+                    if ks == "platform_fallback" and (b["free_quota_used"] + pending_cnt) < b["free_quota_total"]:
+                        pass
+                    elif (b["credits_balance_minor"] - pending_min) < max(params["p_reserved_minor"], 1):
+                        res.data = {"allowed": False, "reason": "insufficient_credits"}
+                        return res
+            self.store["usage_events"].append(
+                {
+                    "id": f"ev-{len(self.store['usage_events']) + 1}",
+                    "request_id": params["p_request_id"],
+                    "tenant_id": tid,
+                    "user_id": params["p_user_id"],
+                    "workspace_scope": "tenant",
+                    "provider": params["p_provider"],
+                    "model": params["p_model"],
+                    "key_source": ks,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "estimated_tokens": params["p_estimated_tokens"],
+                    "reserved_minor": params["p_reserved_minor"],
+                    "cost_minor": 0,
+                    "status": "reserved",
+                    "created_at": "2099-01-01T00:00:00+00:00",
+                }
+            )
+            res.data = {"allowed": True, "billing_mode": b["billing_mode"]}
+            return res
+
+        if fn_name == "billing_settle_usage":
+            ev = next((e for e in self.store["usage_events"] if e["request_id"] == params["p_request_id"]), None)
+            if not ev or ev["status"] != "reserved":
+                res.data = {"settled": False, "reason": "already_finalized"}
+                return res
+            b = next(x for x in self.store["tenant_billing"] if x["tenant_id"] == ev["tenant_id"])
+            if ev["key_source"] in ("platform", "platform_fallback"):
+                if b["free_quota_used"] < b["free_quota_total"] and (
+                    b["billing_mode"] == "free_trial" or ev["key_source"] == "platform_fallback"
+                ):
+                    if params.get("p_consume_trial_unit", True):
+                        b["free_quota_used"] += 1
+                elif params["p_cost_minor"] > 0:
+                    new_bal = max(b["credits_balance_minor"] - params["p_cost_minor"], 0)
+                    delta = -(b["credits_balance_minor"] - new_bal)
+                    b["credits_balance_minor"] = new_bal
+                    self.store["credit_ledger"].append(
+                        {
+                            "tenant_id": ev["tenant_id"],
+                            "entry_type": "usage",
+                            "amount_minor": delta,
+                            "balance_after_minor": new_bal,
+                            "reference": params["p_request_id"],
+                        }
+                    )
+            ev["input_tokens"] = params["p_input_tokens"]
+            ev["output_tokens"] = params["p_output_tokens"]
+            ev["cost_minor"] = params["p_cost_minor"]
+            ev["status"] = "settled"
+            res.data = {"settled": True}
+            return res
+
+        if fn_name == "billing_release_usage":
+            ev = next((e for e in self.store["usage_events"] if e["request_id"] == params["p_request_id"]), None)
+            if not ev or ev["status"] != "reserved":
+                res.data = {"released": False}
+                return res
+            ev["status"] = params["p_final_status"]
+            ev["cost_minor"] = 0
+            res.data = {"released": True, "status": params["p_final_status"]}
+            return res
+
+        if fn_name == "billing_consume_solo_quota":
+            uid = params["p_user_id"]
+            s = next((x for x in self.store["solo_usage"] if x["user_id"] == uid), None)
+            if s is None:
+                s = {"user_id": uid, "free_quota_total": params["p_default_quota"], "free_quota_used": 0}
+                self.store["solo_usage"].append(s)
+            if s["free_quota_used"] >= s["free_quota_total"]:
+                res.data = {"allowed": False, "used": s["free_quota_used"], "total": s["free_quota_total"]}
+                return res
+            s["free_quota_used"] += 1
+            res.data = {"allowed": True, "used": s["free_quota_used"], "total": s["free_quota_total"]}
+            return res
+
+        res.data = {}
+        return res
+
+
+class Milestone2BillingTests(unittest.TestCase):
+    def test_integer_model_pricing_and_zero_token_honesty(self):
+        pricing = {"input_price_per_1k_minor": 6, "output_price_per_1k_minor": 8, "margin_bps": 2000}
+        self.assertEqual(calculate_token_cost_minor(0, 0, pricing), 0)
+        # 1000 in (6) + 1000 out (8) = 14 base; +20% (2000 bps) ceil = 3 -> 17
+        self.assertEqual(calculate_token_cost_minor(1000, 1000, pricing), 17)
+
+    def test_byok_bypasses_platform_credits_and_survives_kill_switch(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-byok",
+                "billing_mode": "own_key",
+                "free_quota_total": 50,
+                "free_quota_used": 50,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        master_key = Fernet.generate_key().decode()
+        good_adapter = MagicMock()
+        good_adapter.provider_id = "openai"
+        good_adapter.validate_key.return_value = (True, "ok")
+
+        with patch.dict(
+            os.environ,
+            {"AI_KEY_MASTER_KEY": master_key, "PLATFORM_AI_KILL_SWITCH": "1", "GROQ_API_KEY": ""},
+            clear=False,
+        ):
+            set_tenant_ai_key(
+                "t-byok",
+                user_id="u-adm",
+                is_admin=True,
+                provider="openai",
+                api_key="sk-byok-secret-1122",
+                service_client_factory=lambda: svc,
+                adapter_resolver=lambda _p: good_adapter,
+            )
+            tok = set_ai_request_context(tenant_id="t-byok", user_id="u-adm", workspace_scope="tenant")
+            try:
+                with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                    "services.ai_key_service.create_service_client", return_value=svc
+                ), patch(
+                    "services.ai_providers.OpenAICompatibleAdapter.chat_completion",
+                    return_value=ProviderResponse('{"sql":"SELECT 1"}', 100, 50, "gpt-4o-mini", "openai"),
+                ):
+                    out = invoke_ai_chat("sys", "user")
+                    self.assertEqual(out, '{"sql":"SELECT 1"}')
+            finally:
+                reset_ai_request_context(tok)
+
+        self.assertEqual(len(svc.store["usage_events"]), 1)
+        self.assertEqual(svc.store["usage_events"][0]["key_source"], "tenant")
+        self.assertEqual(svc.store["usage_events"][0]["cost_minor"], 0)
+        self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 50)
+        self.assertEqual(svc.store["tenant_billing"][0]["credits_balance_minor"], 0)
+
+    def test_free_trial_question_level_allowance_and_exhaustion_block(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-ft",
+                "billing_mode": "free_trial",
+                "free_quota_total": 1,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_platform_12345678", "PLATFORM_AI_KILL_SWITCH": "0"}, clear=False):
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.create_service_client", return_value=svc
+            ), patch(
+                "services.ai_gateway.GroqAdapter.chat_completion",
+                return_value=ProviderResponse('{"sql":"SELECT 1"}', 120, 40, "llama-3.3-70b-versatile", "groq"),
+            ):
+                # One user question with TWO internal AI calls consumes only 1 trial unit
+                tok1 = set_ai_request_context(tenant_id="t-ft", user_id="u-1", workspace_scope="tenant")
+                try:
+                    invoke_ai_chat("sys", "q1-sql")
+                    invoke_ai_chat("sys", "q1-translate")
+                finally:
+                    reset_ai_request_context(tok1)
+                self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 1)
+                self.assertEqual(len(svc.store["usage_events"]), 2)
+
+                # Second question is blocked before calling Groq
+                tok2 = set_ai_request_context(tenant_id="t-ft", user_id="u-1", workspace_scope="tenant")
+                try:
+                    with self.assertRaises(BillingBlockedError) as ctx:
+                        invoke_ai_chat("sys", "q2")
+                    self.assertEqual(ctx.exception.code, "free_quota_exhausted")
+                finally:
+                    reset_ai_request_context(tok2)
+
+    def test_credits_deduction_insufficient_balance_and_reconciliation_mismatch(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-cr",
+                "billing_mode": "credits",
+                "free_quota_total": 0,
+                "free_quota_used": 0,
+                "credits_balance_minor": 100,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        svc.store["credit_ledger"].append(
+            {"tenant_id": "t-cr", "entry_type": "topup", "amount_minor": 100, "balance_after_minor": 100}
+        )
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_platform_12345678", "PLATFORM_AI_KILL_SWITCH": "0"}, clear=False):
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.create_service_client", return_value=svc
+            ), patch(
+                "services.ai_gateway.GroqAdapter.chat_completion",
+                return_value=ProviderResponse('{"sql":"SELECT 1"}', 1000, 1000, "llama-3.3-70b-versatile", "groq"),
+            ):
+                tok = set_ai_request_context(tenant_id="t-cr", user_id="u-1", workspace_scope="tenant")
+                try:
+                    invoke_ai_chat("sys", "q1")
+                finally:
+                    reset_ai_request_context(tok)
+
+        # 100 - 17 = 83
+        self.assertEqual(svc.store["tenant_billing"][0]["credits_balance_minor"], 83)
+        rec_ok = reconcile_tenant_credit_balance("t-cr", is_admin=True, service_client_factory=lambda: svc)
+        self.assertTrue(rec_ok["matched"])
+
+        # Deliberate mismatch is detected and reported, never silently fixed
+        svc.store["tenant_billing"][0]["credits_balance_minor"] = 999
+        rec_bad = reconcile_tenant_credit_balance("t-cr", is_admin=True, service_client_factory=lambda: svc)
+        self.assertFalse(rec_bad["matched"])
+        self.assertEqual(rec_bad["discrepancy_minor"], 999 - 83)
+        self.assertEqual(svc.store["tenant_billing"][0]["credits_balance_minor"], 999)
+
+    def test_provider_failure_classification_and_no_charge_release(self):
+        self.assertEqual(classify_provider_failure(ProviderCallError("connection_refused", "refused")), "released")
+        self.assertEqual(classify_provider_failure(ProviderCallError("auth_error", "rejected")), "failed")
+        self.assertEqual(classify_provider_failure(ProviderCallError("timeout", "timed out")), "uncertain")
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-fail",
+                "billing_mode": "credits",
+                "free_quota_total": 0,
+                "free_quota_used": 0,
+                "credits_balance_minor": 500,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_platform_12345678", "PLATFORM_AI_KILL_SWITCH": "0"}, clear=False):
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.create_service_client", return_value=svc
+            ), patch(
+                "services.ai_gateway.GroqAdapter.chat_completion",
+                side_effect=ProviderCallError("timeout", "The AI provider request timed out."),
+            ):
+                tok = set_ai_request_context(tenant_id="t-fail", user_id="u-1", workspace_scope="tenant")
+                try:
+                    with self.assertRaises(RuntimeError):
+                        invoke_ai_chat("sys", "q1")
+                finally:
+                    reset_ai_request_context(tok)
+
+        self.assertEqual(svc.store["usage_events"][0]["status"], "uncertain")
+        self.assertEqual(svc.store["usage_events"][0]["cost_minor"], 0)
+        self.assertEqual(svc.store["tenant_billing"][0]["credits_balance_minor"], 500)
+
+    def test_kill_switch_solo_25_limit_and_monthly_alerts(self):
+        svc = _FakeBillingServiceClient()
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_platform_12345678", "PLATFORM_AI_KILL_SWITCH": "1"}, clear=False):
+            with patch("services.billing_service.create_service_client", return_value=svc):
+                tok = set_ai_request_context(workspace_scope="public_demo")
+                try:
+                    with self.assertRaises(BillingBlockedError) as ctx:
+                        invoke_ai_chat("sys", "q")
+                    self.assertEqual(ctx.exception.code, "kill_switch")
+                finally:
+                    reset_ai_request_context(tok)
+
+        # Solo user hits 25-query cap
+        svc.store["solo_usage"].append({"user_id": "u-solo", "free_quota_total": 25, "free_quota_used": 25})
+        with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_platform_12345678", "PLATFORM_AI_KILL_SWITCH": "0"}, clear=False):
+            with patch("services.billing_service.create_service_client", return_value=svc):
+                tok = set_ai_request_context(user_id="u-solo", workspace_scope="solo")
+                try:
+                    with self.assertRaises(BillingBlockedError) as ctx:
+                        invoke_ai_chat("sys", "q")
+                    self.assertEqual(ctx.exception.code, "solo_quota_exhausted")
+                    self.assertIn("Create or join a company to continue.", ctx.exception.safe_message)
+                finally:
+                    reset_ai_request_context(tok)
+
+    def test_billing_rbac_mode_switch_preserves_history_and_hides_costs_from_non_admin(self):
+        import web_app
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-rbac",
+                "billing_mode": "free_trial",
+                "free_quota_total": 50,
+                "free_quota_used": 12,
+                "credits_balance_minor": 900,
+                "monthly_spend_limit_minor": 1000,
+                "allow_platform_fallback": False,
+            }
+        )
+        svc.store["usage_events"].append(
+            {
+                "request_id": "r-hist",
+                "tenant_id": "t-rbac",
+                "user_id": "u-1",
+                "key_source": "platform",
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "cost_minor": 10,
+                "status": "settled",
+            }
+        )
+
+        # Non-admin sees read-only quota only, never credits_balance_minor or total_cost_minor
+        non_admin = get_tenant_billing_summary("t-rbac", is_admin=False, service_client_factory=lambda: svc)
+        self.assertEqual(non_admin["free_quota_remaining"], 38)
+        self.assertNotIn("credits_balance_minor", non_admin)
+        self.assertNotIn("total_cost_minor", non_admin)
+
+        with self.assertRaises(BillingAccessError):
+            update_tenant_billing_settings("t-rbac", user_id="u-s", is_admin=False, billing_mode="credits", service_client_factory=lambda: svc)
+
+        # Admin switching mode preserves historical usage_events and writes audit log
+        updated = update_tenant_billing_settings(
+            "t-rbac",
+            user_id="u-adm",
+            user_email="adm@acme.test",
+            is_admin=True,
+            billing_mode="credits",
+            service_client_factory=lambda: svc,
+        )
+        self.assertEqual(updated["billing_mode"], "credits")
+        self.assertEqual(len(svc.store["usage_events"]), 1)
+        self.assertIn("billing_mode_changed", json.dumps(svc.store["auth_audit_logs"]))
+
+        # HTTP endpoint enforces 403 for non-admin PUT /api/tenant/billing
+        sales_user = AuthenticatedUser("u-s", "s@acme.test", "Sales", "user", True, True, "tok", "")
+        sales_ctx = TenantContext("t-rbac", "Acme", "acme", "r-s", "Sales", False, False, True, True)
+
+        async def _recv():
+            return {"type": "http.request", "body": b'{"billing_mode":"credits"}', "more_body": False}
+
+        req = Request({"type": "http", "method": "PUT", "path": "/api/tenant/billing", "headers": [(b"x-requested-with", b"fetch")], "query_string": b"", "client": ("127.0.0.1", 1)}, _recv)
+        with patch("web_app._require_verified_user", return_value=sales_user), patch("web_app._resolve_tenant_ctx", return_value=sales_ctx):
+            resp = _run_coro(web_app.api_tenant_billing_update(req))
+            self.assertEqual(resp.status_code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

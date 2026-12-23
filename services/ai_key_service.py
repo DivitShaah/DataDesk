@@ -167,6 +167,13 @@ def set_tenant_ai_key(
         detail=f"provider={adapter.provider_id} last4={last4} key_version={key_version}",
         service_client_factory=service_client_factory,
     )
+    try:
+        svc.table("tenant_billing").upsert(
+            {"tenant_id": tenant_id, "billing_mode": "own_key"},
+            on_conflict="tenant_id",
+        ).execute()
+    except Exception:
+        pass
 
     return _masked_key_payload(row)
 
@@ -215,6 +222,13 @@ def delete_tenant_ai_key(
             detail=f"provider={first.get('provider', '')} last4={first.get('last4', '')}",
             service_client_factory=service_client_factory,
         )
+        try:
+            b_res = svc.table("tenant_billing").select("billing_mode,credits_balance_minor").eq("tenant_id", tenant_id).limit(1).execute()
+            if b_res.data and b_res.data[0].get("billing_mode") == "own_key":
+                next_mode = "credits" if int(b_res.data[0].get("credits_balance_minor") or 0) > 0 else "free_trial"
+                svc.table("tenant_billing").update({"billing_mode": next_mode}).eq("tenant_id", tenant_id).execute()
+        except Exception:
+            pass
     return _masked_key_payload(None)
 
 

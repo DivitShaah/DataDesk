@@ -529,3 +529,18 @@ Add a dated row here when making a project change. Note the files affected, why 
   - `billing_reserve_usage`, `billing_settle_usage`, `billing_release_usage`, `billing_apply_credit_entry` — lock `tenant_billing ... FOR UPDATE`, account for in-flight `'reserved'` rows, validate all arguments (`ERRCODE = '22023'`), and keep `credit_ledger` and `credits_balance_minor` consistent.
 - **Environment variables:** `AI_KEY_MASTER_KEY` (required for BYOK encryption, optional `AI_KEY_MASTER_KEY_V2`..`V9` for rotation), `GROQ_API_KEY`, `ENABLE_GEMINI_FALLBACK` (`0` by default), `GEMINI_API_KEY`, `TEST_BILLING_PG_DSN` (isolated test PostgreSQL only).
 - **Remaining steps (Milestone 2+ & Deployment):** Review and apply `migrations/005_ai_provider_billing.sql`, run `tests/test_billing_concurrency_pg.py` against an isolated PostgreSQL test DB, set `AI_KEY_MASTER_KEY` on Render, and wire Milestone 2 metering/quota enforcement in `invoke_ai_chat()`.
+
+---
+
+## Milestone 2 — Billing, Usage Metering & Enforcement (`services/billing_service.py`)
+
+- **Billing Modes (`tenant_billing.billing_mode`):**
+  - `own_key` (BYOK): Decrypts the tenant's active key, calls their `AIProviderAdapter`, records `key_source = 'tenant'` with `cost_minor = 0`, and consumes zero platform allowance or credits (also unaffected by `PLATFORM_AI_KILL_SWITCH` or `global_daily_cap_minor`).
+  - `free_trial`: Platform `GroqAdapter` (default) up to `free_quota_total` (`50` per tenant default). One user question consumes **1** trial unit across internal calls (`p_consume_trial_unit`) while recording every actual provider call in `usage_events`.
+  - `credits`: Pay-as-you-go prepaid balance (`credits_balance_minor`) deducted in minor units using integer arithmetic (`calculate_token_cost_minor` against `model_pricing`).
+- **Platform & Solo/Demo Controls:**
+  - `platform_kill_switch` (`PLATFORM_AI_KILL_SWITCH=1` or `platform_limits`), `global_daily_cap_minor`, `uncertain_daily_cap_per_tenant`, per-tenant rate limit (`SlidingWindowRateLimiter`, 30 req/60s), `max_prompt_chars`, `max_output_tokens`, `monthly_spend_limit_minor` (blocks at 100%, creates `usage_alerts` at 50/80/100%), `public_demo_daily_cap`, and `solo_usage` (`25` free queries per `user_id` via `billing_consume_solo_quota`, showing `"Create or join a company to continue."` when exhausted).
+- **Failure Classification & Reconciliation:**
+  - `connection_refused` -> `released` (0 charge); `auth_error`/`bad_request`/`rate_limit`/`quota_exhausted`/`server_error` -> `failed` (0 charge); `timeout`/`unknown` -> `uncertain` (0 charge to tenant; estimated `reserved_minor` kept for global cap & operator reconciliation).
+  - `reconcile_tenant_credit_balance()` compares `tenant_billing.credits_balance_minor` against `SUM(credit_ledger.amount_minor)` and reports any mismatch without silently modifying balances.
+- **Endpoints & UI:** `GET /api/tenant/billing` (full summary for Company Admin, read-only quota line for members/solo), `PUT /api/tenant/billing` (admin-only `billing_mode`, `monthly_spend_limit_minor`, `allow_platform_fallback`), and the **Billing Mode & Usage** controls in [web/workspace.html](file:///c:/Users/Divit%20Shah/nl2sql/web/workspace.html).

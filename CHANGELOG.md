@@ -180,6 +180,15 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
+## 2026-12-23 — Milestone 2: Billing, Usage Metering & Enforcement (Branch `feature/ai-provider-billing`)
+- **Status:** Implemented (Milestone 2); Unit/Enforcement Tests Passed; Live PG Concurrency Tests Skipped (no isolated test DB); Migration `005` Unapplied
+- **What was done:**
+  - **Centralized Metering (`services/billing_service.py`, `services/ai_gateway.py`):** Implemented `own_key`, `free_trial`, and `credits` enforcement, question-level trial unit tracking (`p_consume_trial_unit`), integer `model_pricing` math, `platform_kill_switch`, `global_daily_cap_minor`, `monthly_spend_limit_minor` + 50/80/100% `usage_alerts`, per-tenant rate limit, `public_demo_daily_cap`, `solo_usage` 25-query RPC (`billing_consume_solo_quota`), failure classification (`released`/`failed`/`uncertain`), and `reconcile_tenant_credit_balance()`.
+  - **Endpoints & UI (`web_app.py`, `web/workspace.html`):** Added `GET/PUT /api/tenant/billing`, wired `set_ai_request_context()` + `BillingBlockedError` handling on query routes, and added **Billing Mode & Usage** controls + live status pill in `web/workspace.html`.
+  - **Tests & Docs:** Added `tests/test_billing_enforcement.py` (`7` tests) and updated `docs/TECHNICAL.md` and `docs/TESTING.md`.
+
+---
+
 ## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.
