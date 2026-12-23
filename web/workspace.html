@@ -120,7 +120,25 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .tbl-schema-col{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;color:#d4d4d8;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
 @media (max-width:640px){.tbl-pop-body{grid-template-columns:1fr;height:auto}.tbl-pop-list{max-height:180px}.tbl-schema-pane{border-left:none;border-top:1px solid rgba(255,255,255,.08);max-height:140px}}
 .rbac-split{display:grid;grid-template-columns:34% 1fr;gap:16px;align-items:start}
-@media (max-width:860px){.rbac-split{grid-template-columns:1fr}}
+.ai-split{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start;margin-top:14px}
+.ai-mode-cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.ai-mode-card{text-align:left;padding:12px 14px;border-radius:10px;border:1px solid var(--border-soft);background:rgba(255,255,255,0.02);color:var(--text);cursor:pointer;transition:border-color .15s,background .15s}
+.ai-mode-card:hover{border-color:rgba(255,255,255,0.28)}
+.ai-mode-card.active{border-color:rgba(255,255,255,0.65);background:rgba(255,255,255,0.06)}
+.ai-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.ai-chip{padding:6px 11px;border-radius:999px;border:1px solid var(--border-soft);background:rgba(255,255,255,0.03);color:var(--muted);font-size:12px;cursor:pointer;transition:all .15s}
+.ai-chip:hover{border-color:rgba(255,255,255,0.3);color:#fff}
+.ai-chip.active{border-color:rgba(255,255,255,0.75);background:#fff;color:#0a0a0b;font-weight:500}
+.ai-quota-track{height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin:8px 0 12px}
+.ai-quota-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#10b981,#34d399);transition:width .25s ease}
+.ai-stat-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.ai-stat-tile{padding:10px 12px;border-radius:8px;border:1px solid var(--border-soft);background:rgba(255,255,255,0.02)}
+.ai-switch{position:relative;display:inline-flex;align-items:center;gap:10px;cursor:pointer;font-size:13px}
+.ai-switch input{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:rgba(255,255,255,0.14);border:1px solid var(--border-soft);position:relative;cursor:pointer;transition:background .15s;flex-shrink:0}
+.ai-switch input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+.ai-switch input:checked{background:#10b981;border-color:#10b981}
+.ai-switch input:checked::after{transform:translateX(16px)}
+@media (max-width:860px){.rbac-split,.ai-split{grid-template-columns:1fr}}
 .rbac-roles-stack{display:flex;flex-direction:column;gap:8px;margin-top:10px}
 .rbac-role-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,.02);cursor:pointer;transition:background .15s,border-color .15s}
 .rbac-role-row:hover,.rbac-role-row.active{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.34)}
@@ -511,109 +529,132 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           </div>
 
           <div id="rbac-subtab-ai" class="hidden">
-          <div class="panel" id="rbac-ai-key-panel" style="margin-top:14px">
-            <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-              <div>
-                <strong>AI &amp; Usage</strong>
-                <div class="muted" style="font-size:12.5px">Choose whether your team uses DataDesk's platform AI or your own encrypted API key.</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="muted" id="ai-billing-summary-line" style="font-size:12px">Loading...</span>
-                <span class="muted" id="ai-key-mode-badge" style="font-size:12px;border:1px solid var(--border);border-radius:999px;padding:3px 10px">Platform Key (Groq)</span>
-              </div>
-            </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
-              <button type="button" id="ai-mode-tab-platform" class="btn btn-ghost btn-sm" style="justify-content:center">Platform Key (Free Trial / Credits)</button>
-              <button type="button" id="ai-mode-tab-byok" class="btn btn-ghost btn-sm" style="justify-content:center">Use Your Own API Key (BYOK)</button>
-            </div>
-            <div id="ai-key-current-info" class="muted" style="font-size:12.5px;margin-bottom:10px"></div>
-            <div id="ai-platform-pane" class="hidden" style="margin-bottom:10px">
-              <div class="row-between" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
-                <div style="flex:1;min-width:220px">
-                  <label class="field-label" for="ai-billing-mode">Platform Billing Mode</label>
-                  <select id="ai-billing-mode">
-                    <option value="free_trial">Free Trial (Platform Key)</option>
-                    <option value="credits">Pay-As-You-Go Credits (Platform Key)</option>
-                    <option value="own_key">Own API Key (BYOK)</option>
-                  </select>
-                </div>
-                <button type="button" id="ai-billing-save-btn" class="btn btn-solid btn-sm">Save Billing Mode</button>
-              </div>
-              <div id="ai-billing-fb" style="margin-top:8px"></div>
-            </div>
-            <div id="ai-byok-pane">
-              <div class="grid-2" style="margin-bottom:10px">
+          <div class="ai-split">
+            <div class="panel" id="rbac-ai-key-panel">
+              <div class="row-between" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
                 <div>
-                  <label class="field-label" for="ai-key-provider">AI Provider</label>
-                  <select id="ai-key-provider"></select>
+                  <strong>AI Provider &amp; Key</strong>
+                  <div class="muted" style="font-size:12.5px">Use DataDesk's platform AI or your own encrypted API key.</div>
                 </div>
-                <div>
+                <span class="muted" id="ai-key-mode-badge" style="font-size:11.5px;border:1px solid var(--border);border-radius:999px;padding:3px 10px">Platform Key (Groq)</span>
+              </div>
+              <div class="ai-mode-cards">
+                <button type="button" id="ai-mode-tab-platform" class="ai-mode-card">
+                  <div style="font-size:13px;font-weight:500">Platform AI</div>
+                  <div class="muted" style="font-size:11.5px;margin-top:2px">Free Trial or Credits (Groq)</div>
+                </button>
+                <button type="button" id="ai-mode-tab-byok" class="ai-mode-card">
+                  <div style="font-size:13px;font-weight:500">Bring Your Own Key</div>
+                  <div class="muted" style="font-size:11.5px;margin-top:2px">OpenAI, Claude, Gemini &amp; more</div>
+                </button>
+              </div>
+              <div id="ai-key-current-info" class="muted" style="font-size:12px;margin-bottom:10px"></div>
+              <div id="ai-platform-pane" class="hidden" style="margin-bottom:10px">
+                <div class="row-between" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+                  <div style="flex:1;min-width:200px">
+                    <label class="field-label" for="ai-billing-mode">Platform Billing Mode</label>
+                    <select id="ai-billing-mode">
+                      <option value="free_trial">Free Trial (Platform Key)</option>
+                      <option value="credits">Pay-As-You-Go Credits (Platform Key)</option>
+                      <option value="own_key">Own API Key (BYOK)</option>
+                    </select>
+                  </div>
+                  <button type="button" id="ai-billing-save-btn" class="btn btn-solid btn-sm">Save Billing Mode</button>
+                </div>
+                <div id="ai-billing-fb" style="margin-top:8px"></div>
+              </div>
+              <div id="ai-byok-pane">
+                <label class="field-label">Select AI Provider</label>
+                <div id="ai-provider-chips" class="ai-chips"></div>
+                <select id="ai-key-provider" class="hidden"></select>
+                <div style="margin-bottom:10px">
                   <label class="field-label" for="ai-key-secret">API Key (encrypted at rest)</label>
                   <input type="password" id="ai-key-secret" autocomplete="off" placeholder="Paste your provider API key...">
                 </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <button type="button" id="ai-key-save-btn" class="btn btn-solid btn-sm">Validate &amp; Save Key</button>
+                  <button type="button" id="ai-key-delete-btn" class="btn btn-ghost btn-sm hidden">Revoke Key</button>
+                  <span class="muted" style="font-size:11.5px">Auto-switches to Own Key mode.</span>
+                </div>
+                <div id="ai-key-fb" style="margin-top:10px"></div>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-                <button type="button" id="ai-key-save-btn" class="btn btn-solid btn-sm">Validate &amp; Save Key</button>
-                <button type="button" id="ai-key-delete-btn" class="btn btn-ghost btn-sm hidden">Revoke Key</button>
-                <span class="muted" style="font-size:12px">Automatically switches your company to Own Key mode.</span>
-              </div>
-              <div id="ai-key-fb" style="margin-top:10px"></div>
+              <details style="border-top:1px solid var(--border-soft);margin-top:14px;padding-top:10px">
+                <summary class="row-between" style="cursor:pointer;list-style:none;font-size:12px">
+                  <span>&#9656; Advanced Model &amp; Fallback Options</span>
+                  <span class="muted" style="font-size:11px">Model override, spend cap, fallback</span>
+                </summary>
+                <div class="grid-2" style="margin-top:10px;margin-bottom:10px">
+                  <div>
+                    <label class="field-label" for="ai-key-model">Model Override (optional)</label>
+                    <input type="text" id="ai-key-model" placeholder="Uses provider default if blank">
+                  </div>
+                  <div>
+                    <label class="field-label" for="ai-billing-limit">Monthly Spend Limit (minor units)</label>
+                    <input type="number" id="ai-billing-limit" min="0" placeholder="No limit">
+                  </div>
+                </div>
+                <div id="ai-key-base-url-wrap" class="hidden" style="margin-bottom:10px">
+                  <label class="field-label" for="ai-key-base-url">Custom Endpoint (https://)</label>
+                  <input type="url" id="ai-key-base-url" placeholder="https://api.example.com/v1">
+                </div>
+                <div class="row-between" style="flex-wrap:wrap;gap:8px">
+                  <label class="check-item" style="font-size:12px"><input type="checkbox" id="ai-billing-fallback"><span>Allow platform fallback if own key fails</span></label>
+                  <button type="button" id="ai-billing-adv-save-btn" class="btn btn-ghost btn-sm">Save Advanced</button>
+                </div>
+              </details>
             </div>
-            <details style="border-top:1px solid var(--border-soft);margin-top:12px;padding-top:10px">
-              <summary class="row-between" style="cursor:pointer;list-style:none;font-size:12.5px">
-                <span>&#9656; Advanced Billing &amp; Model Options</span>
-                <span class="muted" style="font-size:11.5px">Model override, spend limit, platform fallback</span>
-              </summary>
-              <div class="grid-2" style="margin-top:10px;margin-bottom:10px">
-                <div>
-                  <label class="field-label" for="ai-key-model">Model Override (optional)</label>
-                  <input type="text" id="ai-key-model" placeholder="Uses provider default if blank">
-                </div>
-                <div>
-                  <label class="field-label" for="ai-billing-limit">Monthly Spend Limit (minor units, optional)</label>
-                  <input type="number" id="ai-billing-limit" min="0" placeholder="No limit">
-                </div>
-              </div>
-              <div id="ai-key-base-url-wrap" class="hidden" style="margin-bottom:10px">
-                <label class="field-label" for="ai-key-base-url">Custom Endpoint (https://)</label>
-                <input type="url" id="ai-key-base-url" placeholder="https://api.example.com/v1">
-              </div>
-              <div class="row-between" style="flex-wrap:wrap;gap:8px">
-                <label class="check-item" style="font-size:12.5px"><input type="checkbox" id="ai-billing-fallback"><span>Allow platform fallback if own key fails</span></label>
-                <button type="button" id="ai-billing-adv-save-btn" class="btn btn-ghost btn-sm">Save Advanced Billing</button>
-              </div>
-            </details>
-          </div>
 
-          <div class="panel" id="rbac-agent-panel" style="margin-top:14px">
-            <div class="row-between" style="margin-bottom:8px">
-              <strong>Query Verification</strong>
-              <span class="muted" style="font-size:12px">Off by default</span>
-            </div>
-            <label class="check-item" style="font-size:13px"><input type="checkbox" id="ai-agent-enabled"><span>Verify complex queries before running</span></label>
-            <div class="muted" style="font-size:12px;margin:4px 0 10px 22px">Double-checks complex multi-table questions before executing. Slightly slower and uses more tokens.</div>
-            <details style="border-top:1px solid var(--border-soft);padding-top:10px;margin-bottom:10px">
-              <summary class="row-between" style="cursor:pointer;list-style:none;font-size:12.5px">
-                <span>&#9656; Advanced Agent Limits</span>
-                <span class="muted" style="font-size:11.5px">Token budget, review attempts, tool calls</span>
-              </summary>
-              <div class="grid-3" style="margin-top:10px">
-                <div>
-                  <label class="field-label" for="ai-agent-budget">Token Budget / Question</label>
-                  <input type="number" id="ai-agent-budget" min="500" value="8000">
+            <div class="panel" id="rbac-agent-panel">
+              <div class="row-between" style="margin-bottom:8px">
+                <strong>Usage &amp; Verification</strong>
+                <span class="muted" id="ai-billing-summary-line" style="font-size:11.5px">Loading...</span>
+              </div>
+              <div class="row-between" style="font-size:12px">
+                <span class="muted">Free Allowance Remaining</span>
+                <strong id="ai-quota-bar-label">50 / 50</strong>
+              </div>
+              <div class="ai-quota-track"><div id="ai-quota-fill" class="ai-quota-fill" style="width:100%"></div></div>
+              <div class="ai-stat-tiles">
+                <div class="ai-stat-tile">
+                  <div class="muted" style="font-size:11px">Credits Balance</div>
+                  <div id="ai-stat-credits" style="font-size:15px;font-weight:600;margin-top:2px">0</div>
                 </div>
-                <div>
-                  <label class="field-label" for="ai-agent-attempts">Review Attempts (0–2)</label>
-                  <input type="number" id="ai-agent-attempts" min="0" max="2" value="2">
-                </div>
-                <div>
-                  <label class="field-label" for="ai-agent-tools">Max Tool Calls (1–6)</label>
-                  <input type="number" id="ai-agent-tools" min="1" max="6" value="6">
+                <div class="ai-stat-tile">
+                  <div class="muted" style="font-size:11px">Settled Queries</div>
+                  <div id="ai-stat-queries" style="font-size:15px;font-weight:600;margin-top:2px">0</div>
                 </div>
               </div>
-            </details>
-            <button type="button" id="ai-agent-save-btn" class="btn btn-ghost btn-sm">Save Verification Settings</button>
-            <div id="ai-agent-fb" style="margin-top:8px"></div>
+              <div style="border-top:1px solid var(--border-soft);padding-top:12px">
+                <div class="row-between" style="margin-bottom:8px">
+                  <strong style="font-size:13.5px">Query Verification</strong>
+                  <span class="muted" style="font-size:11.5px">Off by default</span>
+                </div>
+                <label class="ai-switch"><input type="checkbox" id="ai-agent-enabled"><span>Verify complex queries before running</span></label>
+                <div class="muted" style="font-size:12px;margin:6px 0 10px">Double-checks complex multi-table questions before executing.</div>
+                <details style="border-top:1px solid var(--border-soft);padding-top:10px;margin-bottom:10px">
+                  <summary class="row-between" style="cursor:pointer;list-style:none;font-size:12px">
+                    <span>&#9656; Advanced Agent Limits</span>
+                    <span class="muted" style="font-size:11px">Budget, attempts, tool calls</span>
+                  </summary>
+                  <div class="grid-3" style="margin-top:10px">
+                    <div>
+                      <label class="field-label" for="ai-agent-budget">Token Budget</label>
+                      <input type="number" id="ai-agent-budget" min="500" value="8000">
+                    </div>
+                    <div>
+                      <label class="field-label" for="ai-agent-attempts">Attempts (0–2)</label>
+                      <input type="number" id="ai-agent-attempts" min="0" max="2" value="2">
+                    </div>
+                    <div>
+                      <label class="field-label" for="ai-agent-tools">Tool Calls (1–6)</label>
+                      <input type="number" id="ai-agent-tools" min="1" max="6" value="6">
+                    </div>
+                  </div>
+                </details>
+                <button type="button" id="ai-agent-save-btn" class="btn btn-ghost btn-sm">Save Verification Settings</button>
+                <div id="ai-agent-fb" style="margin-top:8px"></div>
+              </div>
+            </div>
           </div>
           </div>
 
@@ -2661,8 +2702,24 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var bPane = document.getElementById("ai-byok-pane");
     if(pPane) pPane.classList.toggle("hidden", isByok);
     if(bPane) bPane.classList.toggle("hidden", !isByok);
-    if(pTab) pTab.style.borderColor = isByok ? "" : "rgba(255,255,255,0.55)";
-    if(bTab) bTab.style.borderColor = isByok ? "rgba(255,255,255,0.55)" : "";
+    if(pTab) pTab.classList.toggle("active", !isByok);
+    if(bTab) bTab.classList.toggle("active", isByok);
+  }
+  function _renderAiProviderChips(){
+    var sel = document.getElementById("ai-key-provider");
+    var box = document.getElementById("ai-provider-chips");
+    if(!sel || !box) return;
+    box.innerHTML = _aiProvidersCache.map(function(p){
+      var act = (p.provider === sel.value) ? " active" : "";
+      return '<button type="button" class="ai-chip'+act+'" data-ai-prov="'+esc(p.provider)+'">'+esc(p.display_name)+'</button>';
+    }).join("");
+    box.querySelectorAll("[data-ai-prov]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        sel.value = btn.dataset.aiProv;
+        _renderAiProviderChips();
+        _syncAiBaseUrlVisibility();
+      });
+    });
   }
   var aiTabPlatform = document.getElementById("ai-mode-tab-platform");
   var aiTabByok = document.getElementById("ai-mode-tab-byok");
@@ -2686,6 +2743,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         provSel.innerHTML = _aiProvidersCache.map(function(p){
           return '<option value="'+esc(p.provider)+'">'+esc(p.display_name)+' ('+esc(p.default_model)+')</option>';
         }).join("");
+        _renderAiProviderChips();
       }
     }
     var kr = await api("/api/tenant/ai-key");
@@ -2696,7 +2754,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       if(kr.data.has_key){
         if(badge) badge.textContent = "Own API Key (" + (kr.data.provider || "") + ")";
         if(info) info.textContent = "Active key: " + (kr.data.provider || "") + " " + (kr.data.masked_key || "") + (kr.data.model_override ? (" · Model: " + kr.data.model_override) : "");
-        if(kr.data.provider) provSel.value = kr.data.provider;
+        if(kr.data.provider){ provSel.value = kr.data.provider; _renderAiProviderChips(); }
         if(delBtn) delBtn.classList.remove("hidden");
       } else {
         if(badge) badge.textContent = "Platform Key (Groq)";
@@ -2718,10 +2776,18 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       if(limEl) limEl.value = (b.monthly_spend_limit_minor != null ? String(b.monthly_spend_limit_minor) : "");
       if(fbEl) fbEl.checked = !!b.allow_platform_fallback;
       if(sumEl){
-        sumEl.textContent = "Free: " + (b.free_quota_remaining || 0) + "/" + (b.free_quota_total || 0) +
-          " · Credits: " + (b.credits_balance_minor || 0) +
-          " · Queries: " + (b.total_queries || 0);
+        sumEl.textContent = (b.billing_mode === "own_key" ? "BYOK Active" : (b.billing_mode === "credits" ? "Credits Mode" : "Free Trial"));
       }
+      var rem = Number(b.free_quota_remaining || 0);
+      var tot = Math.max(Number(b.free_quota_total || 50), 1);
+      var qLbl = document.getElementById("ai-quota-bar-label");
+      var qFill = document.getElementById("ai-quota-fill");
+      var stCred = document.getElementById("ai-stat-credits");
+      var stQ = document.getElementById("ai-stat-queries");
+      if(qLbl) qLbl.textContent = rem + " / " + (b.free_quota_total || 0);
+      if(qFill) qFill.style.width = Math.max(0, Math.min(100, Math.round((rem / tot) * 100))) + "%";
+      if(stCred) stCred.textContent = String(b.credits_balance_minor || 0);
+      if(stQ) stQ.textContent = String(b.total_queries || 0);
     }
   }
   async function _saveBillingSettings(){
