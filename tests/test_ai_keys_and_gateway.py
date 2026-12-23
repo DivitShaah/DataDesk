@@ -241,34 +241,57 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
                         base_url=bad_url,
                     )
 
-    def test_ssrf_blocks_dns_resolving_to_private_ip_and_blocks_redirects(self):
-        from services.ai_providers import _NoRedirectHandler, _http_post_json, _validate_https_base_url
+    def test_ssrf_blocks_dns_resolving_to_private_ip_and_pins_validated_ip(self):
+        from services.ai_providers import _PinnedHTTPSConnection, _http_post_json, _validate_https_base_url
 
-        # DNS resolves to private IP -> rejected
-        with patch("services.ai_providers.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.20.30.40", 443))]):
-            with self.assertRaises(ProviderCallError):
-                _validate_https_base_url("https://rebind.attacker.example/v1")
+        # DNS resolves to private IPv4 or IPv6 ULA/link-local -> rejected
+        for priv_ip in ("10.20.30.40", "fe80::1", "fc00::1"):
+            with patch("services.ai_providers.socket.getaddrinfo", return_value=[(2, 1, 6, "", (priv_ip, 443))]):
+                with self.assertRaises(ProviderCallError):
+                    _validate_https_base_url("https://rebind.attacker.example/v1")
 
-        # HTTP redirect handler raises ProviderCallError instead of following redirect
-        handler = _NoRedirectHandler()
-        with self.assertRaises(ProviderCallError) as ctx:
-            handler.redirect_request(None, None, 302, "Found", {}, "http://169.254.169.254/")
-        self.assertEqual(ctx.exception.category, "bad_request")
+        # DNS pinning: _PinnedHTTPSConnection connects strictly to validated IP,
+        # never re-resolves hostname, and preserves original_host for TLS SNI + cert check.
+        for public_ip in ("93.184.216.34", "2606:4700:4700::1111"):
+            mock_ctx = MagicMock()
+            mock_raw_sock = MagicMock()
+            mock_tls_sock = MagicMock()
+            mock_ctx.wrap_socket.return_value = mock_tls_sock
+            conn = _PinnedHTTPSConnection("api.example.com", pinned_ip=public_ip, port=443, timeout=10.0, context=mock_ctx)
+            with patch("services.ai_providers.socket.create_connection", return_value=mock_raw_sock) as m_conn:
+                conn.connect()
+                m_conn.assert_called_once_with((public_ip, 443), 10.0, None)
+                mock_ctx.wrap_socket.assert_called_once_with(mock_raw_sock, server_hostname="api.example.com")
 
-        # Provider timeout & HTTP error sanitization
-        import urllib.error
+        # Redirects (301/302/307/308) raise ProviderCallError and never forward credentials
+        mock_resp_302 = MagicMock(status=302)
+        mock_resp_302.read.return_value = b""
+        with patch("services.ai_providers.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), patch(
+            "services.ai_providers._PinnedHTTPSConnection.request"
+        ), patch("services.ai_providers._PinnedHTTPSConnection.getresponse", return_value=mock_resp_302), patch(
+            "services.ai_providers._PinnedHTTPSConnection.close"
+        ):
+            with self.assertRaises(ProviderCallError) as ctx:
+                _http_post_json("https://api.example.com/v1/chat/completions", headers={"Authorization": "Bearer sk-secret123456"}, payload={}, timeout_seconds=5.0)
+            self.assertEqual(ctx.exception.category, "bad_request")
+            self.assertEqual(ctx.exception.status_code, 302)
 
-        err_401 = urllib.error.HTTPError("https://api.openai.com/v1", 401, "Unauthorized", {}, None)
-        opener = MagicMock()
-        opener.open.side_effect = err_401
-        with patch("services.ai_providers.urllib.request.build_opener", return_value=opener):
+        # Provider HTTP 401 & timeout sanitization
+        mock_resp_401 = MagicMock(status=401)
+        mock_resp_401.read.return_value = b'{"error":"invalid sk-secret123456"}'
+        with patch("services.ai_providers.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), patch(
+            "services.ai_providers._PinnedHTTPSConnection.request"
+        ), patch("services.ai_providers._PinnedHTTPSConnection.getresponse", return_value=mock_resp_401), patch(
+            "services.ai_providers._PinnedHTTPSConnection.close"
+        ):
             with self.assertRaises(ProviderCallError) as e_auth:
                 _http_post_json("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer sk-secret123456"}, payload={}, timeout_seconds=5.0)
             self.assertEqual(e_auth.exception.category, "auth_error")
             self.assertNotIn("sk-secret123456", str(e_auth.exception))
 
-        opener.open.side_effect = TimeoutError("timed out")
-        with patch("services.ai_providers.urllib.request.build_opener", return_value=opener):
+        with patch("services.ai_providers.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), patch(
+            "services.ai_providers._PinnedHTTPSConnection.request", side_effect=TimeoutError("timed out")
+        ), patch("services.ai_providers._PinnedHTTPSConnection.close"):
             with self.assertRaises(ProviderCallError) as e_to:
                 _http_post_json("https://api.openai.com/v1/chat/completions", headers={}, payload={}, timeout_seconds=5.0)
             self.assertEqual(e_to.exception.category, "timeout")

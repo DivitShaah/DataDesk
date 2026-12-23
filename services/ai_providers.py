@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import socket
-import urllib.error
-import urllib.request
+import ssl
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
@@ -70,10 +70,11 @@ def _is_public_ip(ip_str: str) -> bool:
     )
 
 
-def _validate_https_base_url(base_url: str) -> str:
+def _validate_and_resolve_https_url(base_url: str) -> tuple[str, list[str]]:
+    """Validate an HTTPS URL and resolve its public IPv4/IPv6 addresses once."""
     cleaned = (base_url or "").strip().rstrip("/")
     if not cleaned:
-        return ""
+        return "", []
     parsed = urlparse(cleaned)
     if parsed.scheme != "https" or not parsed.netloc or not parsed.hostname:
         raise ProviderCallError(
@@ -103,7 +104,7 @@ def _validate_https_base_url(base_url: str) -> str:
                 "bad_request",
                 "Custom provider endpoint cannot target private or reserved IP addresses.",
             )
-        return cleaned
+        return cleaned, [host]
     except ValueError:
         pass
 
@@ -121,6 +122,7 @@ def _validate_https_base_url(base_url: str) -> str:
             "bad_request",
             "Custom provider hostname resolved to no addresses.",
         )
+    validated_ips: list[str] = []
     for item in addr_info:
         resolved_ip = item[4][0]
         if not _is_public_ip(resolved_ip):
@@ -128,18 +130,84 @@ def _validate_https_base_url(base_url: str) -> str:
                 "bad_request",
                 "Custom provider endpoint resolved to a non-public IP address.",
             )
+        if resolved_ip not in validated_ips:
+            validated_ips.append(resolved_ip)
+    return cleaned, validated_ips
+
+
+def _validate_https_base_url(base_url: str) -> str:
+    cleaned, _ips = _validate_and_resolve_https_url(base_url)
     return cleaned
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Block all HTTP redirects so Authorization/API-key headers are never forwarded."""
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects strictly to a pre-validated IP (no second DNS lookup)
+    while preserving the original hostname for TLS SNI and certificate verification."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def __init__(
+        self,
+        original_host: str,
+        *,
+        pinned_ip: str,
+        port: int = 443,
+        timeout: float = 30.0,
+        context: ssl.SSLContext | None = None,
+    ) -> None:
+        super().__init__(original_host, port=port, timeout=timeout, context=context)
+        self._pinned_ip = pinned_ip
+        self._original_host = original_host
+
+    def connect(self) -> None:
+        raw_sock = socket.create_connection(
+            (self._pinned_ip, self.port),
+            self.timeout,
+            self.source_address,
+        )
+        if self._tunnel_host:
+            self.sock = raw_sock
+            self._tunnel()
+            server_hostname = self._tunnel_host
+        else:
+            server_hostname = self._original_host
+        self.sock = self._context.wrap_socket(raw_sock, server_hostname=server_hostname)
+
+
+def _raise_for_http_status(code: int) -> None:
+    if code in (301, 302, 303, 307, 308):
         raise ProviderCallError(
             "bad_request",
             "HTTP redirects are not permitted on AI provider endpoints.",
-            status_code=int(code),
+            status_code=code,
         )
+    if code in (401, 403):
+        raise ProviderCallError(
+            "auth_error",
+            "Your API key was rejected by the provider.",
+            status_code=code,
+        )
+    if code == 402:
+        raise ProviderCallError(
+            "quota_exhausted",
+            "Provider account credits or quota exhausted.",
+            status_code=code,
+        )
+    if code == 429:
+        raise ProviderCallError(
+            "rate_limit",
+            "Provider rate limit reached. Please retry shortly.",
+            status_code=code,
+        )
+    if 400 <= code < 500:
+        raise ProviderCallError(
+            "bad_request",
+            "The AI provider rejected the request parameters or model.",
+            status_code=code,
+        )
+    raise ProviderCallError(
+        "server_error",
+        "The AI provider returned a temporary server error.",
+        status_code=code,
+    )
 
 
 def _http_post_json(
@@ -149,80 +217,74 @@ def _http_post_json(
     payload: dict[str, Any],
     timeout_seconds: float,
 ) -> dict[str, Any]:
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "DataDesk-AI-Gateway/1.0",
-            **headers,
-        },
-        method="POST",
-    )
-    opener = urllib.request.build_opener(_NoRedirectHandler)
-    try:
-        with opener.open(req, timeout=timeout_seconds) as resp:
+    clean_url, validated_ips = _validate_and_resolve_https_url(url)
+    parsed = urlparse(clean_url)
+    original_host = (parsed.hostname or "").strip()
+    port = parsed.port or 443
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    ssl_ctx = ssl.create_default_context()
+    body = json.dumps(payload).encode("utf-8")
+    req_headers = {
+        "Host": parsed.netloc,
+        "Content-Type": "application/json",
+        "User-Agent": "DataDesk-AI-Gateway/1.0",
+        "Connection": "close",
+        **headers,
+    }
+
+    last_os_err: OSError | None = None
+    for pinned_ip in validated_ips:
+        conn = _PinnedHTTPSConnection(
+            original_host,
+            pinned_ip=pinned_ip,
+            port=port,
+            timeout=timeout_seconds,
+            context=ssl_ctx,
+        )
+        try:
+            conn.request("POST", path, body=body, headers=req_headers)
+            resp = conn.getresponse()
             raw = resp.read().decode("utf-8")
+            code = int(resp.status)
+            if code >= 300:
+                _raise_for_http_status(code)
             return json.loads(raw)
-    except ProviderCallError:
-        raise
-    except urllib.error.HTTPError as exc:
-        code = int(exc.code)
-        if code in (401, 403):
-            raise ProviderCallError(
-                "auth_error",
-                "Your API key was rejected by the provider.",
-                status_code=code,
-            ) from exc
-        if code == 402:
-            raise ProviderCallError(
-                "quota_exhausted",
-                "Provider account credits or quota exhausted.",
-                status_code=code,
-            ) from exc
-        if code == 429:
-            raise ProviderCallError(
-                "rate_limit",
-                "Provider rate limit reached. Please retry shortly.",
-                status_code=code,
-            ) from exc
-        if 400 <= code < 500:
-            raise ProviderCallError(
-                "bad_request",
-                "The AI provider rejected the request parameters or model.",
-                status_code=code,
-            ) from exc
-        raise ProviderCallError(
-            "server_error",
-            "The AI provider returned a temporary server error.",
-            status_code=code,
-        ) from exc
-    except urllib.error.URLError as exc:
-        reason = exc.reason
-        if isinstance(reason, (TimeoutError, socket.timeout)):
+        except ProviderCallError:
+            raise
+        except (TimeoutError, socket.timeout) as exc:
             raise ProviderCallError(
                 "timeout",
                 "The AI provider request timed out.",
             ) from exc
-        if isinstance(reason, ConnectionRefusedError):
+        except ConnectionRefusedError as exc:
+            last_os_err = exc
+            continue
+        except OSError as exc:
+            last_os_err = exc
+            continue
+        except Exception as exc:
             raise ProviderCallError(
-                "connection_refused",
-                "Could not connect to the AI provider endpoint.",
+                "unknown",
+                "Unexpected error communicating with the AI provider.",
             ) from exc
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if isinstance(last_os_err, ConnectionRefusedError):
         raise ProviderCallError(
-            "timeout",
-            "Connection to the AI provider was interrupted.",
-        ) from exc
-    except (TimeoutError, socket.timeout) as exc:
-        raise ProviderCallError(
-            "timeout",
-            "The AI provider request timed out.",
-        ) from exc
-    except Exception as exc:
-        raise ProviderCallError(
-            "unknown",
-            "Unexpected error communicating with the AI provider.",
-        ) from exc
+            "connection_refused",
+            "Could not connect to the AI provider endpoint.",
+        ) from last_os_err
+    raise ProviderCallError(
+        "timeout",
+        "Connection to the AI provider was interrupted.",
+    ) from last_os_err
 
 
 class AIProviderAdapter(ABC):
