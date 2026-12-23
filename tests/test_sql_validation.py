@@ -124,6 +124,17 @@ class SQLValidationTests(unittest.TestCase):
                 allowed_tables=sales_only,
             )
         )
+
+    def test_accepts_date_trunc_and_to_char_monthly_revenue_queries(self):
+        orders_tables = frozenset({"orders", "order_items"})
+        sql = (
+            "SELECT o.id, TO_CHAR(DATE_TRUNC('month', o.order_date), 'YYYY-MM') AS month, "
+            "SUM(oi.quantity * oi.unit_price) AS revenue "
+            "FROM orders o JOIN order_items oi ON oi.order_id = o.id "
+            "WHERE LOWER(o.status) = LOWER('completed') "
+            "GROUP BY o.id, DATE_TRUNC('month', o.order_date)"
+        )
+        self.assertTrue(is_read_only_select(sql, allowed_tables=orders_tables))
         with self.assertRaises(SQLValidationError):
             parse_read_only_select(" ")
 

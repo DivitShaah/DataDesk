@@ -294,7 +294,8 @@ Rules:
 4. Every SQL query MUST be exactly one read-only SELECT statement (CTEs with WITH ... AS are allowed) over the listed tables and columns only. Never invent columns or emit INSERT/UPDATE/DELETE/DDL.
 5. Full SQL Mastery — use whatever read-only SQL best answers the question:
    - JOINs: Infer foreign keys from column names (e.g. employee_id -> employees.id, department_id -> departments.id, customer_id -> customers.id, product_id -> products.id, order_id -> orders.id, vendor_id -> vendors.id, project_id -> projects.id). Use explicit JOIN / LEFT JOIN with short aliases and always qualify shared column names (e.g. e.name, d.name).
-   - Aggregations & Filtering: GROUP BY, HAVING, COUNT(DISTINCT ...), SUM, AVG, MIN, MAX, CASE WHEN, COALESCE, NULLIF.
+   - Aggregations & Filtering: GROUP BY, HAVING, COUNT(DISTINCT ...), SUM, AVG, MIN, MAX, CASE WHEN, COALESCE, NULLIF. ALWAYS use case-insensitive matching for text/status/category/name filters (e.g. `LOWER(col) = LOWER('completed')` or `col ILIKE 'completed'`) instead of case-sensitive `=` so values like `'Completed'` match reliably.
+   - Revenue on Orders: `orders` does not store a total column; compute order revenue as `SUM(oi.quantity * oi.unit_price)` by joining `order_items oi ON oi.order_id = o.id`.
    - Window Functions & CTEs: WITH ... AS, DENSE_RANK(), RANK(), ROW_NUMBER(), LAG(), LEAD(), NTILE(), running totals/averages with OVER (PARTITION BY ... ORDER BY ...).
    - Subqueries & Set Ops: IN, NOT IN, EXISTS, NOT EXISTS, scalar subqueries, UNION / UNION ALL / INTERSECT / EXCEPT.
    - Nth highest/lowest (e.g. "2nd highest salary"): use SELECT DISTINCT for a single value, or include employee/entity columns if the user asks who earns/has it.
