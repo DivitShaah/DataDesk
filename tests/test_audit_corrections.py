@@ -297,6 +297,311 @@ class AuditFindings1To4Tests(unittest.TestCase):
         self.assertEqual(evaluate_post_settlement_usage_alerts("t-al", billing_row, service_client_factory=lambda: svc), [80, 100])
         self.assertEqual(len(svc.store["usage_alerts"]), 3)
 
+    # ------------------------------------------------------------------
+    # Solo uncertain-outcome hardening
+    # ------------------------------------------------------------------
+    def test_solo_estimated_reservation_and_uncertain_global_cap_no_double_count(self):
+        svc = _FakeBillingServiceClient()
+
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "gsk_test_plat_1234", "BILLING_FAIL_CLOSED": "1", "PLATFORM_AI_KILL_SWITCH": "0"},
+            clear=False,
+        ):
+            with patch("services.billing_service.create_service_client", return_value=svc):
+                # 1. Solo timeout -> uncertain row retains reserved_minor > 0 and cost_minor == 0
+                with patch(
+                    "services.ai_gateway.GroqAdapter.chat_completion",
+                    side_effect=ProviderCallError("timeout", "The AI provider request timed out."),
+                ):
+                    t1 = set_ai_request_context(user_id="solo-u1", workspace_scope="solo")
+                    try:
+                        with self.assertRaises(RuntimeError):
+                            invoke_ai_chat("sys", "hi")
+                    finally:
+                        reset_ai_request_context(t1)
+
+                uncertain_ev = svc.store["usage_events"][0]
+                self.assertEqual(uncertain_ev["workspace_scope"], "solo")
+                self.assertEqual(uncertain_ev["status"], "uncertain")
+                self.assertGreater(uncertain_ev["reserved_minor"], 0)
+                self.assertEqual(uncertain_ev["cost_minor"], 0)
+
+                # Global daily cap equal to uncertain reserved_minor blocks next platform call
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    check_platform_caps(
+                        tenant_id=None,
+                        limits={"global_daily_cap_minor": str(uncertain_ev["reserved_minor"])},
+                        service_client_factory=lambda: svc,
+                    )
+                self.assertEqual(ctx.exception.status_code, 429)
+
+                # 2. Second solo user succeeds -> settled row counts cost_minor, not reserved_minor + cost_minor
+                with patch(
+                    "services.ai_gateway.GroqAdapter.chat_completion",
+                    return_value=ProviderResponse('{"sql":"SELECT 1"}', 100, 50, "llama-3.3-70b-versatile", "groq"),
+                ):
+                    t2 = set_ai_request_context(user_id="solo-u2", workspace_scope="solo")
+                    try:
+                        invoke_ai_chat("sys", "hi")
+                    finally:
+                        reset_ai_request_context(t2)
+
+                settled_ev = svc.store["usage_events"][1]
+                self.assertEqual(settled_ev["status"], "settled")
+                self.assertGreater(settled_ev["reserved_minor"], 0)
+                self.assertGreater(settled_ev["cost_minor"], 0)
+
+                # Cap = uncertain.reserved_minor + settled.cost_minor exactly -> blocks if equal, allows if +1
+                exact_spent = uncertain_ev["reserved_minor"] + settled_ev["cost_minor"]
+                with self.assertRaises(BillingBlockedError):
+                    check_platform_caps(
+                        tenant_id=None,
+                        limits={"global_daily_cap_minor": str(exact_spent)},
+                        service_client_factory=lambda: svc,
+                    )
+                check_platform_caps(
+                    tenant_id=None,
+                    limits={"global_daily_cap_minor": str(exact_spent + 1)},
+                    service_client_factory=lambda: svc,
+                )
+
+    def test_solo_uncertain_daily_cap_blocks_abuse_and_preserves_25_quota(self):
+        svc = _FakeBillingServiceClient()
+
+        # Yesterday's uncertain row must NOT count toward today's cap
+        svc.store["usage_events"].append(
+            {
+                "id": "ev-old",
+                "request_id": "req-old",
+                "tenant_id": None,
+                "user_id": "solo-cap",
+                "workspace_scope": "solo",
+                "key_source": "platform",
+                "reserved_minor": 100,
+                "cost_minor": 0,
+                "status": "uncertain",
+                "created_at": "2000-01-01T00:00:00+00:00",
+            }
+        )
+
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "gsk_test_plat_1234", "BILLING_FAIL_CLOSED": "1", "PLATFORM_AI_KILL_SWITCH": "0"},
+            clear=False,
+        ):
+            with patch("services.billing_service.create_service_client", return_value=svc):
+                with patch(
+                    "services.ai_gateway.GroqAdapter.chat_completion",
+                    side_effect=ProviderCallError("timeout", "The AI provider request timed out."),
+                ) as mock_chat:
+                    for _ in range(3):
+                        t = set_ai_request_context(user_id="solo-cap", workspace_scope="solo")
+                        try:
+                            with self.assertRaises(RuntimeError):
+                                invoke_ai_chat("sys", "hi")
+                        finally:
+                            reset_ai_request_context(t)
+
+                    # 4th call blocked BEFORE provider is invoked
+                    mock_chat.reset_mock()
+                    t4 = set_ai_request_context(user_id="solo-cap", workspace_scope="solo")
+                    try:
+                        with self.assertRaises(BillingBlockedError) as ctx:
+                            invoke_ai_chat("sys", "hi")
+                    finally:
+                        reset_ai_request_context(t4)
+                    self.assertEqual(ctx.exception.status_code, 429)
+                    mock_chat.assert_not_called()
+
+                # Duplicate finalize idempotency: settling twice does not double-increment free_quota_used
+                resv = reserve_solo_usage(
+                    user_id="solo-idem",
+                    request_id="req-idem-1",
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    estimated_tokens=500,
+                    reserved_minor=150,
+                    limits={},
+                    service_client_factory=lambda: svc,
+                )
+                self.assertTrue(resv["allowed"])
+                first = settle_solo_usage(
+                    request_id="req-idem-1",
+                    input_tokens=10,
+                    output_tokens=10,
+                    cost_minor=25,
+                    service_client_factory=lambda: svc,
+                )
+                second = settle_solo_usage(
+                    request_id="req-idem-1",
+                    input_tokens=10,
+                    output_tokens=10,
+                    cost_minor=25,
+                    service_client_factory=lambda: svc,
+                )
+                rel = release_solo_usage(
+                    request_id="req-idem-1",
+                    final_status="uncertain",
+                    service_client_factory=lambda: svc,
+                )
+                self.assertTrue(first["settled"])
+                self.assertFalse(second["settled"])
+                self.assertFalse(rel["released"])
+                solo_row = next(x for x in svc.store["solo_usage"] if x["user_id"] == "solo-idem")
+                self.assertEqual(solo_row["free_quota_used"], 1)
+
+                # Normal solo 25-query quota intact
+                with patch(
+                    "services.ai_gateway.GroqAdapter.chat_completion",
+                    return_value=ProviderResponse('{"sql":"SELECT 1"}', 10, 10, "llama-3.3-70b-versatile", "groq"),
+                ):
+                    for _ in range(25):
+                        t_ok = set_ai_request_context(user_id="solo-25", workspace_scope="solo")
+                        try:
+                            invoke_ai_chat("sys", "hi")
+                        finally:
+                            reset_ai_request_context(t_ok)
+                    t_26 = set_ai_request_context(user_id="solo-25", workspace_scope="solo")
+                    try:
+                        with self.assertRaises(BillingBlockedError) as ctx25:
+                            invoke_ai_chat("sys", "hi")
+                    finally:
+                        reset_ai_request_context(t_26)
+                    self.assertEqual(ctx25.exception.status_code, 402)
+
+    def test_solo_concurrent_uncertain_reservations_respect_cap(self):
+        svc = _FakeBillingServiceClient()
+        lock = threading.Lock()
+        orig_rpc = svc.rpc
+
+        def locked_rpc(fn_name, params=None):
+            with lock:
+                return orig_rpc(fn_name, params)
+
+        svc.rpc = locked_rpc
+
+        def worker(i: int):
+            try:
+                return reserve_solo_usage(
+                    user_id="solo-conc",
+                    request_id=f"req-conc-{i}",
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    estimated_tokens=500,
+                    reserved_minor=150,
+                    limits={},
+                    service_client_factory=lambda: svc,
+                )
+            except BillingBlockedError as exc:
+                return {"blocked": True, "status": exc.status_code}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(worker, range(6)))
+
+        allowed_count = sum(1 for r in results if r.get("allowed"))
+        blocked_count = sum(1 for r in results if r.get("blocked"))
+        self.assertEqual(allowed_count, 3)
+        self.assertEqual(blocked_count, 3)
+
+    # ------------------------------------------------------------------
+    # Production fail-closed default + BYOK preservation under kill switch
+    # ------------------------------------------------------------------
+    def test_production_fail_closed_defaults_and_byok_kill_switch_preservation(self):
+        from services.billing_service import _is_billing_fail_closed
+
+        # Production indicators always force fail-closed even if BILLING_FAIL_CLOSED is unset or "0"
+        for env_patch in (
+            {"APP_ENV": "production"},
+            {"APP_ENV": "production", "BILLING_FAIL_CLOSED": "0"},
+            {"ENVIRONMENT": "production", "BILLING_FAIL_CLOSED": "0"},
+            {"RENDER": "true", "BILLING_FAIL_CLOSED": "0"},
+        ):
+            with patch.dict(os.environ, env_patch, clear=True):
+                self.assertTrue(_is_billing_fail_closed(), f"Expected fail-closed for {env_patch}")
+
+        # Dev allows opt-out when unset, or fail-closed when BILLING_FAIL_CLOSED=1
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(_is_billing_fail_closed())
+        with patch.dict(os.environ, {"BILLING_FAIL_CLOSED": "1"}, clear=True):
+            self.assertTrue(_is_billing_fail_closed())
+
+        # Missing-schema error (42P01) fails closed in production, tolerated only in dev
+        err_42p01 = RuntimeError("relation public.usage_events does not exist 42P01")
+        err_svc = MagicMock()
+        err_svc.table.return_value.select.return_value.in_.return_value.in_.return_value.gte.return_value.execute.side_effect = err_42p01
+        err_svc.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.side_effect = err_42p01
+        err_svc.rpc.return_value.execute.side_effect = err_42p01
+
+        with patch.dict(os.environ, {"APP_ENV": "production"}, clear=True):
+            with self.assertRaises(BillingBlockedError) as ctx_caps:
+                check_platform_caps(
+                    tenant_id="t-prod",
+                    limits={"global_daily_cap_minor": "100"},
+                    service_client_factory=lambda: err_svc,
+                )
+            self.assertEqual(ctx_caps.exception.status_code, 503)
+            with self.assertRaises(BillingBlockedError) as ctx_bill:
+                get_or_init_tenant_billing("t-prod", service_client_factory=lambda: err_svc)
+            self.assertEqual(ctx_bill.exception.status_code, 503)
+
+        with patch.dict(os.environ, {}, clear=True):
+            check_platform_caps(
+                tenant_id="t-dev",
+                limits={"global_daily_cap_minor": "100"},
+                service_client_factory=lambda: err_svc,
+            )
+            self.assertIsNone(get_or_init_tenant_billing("t-dev", service_client_factory=lambda: err_svc))
+
+        # BYOK remains allowed when PLATFORM_AI_KILL_SWITCH=1 in production
+        svc = _FakeBillingServiceClient()
+        master_key = Fernet.generate_key().decode("ascii")
+        good_adapter = MagicMock()
+        good_adapter.provider_id = "openai"
+        good_adapter.validate_key.return_value = (True, "ok")
+
+        with patch.dict(
+            os.environ,
+            {
+                "APP_ENV": "production",
+                "AI_KEY_MASTER_KEY": master_key,
+                "PLATFORM_AI_KILL_SWITCH": "1",
+            },
+            clear=False,
+        ):
+            svc.store["tenant_billing"].append(
+                {
+                    "tenant_id": "t-byok-ks",
+                    "billing_mode": "own_key",
+                    "free_quota_total": 10,
+                    "free_quota_used": 0,
+                    "credits_balance_minor": 0,
+                    "monthly_spend_limit_minor": None,
+                    "allow_platform_fallback": False,
+                }
+            )
+            set_tenant_ai_key(
+                "t-byok-ks",
+                user_id="u-admin",
+                is_admin=True,
+                provider="openai",
+                api_key="sk-byok-12345678",
+                service_client_factory=lambda: svc,
+                adapter_resolver=lambda _p: good_adapter,
+            )
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.create_service_client", return_value=svc
+            ), patch(
+                "services.ai_providers.OpenAICompatibleAdapter.chat_completion",
+                return_value=ProviderResponse('{"sql":"SELECT 1"}', 15, 5, "gpt-4o-mini", "openai"),
+            ):
+                t_byok = set_ai_request_context(tenant_id="t-byok-ks", user_id="u-admin", workspace_scope="tenant")
+                try:
+                    resp = invoke_ai_chat("sys", "hi")
+                finally:
+                    reset_ai_request_context(t_byok)
+            self.assertEqual(resp, '{"sql":"SELECT 1"}')
+
 
 if __name__ == "__main__":
     unittest.main()

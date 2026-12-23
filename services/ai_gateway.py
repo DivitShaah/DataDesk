@@ -434,18 +434,27 @@ def invoke_ai_chat(
     solo_reserved = False
     solo_consume_trial = not bool((req_ctx or {}).get("trial_unit_consumed"))
 
+    solo_pricing: dict[str, Any] = {}
     if workspace_scope in ("public_demo", "solo"):
         check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
         if workspace_scope == "solo" and effective_user_id:
+            solo_model = groq_model or DEFAULT_GROQ_MODEL
+            solo_pricing = get_model_pricing("groq", solo_model)
+            solo_est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + bounded_max_tokens, 1)
+            solo_est_minor = estimate_reservation_minor(
+                len(system_prompt) + len(user_prompt), bounded_max_tokens, solo_pricing
+            )
             res_solo = reserve_solo_usage(
                 request_id=request_id,
                 user_id=effective_user_id,
                 provider="groq",
-                model=groq_model or DEFAULT_GROQ_MODEL,
+                model=solo_model,
                 limits=limits,
                 consume_trial_unit=solo_consume_trial,
                 question_id=question_id,
                 step=step,
+                estimated_tokens=solo_est_tokens,
+                reserved_minor=solo_est_minor,
             )
             solo_reserved = not bool(res_solo.get("untracked"))
 
@@ -461,11 +470,13 @@ def invoke_ai_chat(
             request_id=request_id,
         )
         if workspace_scope == "solo" and effective_user_id and solo_reserved:
+            solo_actual_cost = calculate_token_cost_minor(resp.input_tokens, resp.output_tokens, solo_pricing)
             settle_solo_usage(
                 request_id=request_id,
                 input_tokens=resp.input_tokens,
                 output_tokens=resp.output_tokens,
                 consume_trial_unit=solo_consume_trial,
+                cost_minor=solo_actual_cost,
             )
             if req_ctx is not None:
                 req_ctx["trial_unit_consumed"] = True

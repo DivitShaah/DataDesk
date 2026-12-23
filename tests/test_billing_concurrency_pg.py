@@ -184,23 +184,34 @@ class LivePostgresBillingConcurrencyTests(unittest.TestCase):
                     self.assertEqual(ctx.exception.pgcode, "22023")
 
     def test_unauthorized_roles_cannot_read_tables_or_execute_rpcs(self):
+        restricted_rpcs = (
+            "public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint, boolean, text, text)",
+            "public.billing_settle_usage(text, integer, integer, bigint, text, boolean)",
+            "public.billing_release_usage(text, text)",
+            "public.billing_apply_credit_entry(uuid, text, bigint, text, uuid)",
+            "public.billing_consume_solo_quota(uuid, integer)",
+            "public.billing_reserve_solo_usage(text, uuid, text, text, integer, boolean, text, text, integer, bigint, integer)",
+            "public.billing_settle_solo_usage(text, integer, integer, boolean, bigint)",
+            "public.billing_release_solo_usage(text, text)",
+        )
         with self.conn.cursor() as cur:
-            for role in ("anon", "authenticated", "nl2sql_app"):
-                cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
-                if cur.fetchone() is None:
-                    continue
-                for tbl in ("tenant_billing", "tenant_api_keys", "usage_events", "credit_ledger"):
+            for role in ("PUBLIC", "anon", "authenticated", "nl2sql_app"):
+                if role != "PUBLIC":
+                    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+                    if cur.fetchone() is None:
+                        continue
+                for tbl in ("tenant_billing", "tenant_api_keys", "usage_events", "credit_ledger", "tenant_agent_settings", "agent_runs"):
                     cur.execute("SELECT has_table_privilege(%s, %s, 'SELECT')", (role, f"public.{tbl}"))
                     self.assertFalse(cur.fetchone()[0], f"{role} must not have SELECT on {tbl}")
-                for fn in (
-                    "public.billing_reserve_usage(text, uuid, uuid, text, text, text, integer, bigint, boolean)",
-                    "public.billing_settle_usage(text, integer, integer, bigint, text, boolean)",
-                    "public.billing_release_usage(text, text)",
-                    "public.billing_apply_credit_entry(uuid, text, bigint, text, uuid)",
-                    "public.billing_consume_solo_quota(uuid, integer)",
-                ):
+                for fn in restricted_rpcs:
                     cur.execute("SELECT has_function_privilege(%s, %s, 'EXECUTE')", (role, fn))
                     self.assertFalse(cur.fetchone()[0], f"{role} must not have EXECUTE on {fn}")
+
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'service_role'")
+            if cur.fetchone() is not None:
+                for fn in restricted_rpcs:
+                    cur.execute("SELECT has_function_privilege('service_role', %s, 'EXECUTE')", (fn,))
+                    self.assertTrue(cur.fetchone()[0], f"service_role must have EXECUTE on {fn}")
 
 
 if __name__ == "__main__":

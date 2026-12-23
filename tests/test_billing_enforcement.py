@@ -284,6 +284,25 @@ class _FakeBillingServiceClient:
                 for e in self.store["usage_events"]
                 if e.get("user_id") == uid and e.get("workspace_scope") == "solo" and e.get("status") == "reserved"
             )
+            today_iso = "2099-01-01"
+            uncertain_today = sum(
+                1
+                for e in self.store["usage_events"]
+                if e.get("user_id") == uid
+                and e.get("workspace_scope") == "solo"
+                and e.get("status") == "uncertain"
+                and str(e.get("created_at") or "")[:10] >= today_iso
+            )
+            uncertain_cap = int(params.get("p_uncertain_daily_cap") or 3)
+            if uncertain_cap > 0 and (uncertain_today + pending_solo >= uncertain_cap):
+                res.data = {
+                    "allowed": False,
+                    "reason": "solo_uncertain_daily_cap",
+                    "used": s["free_quota_used"],
+                    "total": s["free_quota_total"],
+                    "uncertain_today": uncertain_today,
+                }
+                return res
             if params.get("p_consume_trial_unit", True) and (s["free_quota_used"] + pending_solo >= s["free_quota_total"]):
                 res.data = {"allowed": False, "used": s["free_quota_used"], "total": s["free_quota_total"]}
                 return res
@@ -300,8 +319,8 @@ class _FakeBillingServiceClient:
                         "key_source": "platform",
                         "input_tokens": 0,
                         "output_tokens": 0,
-                        "estimated_tokens": 0,
-                        "reserved_minor": 0,
+                        "estimated_tokens": int(params.get("p_estimated_tokens") or 0),
+                        "reserved_minor": int(params.get("p_reserved_minor") or 0),
                         "cost_minor": 0,
                         "status": "reserved",
                         "question_id": params.get("p_question_id"),
@@ -325,6 +344,7 @@ class _FakeBillingServiceClient:
                     s["free_quota_used"] += 1
             ev["input_tokens"] = params["p_input_tokens"]
             ev["output_tokens"] = params["p_output_tokens"]
+            ev["cost_minor"] = int(params.get("p_cost_minor") or 0)
             ev["status"] = "settled"
             res.data = {"settled": True}
             return res

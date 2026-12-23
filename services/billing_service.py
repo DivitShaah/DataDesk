@@ -22,6 +22,7 @@ DEFAULT_PLATFORM_LIMITS: dict[str, str] = {
     "platform_kill_switch": "false",
     "global_daily_cap_minor": "500000",
     "uncertain_daily_cap_per_tenant": "10",
+    "uncertain_daily_cap_per_solo_user": "3",
     "public_demo_daily_cap": "200",
     "solo_free_quota_total": "25",
     "default_tenant_free_quota": "50",
@@ -140,7 +141,19 @@ def get_model_pricing(
 _VALID_AGENT_STEPS = frozenset({"plan", "generate", "review", "repair"})
 
 
+def _is_production_env() -> bool:
+    for var in ("APP_ENV", "ENVIRONMENT"):
+        val = (get_setting(var) or os.environ.get(var) or "").strip().lower()
+        if val in ("prod", "production", "live"):
+            return True
+    render_val = (get_setting("RENDER") or os.environ.get("RENDER") or "").strip().lower()
+    return render_val in ("1", "true", "yes", "on")
+
+
 def _is_billing_fail_closed() -> bool:
+    # Production always fails closed regardless of BILLING_FAIL_CLOSED setting.
+    if _is_production_env():
+        return True
     val = (get_setting("BILLING_FAIL_CLOSED") or os.environ.get("BILLING_FAIL_CLOSED") or "0").strip().lower()
     return val in ("1", "true", "yes", "on")
 
@@ -454,10 +467,13 @@ def reserve_solo_usage(
     consume_trial_unit: bool = True,
     question_id: str | None = None,
     step: str | None = None,
+    estimated_tokens: int = 0,
+    reserved_minor: int = 0,
     service_client_factory=None,
 ) -> dict[str, Any]:
-    """Atomically reserve 1 solo free-allowance slot before calling the provider."""
+    """Atomically reserve 1 solo free-allowance slot & uncertain cap before calling provider."""
     default_quota = max(int(limits.get("solo_free_quota_total") or 25), 0)
+    uncertain_cap = max(int(limits.get("uncertain_daily_cap_per_solo_user") or 3), 1)
     clean_step = step if step in _VALID_AGENT_STEPS else None
     rpc_params: dict[str, Any] = {
         "p_request_id": request_id,
@@ -466,6 +482,9 @@ def reserve_solo_usage(
         "p_model": model,
         "p_default_quota": default_quota,
         "p_consume_trial_unit": bool(consume_trial_unit),
+        "p_estimated_tokens": max(int(estimated_tokens), 0),
+        "p_reserved_minor": max(int(reserved_minor), 0),
+        "p_uncertain_daily_cap": uncertain_cap,
     }
     if question_id is not None:
         rpc_params["p_question_id"] = question_id
@@ -477,14 +496,21 @@ def reserve_solo_usage(
         try:
             res = svc.rpc("billing_reserve_solo_usage", rpc_params).execute()
         except Exception as exc_inner:
-            if ("p_question_id" in rpc_params or "p_step" in rpc_params) and _is_missing_billing_schema_error(exc_inner):
-                rpc_params.pop("p_question_id", None)
-                rpc_params.pop("p_step", None)
+            if _is_missing_billing_schema_error(exc_inner):
+                for opt_k in ("p_question_id", "p_step", "p_estimated_tokens", "p_reserved_minor", "p_uncertain_daily_cap"):
+                    rpc_params.pop(opt_k, None)
                 res = svc.rpc("billing_reserve_solo_usage", rpc_params).execute()
             else:
                 raise
         payload = res.data if isinstance(res.data, dict) else {}
         if payload and payload.get("allowed") is False:
+            reason = str(payload.get("reason") or "solo_quota_exhausted")
+            if reason == "solo_uncertain_daily_cap":
+                raise BillingBlockedError(
+                    "solo_uncertain_daily_cap",
+                    "Too many timed-out AI requests today. Please try again tomorrow.",
+                    status_code=429,
+                )
             raise BillingBlockedError(
                 "solo_quota_exhausted",
                 "Create or join a company to continue.",
@@ -505,20 +531,27 @@ def settle_solo_usage(
     input_tokens: int,
     output_tokens: int,
     consume_trial_unit: bool = True,
+    cost_minor: int = 0,
     service_client_factory=None,
 ) -> dict[str, Any]:
-    """Settle a reserved solo usage event on provider success."""
+    """Settle a reserved solo usage event on provider success (replaces estimate with actual cost)."""
     try:
         svc = (service_client_factory or create_service_client)()
-        res = svc.rpc(
-            "billing_settle_solo_usage",
-            {
-                "p_request_id": request_id,
-                "p_input_tokens": max(int(input_tokens or 0), 0),
-                "p_output_tokens": max(int(output_tokens or 0), 0),
-                "p_consume_trial_unit": bool(consume_trial_unit),
-            },
-        ).execute()
+        rpc_params = {
+            "p_request_id": request_id,
+            "p_input_tokens": max(int(input_tokens or 0), 0),
+            "p_output_tokens": max(int(output_tokens or 0), 0),
+            "p_consume_trial_unit": bool(consume_trial_unit),
+            "p_cost_minor": max(int(cost_minor or 0), 0),
+        }
+        try:
+            res = svc.rpc("billing_settle_solo_usage", rpc_params).execute()
+        except Exception as exc_inner:
+            if _is_missing_billing_schema_error(exc_inner):
+                rpc_params.pop("p_cost_minor", None)
+                res = svc.rpc("billing_settle_solo_usage", rpc_params).execute()
+            else:
+                raise
         return res.data if isinstance(res.data, dict) else {}
     except Exception as exc:
         if not _is_missing_billing_schema_error(exc):
