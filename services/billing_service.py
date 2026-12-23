@@ -89,18 +89,29 @@ def estimate_reservation_minor(
     prompt_chars: int,
     max_output_tokens: int,
     pricing: dict[str, Any],
+    *,
+    strict: bool = False,
 ) -> int:
     """Conservative integer reservation estimate before calling the provider."""
+    if not pricing.get("configured"):
+        if strict:
+            raise BillingBlockedError(
+                "model_pricing_unavailable",
+                "AI model pricing is not configured for this platform model. Use your own API key (BYOK) or contact support.",
+                status_code=503,
+            )
+        return 0
     est_in = max(prompt_chars // 4, 1)
     est_out = max(int(max_output_tokens or 0), 1)
     cost = calculate_token_cost_minor(est_in, est_out, pricing)
-    return max(cost, 1) if pricing.get("configured") else 0
+    return max(cost, 1)
 
 
 def get_model_pricing(
     provider: str,
     model: str,
     *,
+    strict: bool = False,
     service_client_factory=None,
 ) -> dict[str, Any]:
     """Load configurable model pricing from model_pricing (never invents commercial rates)."""
@@ -126,8 +137,19 @@ def get_model_pricing(
                 "margin_bps": int(row.get("margin_bps") or 0),
                 "configured": True,
             }
-    except Exception:
-        pass
+        if strict:
+            logger.warning("Model pricing not configured for provider=%s model=%s.", provider, model)
+            raise BillingBlockedError(
+                "model_pricing_unavailable",
+                "AI model pricing is not configured for this platform model. Use your own API key (BYOK) or contact support.",
+                status_code=503,
+            )
+    except BillingBlockedError:
+        raise
+    except Exception as exc:
+        if strict and not _is_missing_billing_schema_error(exc):
+            logger.warning("Model pricing lookup failed (%s).", exc.__class__.__name__)
+            _raise_billing_unavailable(exc)
     return {
         "provider": provider,
         "model": model,
@@ -267,7 +289,7 @@ def check_platform_caps(
                 svc.table("usage_events")
                 .select("cost_minor,reserved_minor,status")
                 .in_("key_source", ["platform", "platform_fallback"])
-                .in_("status", ["settled", "uncertain"])
+                .in_("status", ["reserved", "settled", "uncertain"])
                 .gte("created_at", today_start)
                 .execute()
             )
@@ -505,6 +527,12 @@ def reserve_solo_usage(
         payload = res.data if isinstance(res.data, dict) else {}
         if payload and payload.get("allowed") is False:
             reason = str(payload.get("reason") or "solo_quota_exhausted")
+            if reason == "global_daily_cap":
+                raise BillingBlockedError(
+                    "global_daily_cap",
+                    "Platform daily AI capacity reached. Configure your own API key (BYOK) or try again tomorrow.",
+                    status_code=429,
+                )
             if reason == "solo_uncertain_daily_cap":
                 raise BillingBlockedError(
                     "solo_uncertain_daily_cap",
@@ -626,6 +654,12 @@ def reserve_tenant_usage(
         data = res.data if isinstance(res.data, dict) else {}
         if data.get("allowed") is False:
             reason = str(data.get("reason") or "blocked")
+            if reason == "global_daily_cap":
+                raise BillingBlockedError(
+                    "global_daily_cap",
+                    "Platform daily AI capacity reached. Configure your own API key (BYOK) or try again tomorrow.",
+                    status_code=429,
+                )
             if reason == "free_quota_exhausted":
                 raise BillingBlockedError(
                     "free_quota_exhausted",

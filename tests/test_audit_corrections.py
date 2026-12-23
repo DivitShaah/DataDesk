@@ -602,6 +602,293 @@ class AuditFindings1To4Tests(unittest.TestCase):
                     reset_ai_request_context(t_byok)
             self.assertEqual(resp, '{"sql":"SELECT 1"}')
 
+    # ------------------------------------------------------------------
+    # Global daily cap accounting (in-flight reserved, settled, uncertain, released, BYOK, fallback)
+    # ------------------------------------------------------------------
+    def test_global_daily_cap_lifecycle_accounting_and_concurrent_reservation(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-gcap",
+                "billing_mode": "credits",
+                "free_quota_total": 0,
+                "free_quota_used": 0,
+                "credits_balance_minor": 10000,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+
+        # 1. In-flight reserved row counts against global_daily_cap_minor
+        next(r for r in svc.store["platform_limits"] if r["key"] == "global_daily_cap_minor")["value"] = "200"
+        r1 = reserve_tenant_usage(
+            request_id="gcap-r1",
+            tenant_id="t-gcap",
+            user_id="u-1",
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            key_source="platform",
+            estimated_tokens=100,
+            reserved_minor=150,
+            service_client_factory=lambda: svc,
+        )
+        self.assertTrue(r1["allowed"])
+
+        # Second reservation of 60 would reach 210 > 200 -> blocked atomically
+        with self.assertRaises(BillingBlockedError) as ctx_over:
+            reserve_tenant_usage(
+                request_id="gcap-r2",
+                tenant_id="t-gcap",
+                user_id="u-1",
+                provider="groq",
+                model="llama-3.3-70b-versatile",
+                key_source="platform",
+                estimated_tokens=100,
+                reserved_minor=60,
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(ctx_over.exception.status_code, 429)
+
+        # check_platform_caps also sees the in-flight reserved row if cap <= 150
+        with self.assertRaises(BillingBlockedError):
+            check_platform_caps(tenant_id="t-gcap", limits={"global_daily_cap_minor": "150"}, service_client_factory=lambda: svc)
+
+        # 2. Settling gcap-r1 with actual cost_minor=40 replaces 150 (no double-count)
+        from services.billing_service import settle_tenant_usage, release_tenant_usage
+
+        self.assertTrue(
+            settle_tenant_usage(
+                request_id="gcap-r1", input_tokens=50, output_tokens=20, cost_minor=40, service_client_factory=lambda: svc
+            )
+        )
+        # Now 160 remaining (200 - 40): a 160 reservation succeeds
+        r3 = reserve_tenant_usage(
+            request_id="gcap-r3",
+            tenant_id="t-gcap",
+            user_id="u-1",
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            key_source="platform",
+            estimated_tokens=100,
+            reserved_minor=160,
+            service_client_factory=lambda: svc,
+        )
+        self.assertTrue(r3["allowed"])
+
+        # 3. Released/failed rows do not consume capacity
+        release_tenant_usage(request_id="gcap-r3", final_status="released", service_client_factory=lambda: svc)
+        r4 = reserve_tenant_usage(
+            request_id="gcap-r4",
+            tenant_id="t-gcap",
+            user_id="u-1",
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            key_source="platform",
+            estimated_tokens=100,
+            reserved_minor=160,
+            service_client_factory=lambda: svc,
+        )
+        self.assertTrue(r4["allowed"])
+
+        # 4. Uncertain row retains reserved_minor=160 (40 + 160 = 200 -> full)
+        release_tenant_usage(request_id="gcap-r4", final_status="uncertain", service_client_factory=lambda: svc)
+        with self.assertRaises(BillingBlockedError):
+            reserve_solo_usage(
+                request_id="gcap-s1",
+                user_id="solo-g1",
+                provider="groq",
+                model="llama-3.3-70b-versatile",
+                estimated_tokens=10,
+                reserved_minor=1,
+                limits={"global_daily_cap_minor": "200"},
+                service_client_factory=lambda: svc,
+            )
+
+        # 5. BYOK (key_source="tenant") is allowed even when global_daily_cap_minor is full, and does not count
+        r_byok = reserve_tenant_usage(
+            request_id="gcap-byok",
+            tenant_id="t-gcap",
+            user_id="u-1",
+            provider="openai",
+            model="gpt-4o-mini",
+            key_source="tenant",
+            estimated_tokens=0,
+            reserved_minor=0,
+            consume_trial_unit=False,
+            service_client_factory=lambda: svc,
+        )
+        self.assertTrue(r_byok["allowed"])
+
+        # 6. Platform fallback counts toward global_daily_cap_minor
+        next(r for r in svc.store["platform_limits"] if r["key"] == "global_daily_cap_minor")["value"] = "300"
+        r_fb = reserve_tenant_usage(
+            request_id="gcap-fb",
+            tenant_id="t-gcap",
+            user_id="u-1",
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            key_source="platform_fallback",
+            estimated_tokens=100,
+            reserved_minor=100,
+            service_client_factory=lambda: svc,
+        )
+        self.assertTrue(r_fb["allowed"])
+        # Now 40 + 160 + 100 = 300 -> next platform call blocked
+        with self.assertRaises(BillingBlockedError):
+            reserve_tenant_usage(
+                request_id="gcap-fb2",
+                tenant_id="t-gcap",
+                user_id="u-1",
+                provider="groq",
+                model="llama-3.3-70b-versatile",
+                key_source="platform",
+                estimated_tokens=10,
+                reserved_minor=1,
+                service_client_factory=lambda: svc,
+            )
+
+        # 7. Concurrent reservations (mocked thread-locked RPC) cannot exceed global_daily_cap_minor
+        svc2 = _FakeBillingServiceClient()
+        next(r for r in svc2.store["platform_limits"] if r["key"] == "global_daily_cap_minor")["value"] = "250"
+        lock = threading.Lock()
+        orig_rpc = svc2.rpc
+
+        def locked_rpc(fn_name, params=None):
+            with lock:
+                return orig_rpc(fn_name, params)
+
+        svc2.rpc = locked_rpc
+
+        def worker(i: int):
+            try:
+                return reserve_solo_usage(
+                    user_id=f"solo-gc-{i}",
+                    request_id=f"req-gc-{i}",
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    estimated_tokens=100,
+                    reserved_minor=100,
+                    limits={"global_daily_cap_minor": "250"},
+                    service_client_factory=lambda: svc2,
+                )
+            except BillingBlockedError as exc:
+                return {"blocked": True, "status": exc.status_code}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            results = list(pool.map(worker, range(5)))
+
+        self.assertEqual(sum(1 for r in results if r.get("allowed")), 2)
+        self.assertEqual(sum(1 for r in results if r.get("blocked")), 3)
+
+    # ------------------------------------------------------------------
+    # Missing or unavailable model pricing
+    # ------------------------------------------------------------------
+    def test_missing_or_db_error_model_pricing_blocks_platform_and_fallback_but_preserves_byok(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["model_pricing"] = []  # No active pricing configured
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-noprice",
+                "billing_mode": "free_trial",
+                "free_quota_total": 10,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+
+        with patch.dict(
+            os.environ,
+            {"APP_ENV": "production", "GROQ_API_KEY": "gsk_test_plat_1234", "PLATFORM_AI_KILL_SWITCH": "0"},
+            clear=False,
+        ):
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_gateway.GroqAdapter.chat_completion"
+            ) as mock_groq:
+                # 1. Tenant platform call blocked on missing pricing
+                t1 = set_ai_request_context(tenant_id="t-noprice", user_id="u-1", workspace_scope="tenant")
+                try:
+                    with self.assertRaises(BillingBlockedError) as ctx_t:
+                        invoke_ai_chat("sys", "hi")
+                finally:
+                    reset_ai_request_context(t1)
+                self.assertEqual(ctx_t.exception.status_code, 503)
+                self.assertEqual(ctx_t.exception.code, "model_pricing_unavailable")
+
+                # 2. Solo platform call blocked on missing pricing
+                t2 = set_ai_request_context(user_id="solo-noprice", workspace_scope="solo")
+                try:
+                    with self.assertRaises(BillingBlockedError) as ctx_s:
+                        invoke_ai_chat("sys", "hi")
+                finally:
+                    reset_ai_request_context(t2)
+                self.assertEqual(ctx_s.exception.status_code, 503)
+
+                # 3. Platform fallback cannot bypass pricing checks
+                master_key = Fernet.generate_key().decode("ascii")
+                good_adapter = MagicMock()
+                good_adapter.provider_id = "openai"
+                good_adapter.validate_key.return_value = (True, "ok")
+                svc.store["tenant_billing"].append(
+                    {
+                        "tenant_id": "t-fb-noprice",
+                        "billing_mode": "own_key",
+                        "free_quota_total": 10,
+                        "free_quota_used": 0,
+                        "credits_balance_minor": 0,
+                        "monthly_spend_limit_minor": None,
+                        "allow_platform_fallback": True,
+                    }
+                )
+                with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": master_key}, clear=False):
+                    set_tenant_ai_key(
+                        "t-fb-noprice",
+                        user_id="u-1",
+                        is_admin=True,
+                        provider="openai",
+                        api_key="sk-byok-12345678",
+                        service_client_factory=lambda: svc,
+                        adapter_resolver=lambda _p: good_adapter,
+                    )
+                    with patch("services.ai_key_service.create_service_client", return_value=svc), patch(
+                        "services.ai_providers.OpenAICompatibleAdapter.chat_completion",
+                        side_effect=ProviderCallError("rate_limit", "429"),
+                    ):
+                        t3 = set_ai_request_context(tenant_id="t-fb-noprice", user_id="u-1", workspace_scope="tenant")
+                        try:
+                            with self.assertRaises(BillingBlockedError) as ctx_fb:
+                                invoke_ai_chat("sys", "hi")
+                        finally:
+                            reset_ai_request_context(t3)
+                        self.assertEqual(ctx_fb.exception.status_code, 503)
+
+                    # 4. BYOK itself still works when platform pricing is unavailable
+                    with patch("services.ai_key_service.create_service_client", return_value=svc), patch(
+                        "services.ai_providers.OpenAICompatibleAdapter.chat_completion",
+                        return_value=ProviderResponse('{"sql":"SELECT 1"}', 10, 5, "gpt-4o-mini", "openai"),
+                    ):
+                        t4 = set_ai_request_context(tenant_id="t-fb-noprice", user_id="u-1", workspace_scope="tenant")
+                        try:
+                            ok_resp = invoke_ai_chat("sys", "hi")
+                        finally:
+                            reset_ai_request_context(t4)
+                        self.assertEqual(ok_resp, '{"sql":"SELECT 1"}')
+
+                mock_groq.assert_not_called()
+                self.assertEqual(len([e for e in svc.store["usage_events"] if e["key_source"] != "tenant"]), 0)
+
+        # 5. DB error during pricing lookup blocks platform call (503 billing_unavailable)
+        from services.billing_service import get_model_pricing
+
+        err_client = MagicMock()
+        err_client.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.limit.return_value.execute.side_effect = ConnectionError("db down")
+        with patch.dict(os.environ, {"APP_ENV": "production"}, clear=False):
+            with self.assertRaises(BillingBlockedError) as ctx_db:
+                get_model_pricing("groq", "llama-3.3-70b-versatile", strict=True, service_client_factory=lambda: err_client)
+            self.assertEqual(ctx_db.exception.status_code, 503)
+            self.assertEqual(ctx_db.exception.code, "billing_unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()

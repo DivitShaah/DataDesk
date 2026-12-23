@@ -171,6 +171,21 @@ class _FakeBillingServiceClient:
         res = self._exec_rpc(fn_name, params)
         return type("RpcCall", (), {"execute": lambda _self: res})()
 
+    def _check_global_cap(self, reserved_minor: int) -> bool:
+        cap_row = next((r for r in self.store["platform_limits"] if r.get("key") == "global_daily_cap_minor"), None)
+        raw_cap = cap_row.get("value", "500000") if cap_row else "500000"
+        global_cap = int(raw_cap) if str(raw_cap).isdigit() else 500000
+        if global_cap <= 0:
+            return True
+        spent = sum(
+            (int(e.get("cost_minor") or 0) if e.get("status") == "settled" else int(e.get("reserved_minor") or 0))
+            for e in self.store["usage_events"]
+            if e.get("key_source") in ("platform", "platform_fallback")
+            and e.get("status") in ("reserved", "settled", "uncertain")
+            and str(e.get("created_at") or "")[:10] >= "2099-01-01"
+        )
+        return not (spent >= global_cap or (spent + reserved_minor) > global_cap)
+
     def _exec_rpc(self, fn_name: str, params: dict):
         res = MagicMock()
         if fn_name == "billing_reserve_usage":
@@ -187,6 +202,9 @@ class _FakeBillingServiceClient:
                 self.store["tenant_billing"].append(b)
             ks = params["p_key_source"]
             if ks in ("platform", "platform_fallback"):
+                if not self._check_global_cap(int(params.get("p_reserved_minor") or 0)):
+                    res.data = {"allowed": False, "reason": "global_daily_cap"}
+                    return res
                 pending_cnt = sum(
                     1
                     for e in self.store["usage_events"]
@@ -279,6 +297,9 @@ class _FakeBillingServiceClient:
             if s is None:
                 s = {"user_id": uid, "free_quota_total": params.get("p_default_quota", 25), "free_quota_used": 0}
                 self.store["solo_usage"].append(s)
+            if not self._check_global_cap(int(params.get("p_reserved_minor") or 0)):
+                res.data = {"allowed": False, "reason": "global_daily_cap"}
+                return res
             pending_solo = sum(
                 1
                 for e in self.store["usage_events"]

@@ -206,19 +206,11 @@ def _execute_metered_platform_for_tenant(
         check_monthly_spend_limit_and_alerts(tenant_id, billing_row)
 
     model_name = groq_model or DEFAULT_GROQ_MODEL
-    pricing = get_model_pricing("groq", model_name)
-    is_credits_charge = bool(
-        billing_row
-        and (
-            billing_row.get("billing_mode") == "credits"
-            or (
-                key_source == "platform_fallback"
-                and int(billing_row.get("free_quota_used") or 0) >= int(billing_row.get("free_quota_total") or 0)
-            )
-        )
-    )
+    pricing = get_model_pricing("groq", model_name, strict=True)
     est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + max_output_tokens, 1)
-    est_minor = estimate_reservation_minor(len(system_prompt) + len(user_prompt), max_output_tokens, pricing) if is_credits_charge else 0
+    est_minor = estimate_reservation_minor(
+        len(system_prompt) + len(user_prompt), max_output_tokens, pricing, strict=True
+    )
 
     consume_trial = True
     question_id = (req_ctx or {}).get("question_id") or None
@@ -261,7 +253,7 @@ def _execute_metered_platform_for_tenant(
         release_tenant_usage(request_id=request_id, final_status="failed")
         raise
 
-    actual_cost = calculate_token_cost_minor(resp.input_tokens, resp.output_tokens, pricing) if is_credits_charge else 0
+    actual_cost = calculate_token_cost_minor(resp.input_tokens, resp.output_tokens, pricing)
     consume_trial = True
     if req_ctx is not None:
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
@@ -439,10 +431,10 @@ def invoke_ai_chat(
         check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
         if workspace_scope == "solo" and effective_user_id:
             solo_model = groq_model or DEFAULT_GROQ_MODEL
-            solo_pricing = get_model_pricing("groq", solo_model)
+            solo_pricing = get_model_pricing("groq", solo_model, strict=True)
             solo_est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + bounded_max_tokens, 1)
             solo_est_minor = estimate_reservation_minor(
-                len(system_prompt) + len(user_prompt), bounded_max_tokens, solo_pricing
+                len(system_prompt) + len(user_prompt), bounded_max_tokens, solo_pricing, strict=True
             )
             res_solo = reserve_solo_usage(
                 request_id=request_id,
