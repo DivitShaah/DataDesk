@@ -56,8 +56,15 @@ class LivePostgresBillingConcurrencyTests(unittest.TestCase):
         return tid
 
     def _cleanup_tenant(self, tid: str) -> None:
-        with self.conn.cursor() as cur:
-            cur.execute("DELETE FROM public.tenants WHERE id = %s", (tid,))
+        with self.conn:
+            with self.conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.credit_ledger DISABLE TRIGGER trg_credit_ledger_no_delete")
+                cur.execute("ALTER TABLE public.usage_events DISABLE TRIGGER trg_usage_events_no_delete")
+                try:
+                    cur.execute("DELETE FROM public.tenants WHERE id = %s", (tid,))
+                finally:
+                    cur.execute("ALTER TABLE public.usage_events ENABLE TRIGGER trg_usage_events_no_delete")
+                    cur.execute("ALTER TABLE public.credit_ledger ENABLE TRIGGER trg_credit_ledger_no_delete")
 
     def _call_reserve(self, tid: str, req_id: str, reserved_minor: int = 10) -> dict:
         conn = psycopg2.connect(TEST_DSN)
@@ -197,8 +204,8 @@ class LivePostgresBillingConcurrencyTests(unittest.TestCase):
             "public.billing_settle_public_demo_usage(text, integer, integer, bigint)",
         )
         with self.conn.cursor() as cur:
-            for role in ("PUBLIC", "anon", "authenticated", "nl2sql_app"):
-                if role != "PUBLIC":
+            for role in ("public", "anon", "authenticated", "nl2sql_app"):
+                if role != "public":
                     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
                     if cur.fetchone() is None:
                         continue
