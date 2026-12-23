@@ -119,6 +119,19 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .tbl-schema-cols{display:flex;flex-direction:column;gap:5px}
 .tbl-schema-col{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;color:#d4d4d8;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
 @media (max-width:640px){.tbl-pop-body{grid-template-columns:1fr;height:auto}.tbl-pop-list{max-height:180px}.tbl-schema-pane{border-left:none;border-top:1px solid rgba(255,255,255,.08);max-height:140px}}
+.rbac-split{display:grid;grid-template-columns:34% 1fr;gap:16px;align-items:start}
+@media (max-width:860px){.rbac-split{grid-template-columns:1fr}}
+.rbac-roles-stack{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.rbac-role-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,.02);cursor:pointer;transition:background .15s,border-color .15s}
+.rbac-role-row:hover,.rbac-role-row.active{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.34)}
+.rbac-role-meta{font-size:11.5px;color:var(--muted);margin-top:2px}
+.rbac-pill-grid{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0;max-height:220px;overflow-y:auto;padding:2px 0}
+.rbac-tbl-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:12.5px;border:1px solid var(--border-soft);background:rgba(255,255,255,.03);color:#a1a1aa;cursor:pointer;user-select:none;transition:all .14s}
+.rbac-tbl-pill:hover{border-color:rgba(255,255,255,.28);color:#e4e4e7}
+.rbac-tbl-pill.checked{background:#ffffff;color:#09090b;border-color:#ffffff;font-weight:500}
+.rbac-tbl-pill input{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
+.dd-modal-backdrop{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.74);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px}
+.dd-modal{width:100%;max-width:500px;background:#0c0c10;border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.75)}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 .ai-analysis-bar{margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -317,57 +330,69 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         <div class="panel">
           <div class="row-between">
             <div>
-              <h2 style="font-size:19px;font-weight:500;margin-bottom:4px">Connect a Data Source</h2>
-              <p class="muted" style="font-size:13.5px">Choose from relational databases, cloud warehouses, edge SQLite, files, or NoSQL. Credentials are encrypted with Fernet.</p>
+              <h2 style="font-size:19px;font-weight:500;margin-bottom:3px">Connected Data Sources</h2>
+              <p class="muted" style="font-size:13px">Manage existing database connections, permitted tables, and uploaded datasets.</p>
             </div>
+            <button type="button" id="toggle-add-source-btn" class="btn btn-solid btn-sm">+ Add Data Source</button>
           </div>
-          <div class="conn-toolbar">
-            <input type="text" id="conn-search-input" placeholder="Search connectors..." aria-label="Search connectors">
-            <div class="conn-cats" id="conn-cat-pills">
-              <button type="button" class="conn-cat-btn active" data-cat="all">All</button>
-              <button type="button" class="conn-cat-btn" data-cat="relational">Relational</button>
-              <button type="button" class="conn-cat-btn" data-cat="warehouse">Warehouses</button>
-              <button type="button" class="conn-cat-btn" data-cat="edge">Edge</button>
-              <button type="button" class="conn-cat-btn" data-cat="files">Files &amp; URLs</button>
-              <button type="button" class="conn-cat-btn" data-cat="nosql">NoSQL</button>
-            </div>
-          </div>
-          <div class="connector-grid" id="connector-grid"></div>
         </div>
-
-        <div class="panel" id="dynamic-connector-panel">
-          <h2 id="dyn-conn-title" style="font-size:18px;font-weight:500;margin-bottom:4px">Connect PostgreSQL</h2>
-          <p id="dyn-conn-sub" class="muted" style="margin-bottom:14px">Enter your connector details below.</p>
-          <div id="conn-feedback" style="margin-bottom:12px"></div>
-          <div id="ds-feedback" style="margin-bottom:12px"></div>
-
-          <form id="form-add-conn">
-            <div class="grid-2" id="dyn-conn-fields" style="margin-bottom:14px"></div>
-            <div class="row-between">
-              <button type="button" id="conn-test-btn" class="btn btn-ghost">Test Connection</button>
-              <button type="submit" class="btn btn-solid" id="conn-save-btn">Save &amp; Discover Schema</button>
-            </div>
-          </form>
-
-          <form id="form-upload-ds" class="hidden">
-            <div class="grid-2" style="margin-bottom:12px">
-              <div><label class="field-label" for="ds-name">Dataset Name (optional)</label><input type="text" id="ds-name" placeholder="Sales Q4 Sheet"></div>
-              <div><label class="field-label" for="ds-file" id="ds-file-label">File (.csv, .xlsx, .db, .sqlite)</label><input type="file" id="ds-file" accept=".csv,.xlsx,.db,.sqlite" required></div>
-            </div>
-            <button type="submit" class="btn btn-solid" id="ds-upload-btn">Upload &amp; Discover Tables</button>
-          </form>
-
-          <form id="form-import-url" class="hidden">
-            <div class="grid-2" style="margin-bottom:12px">
-              <div><label class="field-label" for="url-ds-name">Dataset Name (optional)</label><input type="text" id="url-ds-name" placeholder="Q4 Revenue Sheet"></div>
-              <div><label class="field-label" for="url-ds-link">Public Google Sheet or CSV URL (https://)</label><input type="url" id="url-ds-link" required placeholder="https://docs.google.com/spreadsheets/d/..."></div>
-            </div>
-            <button type="submit" class="btn btn-solid" id="url-import-btn">Import Sheet / CSV</button>
-          </form>
-        </div>
-
-        <div id="ds-list"></div>
         <div id="conn-list"></div>
+        <div id="ds-list"></div>
+
+        <details id="add-source-drawer" style="margin-top:14px;padding:0;border:none;background:transparent">
+          <summary style="padding:12px 16px;border:1px solid var(--border-soft);border-radius:10px;background:rgba(255,255,255,.025);margin-bottom:12px">Add a New Data Source (Databases, Warehouses, Files &amp; NoSQL)</summary>
+          <div class="panel">
+            <div class="row-between">
+              <div>
+                <h2 style="font-size:18px;font-weight:500;margin-bottom:4px">Choose a Connector</h2>
+                <p class="muted" style="font-size:13px">Credentials are encrypted server-side with Fernet.</p>
+              </div>
+            </div>
+            <div class="conn-toolbar">
+              <input type="text" id="conn-search-input" placeholder="Search connectors..." aria-label="Search connectors">
+              <div class="conn-cats" id="conn-cat-pills">
+                <button type="button" class="conn-cat-btn active" data-cat="all">All</button>
+                <button type="button" class="conn-cat-btn" data-cat="relational">Relational</button>
+                <button type="button" class="conn-cat-btn" data-cat="warehouse">Warehouses</button>
+                <button type="button" class="conn-cat-btn" data-cat="edge">Edge</button>
+                <button type="button" class="conn-cat-btn" data-cat="files">Files &amp; URLs</button>
+                <button type="button" class="conn-cat-btn" data-cat="nosql">NoSQL</button>
+              </div>
+            </div>
+            <div class="connector-grid" id="connector-grid"></div>
+          </div>
+
+          <div class="panel" id="dynamic-connector-panel">
+            <h2 id="dyn-conn-title" style="font-size:18px;font-weight:500;margin-bottom:4px">Connect PostgreSQL</h2>
+            <p id="dyn-conn-sub" class="muted" style="margin-bottom:14px">Enter your connector details below.</p>
+            <div id="conn-feedback" style="margin-bottom:12px"></div>
+            <div id="ds-feedback" style="margin-bottom:12px"></div>
+
+            <form id="form-add-conn">
+              <div class="grid-2" id="dyn-conn-fields" style="margin-bottom:14px"></div>
+              <div class="row-between">
+                <button type="button" id="conn-test-btn" class="btn btn-ghost">Test Connection</button>
+                <button type="submit" class="btn btn-solid" id="conn-save-btn">Save &amp; Discover Schema</button>
+              </div>
+            </form>
+
+            <form id="form-upload-ds" class="hidden">
+              <div class="grid-2" style="margin-bottom:12px">
+                <div><label class="field-label" for="ds-name">Dataset Name (optional)</label><input type="text" id="ds-name" placeholder="Sales Q4 Sheet"></div>
+                <div><label class="field-label" for="ds-file" id="ds-file-label">File (.csv, .xlsx, .db, .sqlite)</label><input type="file" id="ds-file" accept=".csv,.xlsx,.db,.sqlite" required></div>
+              </div>
+              <button type="submit" class="btn btn-solid" id="ds-upload-btn">Upload &amp; Discover Tables</button>
+            </form>
+
+            <form id="form-import-url" class="hidden">
+              <div class="grid-2" style="margin-bottom:12px">
+                <div><label class="field-label" for="url-ds-name">Dataset Name (optional)</label><input type="text" id="url-ds-name" placeholder="Q4 Revenue Sheet"></div>
+                <div><label class="field-label" for="url-ds-link">Public Google Sheet or CSV URL (https://)</label><input type="url" id="url-ds-link" required placeholder="https://docs.google.com/spreadsheets/d/..."></div>
+              </div>
+              <button type="submit" class="btn btn-solid" id="url-import-btn">Import Sheet / CSV</button>
+            </form>
+          </div>
+        </details>
       </div>
 
       <div id="cust-tab-history" class="hidden">
@@ -412,47 +437,96 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           <div class="panel">
             <div class="row-between">
               <div>
-                <strong id="rbac-co-title" style="font-size:16px">Company Workspace</strong>
+                <strong id="rbac-co-title" style="font-size:17px">Company Workspace</strong>
                 <div class="muted" id="rbac-co-meta" style="font-size:13px;margin-top:2px"></div>
               </div>
-              <button type="button" id="rbac-refresh-btn" class="btn btn-ghost btn-sm">Refresh RBAC</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" id="rbac-open-role-modal-btn" class="btn btn-solid btn-sm">+ New Role</button>
+                <button type="button" id="rbac-open-member-modal-btn" class="btn btn-ghost btn-sm">+ Invite / Add Member</button>
+                <button type="button" id="rbac-refresh-btn" class="btn btn-ghost btn-sm">Refresh</button>
+              </div>
             </div>
             <div id="rbac-fb" style="margin-top:10px"></div>
           </div>
 
-          <div class="panel">
-            <strong>1. Department Roles &amp; Database/Table Permissions</strong>
-            <p class="muted" style="margin:4px 0 12px">Create department roles (e.g. Sales, Accounts) and choose exactly which databases and tables each role can query.</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-              <input type="text" id="rbac-role-name" placeholder="New role name (e.g. Marketing)" style="max-width:240px">
-              <label class="check-item" style="font-size:12.5px"><input type="checkbox" id="rbac-role-export" checked><span>Allow Exports</span></label>
-              <button type="button" id="rbac-add-role-btn" class="btn btn-solid btn-sm">Create Role</button>
-            </div>
-            <div id="rbac-roles-list" style="margin-bottom:14px"></div>
-            <div class="grid-2" style="margin-bottom:12px">
-              <div>
-                <label class="field-label" for="rbac-perm-role">Select Role</label>
-                <select id="rbac-perm-role"></select>
+          <div class="rbac-split">
+            <div class="panel">
+              <div class="row-between">
+                <strong>Roles</strong>
+                <span class="muted" style="font-size:12px">Click a role to configure</span>
               </div>
-              <div>
-                <label class="field-label" for="rbac-perm-source">Select Data Source</label>
-                <select id="rbac-perm-source"></select>
+              <div id="rbac-roles-list" class="rbac-roles-stack"></div>
+            </div>
+
+            <div class="panel">
+              <div class="row-between" style="margin-bottom:10px">
+                <div>
+                  <strong id="rbac-selected-role-title">Permissions &amp; Tables</strong>
+                  <div class="muted" style="font-size:12.5px">Select which tables this role can query.</div>
+                </div>
               </div>
+              <div class="grid-2" style="margin-bottom:10px">
+                <div>
+                  <label class="field-label" for="rbac-perm-role">Role</label>
+                  <select id="rbac-perm-role"></select>
+                </div>
+                <div>
+                  <label class="field-label" for="rbac-perm-source">Data Source</label>
+                  <select id="rbac-perm-source"></select>
+                </div>
+              </div>
+              <div id="rbac-perm-tables-box" style="margin-bottom:12px"></div>
+              <div class="row-between" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" id="rbac-save-perm-btn" class="btn btn-solid btn-sm">Save Permissions</button>
+                  <button type="button" id="rbac-revoke-perm-btn" class="btn btn-ghost btn-sm">Revoke Access</button>
+                </div>
+              </div>
+              <details>
+                <summary style="font-size:12.5px;color:var(--muted)">All Active Role-Table Rules</summary>
+                <div id="rbac-perms-summary" style="margin-top:8px"></div>
+              </details>
             </div>
-            <div id="rbac-perm-tables-box" style="margin-bottom:12px"></div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
-              <button type="button" id="rbac-save-perm-btn" class="btn btn-solid btn-sm">Save Role Permissions</button>
-              <button type="button" id="rbac-revoke-perm-btn" class="btn btn-ghost btn-sm">Revoke Source Access</button>
-            </div>
-            <div id="rbac-perms-summary"></div>
           </div>
 
-          <div class="panel">
-            <strong>2. Team Members &amp; Invites</strong>
-            <p class="muted" style="margin:4px 0 12px">Create employee logins directly or generate a one-time invite code for a specific department role.</p>
-            <div class="grid-2" style="margin-bottom:16px">
-              <div>
-                <label class="field-label">Add Team Member Directly</label>
+          <div class="panel" style="margin-top:14px">
+            <div class="row-between" style="margin-bottom:8px">
+              <strong>Team Members</strong>
+              <span class="muted" style="font-size:12px">Role changes apply on the next request</span>
+            </div>
+            <div id="rbac-members-table"></div>
+          </div>
+
+          <!-- Role Create / Edit Modal -->
+          <div id="rbac-role-modal" class="dd-modal-backdrop hidden" role="dialog" aria-modal="true">
+            <div class="dd-modal">
+              <div class="row-between" style="margin-bottom:12px">
+                <strong id="rbac-role-modal-title" style="font-size:16px">Create Department Role</strong>
+                <button type="button" class="btn btn-ghost btn-sm" id="rbac-close-role-modal">&times;</button>
+              </div>
+              <input type="hidden" id="rbac-edit-role-id" value="">
+              <label class="field-label" for="rbac-role-name">Role Name</label>
+              <input type="text" id="rbac-role-name" placeholder="e.g. Marketing" style="margin-bottom:12px">
+              <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px">
+                <label class="check-item" style="font-size:13px"><input type="checkbox" id="rbac-role-query" checked><span>Can Query</span></label>
+                <label class="check-item" style="font-size:13px"><input type="checkbox" id="rbac-role-export" checked><span>Allow Exports</span></label>
+              </div>
+              <div class="row-between">
+                <button type="button" class="btn btn-ghost btn-sm" id="rbac-cancel-role-modal">Cancel</button>
+                <button type="button" id="rbac-add-role-btn" class="btn btn-solid btn-sm">Save Role</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Invite / Add Member Modal -->
+          <div id="rbac-member-modal" class="dd-modal-backdrop hidden" role="dialog" aria-modal="true">
+            <div class="dd-modal">
+              <div class="row-between" style="margin-bottom:12px">
+                <strong style="font-size:16px">Invite or Add Team Member</strong>
+                <button type="button" class="btn btn-ghost btn-sm" id="rbac-close-member-modal">&times;</button>
+              </div>
+              <div style="margin-bottom:16px">
+                <label class="field-label">Add Member Directly</label>
                 <div style="display:flex;flex-direction:column;gap:8px">
                   <input type="text" id="rbac-mem-name" placeholder="Full name">
                   <input type="email" id="rbac-mem-email" placeholder="sales.lead@company.com">
@@ -463,8 +537,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                   </div>
                 </div>
               </div>
-              <div>
-                <label class="field-label">Generate Invite Code</label>
+              <div style="border-top:1px solid var(--border-soft);padding-top:14px">
+                <label class="field-label">Or Generate One-Time Invite Code</label>
                 <div style="display:flex;flex-direction:column;gap:8px">
                   <select id="rbac-inv-role"></select>
                   <input type="email" id="rbac-inv-email" placeholder="Optional: restrict to email">
@@ -473,7 +547,6 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 </div>
               </div>
             </div>
-            <div id="rbac-members-table"></div>
           </div>
         </div>
       </div>
@@ -1504,6 +1577,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     sel.innerHTML = opts.length ? opts.join("") : '<option value="">No data sources added yet</option>';
     var totalCount = (state.connections || []).length + (state.datasets || []).length;
     document.getElementById("cust-conn-tab-btn").textContent = "Data Sources (" + totalCount + ")";
+    var drawer = document.getElementById("add-source-drawer");
+    if(drawer) drawer.open = (totalCount === 0);
     var runBtn = document.getElementById("cust-run-btn");
     var tCtx = state.user && state.user.tenant;
     var noAccess = Boolean(tCtx && (tCtx.can_query === false || (!tCtx.is_admin && totalCount === 0)));
@@ -2123,10 +2198,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var allowAll = existing ? Boolean(existing.allow_all_tables) : false;
     var allowedSet = new Set((existing && existing.allowed_tables) || []);
     var tables = (src && src.tables) || [];
+    var selRoleOpt = (ov.roles || []).find(function(r){ return r.id === roleId; });
+    var titleEl = document.getElementById("rbac-selected-role-title");
+    if(titleEl) titleEl.textContent = (selRoleOpt ? selRoleOpt.name + " — " : "") + "Permissions & Tables";
     box.innerHTML =
-      '<div style="margin-bottom:8px"><label class="check-item" style="font-size:13px;font-weight:500"><input type="checkbox" id="rbac-allow-all-cb" '+(allowAll?"checked":"")+'><span>Allow all tables in this source</span></label></div>' +
-      '<div class="check-grid" id="rbac-tbl-checks" style="'+(allowAll?"opacity:.45;pointer-events:none":"")+'">' +
-        (tables.length ? tables.map(function(t){ return '<label class="check-item"><input type="checkbox" class="rbac-tbl-cb" value="'+esc(t)+'" '+(allowedSet.has(t)?"checked":"")+'><span>'+esc(t)+'</span></label>'; }).join("") : '<span class="muted">No tables discovered yet.</span>') +
+      '<div class="row-between" style="margin-bottom:8px;gap:10px">' +
+        '<label class="check-item" style="font-size:13px;font-weight:500"><input type="checkbox" id="rbac-allow-all-cb" '+(allowAll?"checked":"")+'><span>Allow all tables in this source</span></label>' +
+        '<input type="text" id="rbac-tbl-search" placeholder="Filter '+tables.length+' tables..." style="max-width:220px;padding:6px 10px;font-size:12.5px">' +
+      '</div>' +
+      '<div class="rbac-pill-grid" id="rbac-tbl-checks" style="'+(allowAll?"opacity:.45;pointer-events:none":"")+'">' +
+        (tables.length ? tables.map(function(t){
+          var chk = allowedSet.has(t);
+          return '<label class="rbac-tbl-pill'+(chk?" checked":"")+'" data-tbl="'+esc(t.toLowerCase())+'"><input type="checkbox" class="rbac-tbl-cb" value="'+esc(t)+'" '+(chk?"checked":"")+'><span>'+esc(t)+'</span></label>';
+        }).join("") : '<span class="muted">No tables discovered yet.</span>') +
       '</div>';
     var allCb = document.getElementById("rbac-allow-all-cb");
     if(allCb){
@@ -2135,6 +2219,20 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         if(g){ g.style.opacity = allCb.checked ? ".45" : "1"; g.style.pointerEvents = allCb.checked ? "none" : "auto"; }
       });
     }
+    var tblSearch = document.getElementById("rbac-tbl-search");
+    if(tblSearch){
+      tblSearch.addEventListener("input", function(){
+        var q = tblSearch.value.trim().toLowerCase();
+        box.querySelectorAll(".rbac-tbl-pill").forEach(function(p){
+          p.style.display = (!q || p.dataset.tbl.indexOf(q) >= 0) ? "" : "none";
+        });
+      });
+    }
+    box.querySelectorAll(".rbac-tbl-cb").forEach(function(cb){
+      cb.addEventListener("change", function(){
+        if(cb.parentElement) cb.parentElement.classList.toggle("checked", cb.checked);
+      });
+    });
   }
 
   async function loadRbacOverview(){
@@ -2160,42 +2258,64 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var ov = res.data;
     rbacState.overview = ov;
     document.getElementById("rbac-co-title").textContent = ov.tenant.tenant_name;
-    document.getElementById("rbac-co-meta").textContent = "Company Code (for login & invites): " + ov.tenant.tenant_slug + " · Roles: " + (ov.roles || []).length + " · Members: " + (ov.members || []).length;
+    document.getElementById("rbac-co-meta").textContent = "Code: " + ov.tenant.tenant_slug + " · Roles: " + (ov.roles || []).length + " · Members: " + (ov.members || []).length;
 
     var nonAdminRoles = (ov.roles || []).filter(function(r){ return !r.is_admin; });
     var allRoles = ov.roles || [];
+    var prevRole = (document.getElementById("rbac-perm-role") || {}).value || "";
+    var activePermRole = nonAdminRoles.some(function(r){ return r.id === prevRole; }) ? prevRole : ((nonAdminRoles[0] && nonAdminRoles[0].id) || "");
+
+    document.getElementById("rbac-perm-role").innerHTML = nonAdminRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
+    if(activePermRole) document.getElementById("rbac-perm-role").value = activePermRole;
+    document.getElementById("rbac-mem-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
+    document.getElementById("rbac-inv-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
+    document.getElementById("rbac-perm-source").innerHTML = (ov.sources || []).map(function(s){
+      return '<option value="'+esc(s.source_type+":"+s.source_id)+'">'+esc(s.name)+'</option>';
+    }).join("");
+
+    var permCountByRole = {};
+    (ov.permissions || []).forEach(function(p){
+      var cnt = p.allow_all_tables ? "All" : ((p.allowed_tables || []).length);
+      permCountByRole[p.role_id] = cnt + " tables";
+    });
     var rolesListEl = document.getElementById("rbac-roles-list");
     if(rolesListEl){
-      rolesListEl.innerHTML = allRoles.length ? '<div style="display:flex;gap:8px;flex-wrap:wrap">' + allRoles.map(function(r){
-        if(r.is_admin) return '<span class="chip" style="cursor:default">' + esc(r.name) + ' (System Admin)</span>';
-        return '<span class="chip" style="display:inline-flex;align-items:center;gap:6px">' + esc(r.name) + (r.can_export ? '' : ' [No Export]') +
-          '<button type="button" class="btn btn-ghost btn-sm rbac-edit-role-btn" data-rid="'+esc(r.id)+'" data-rname="'+esc(r.name)+'" data-rexport="'+(r.can_export?"1":"0")+'" style="padding:1px 6px;font-size:11px">Edit</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm rbac-del-role-btn" data-rid="'+esc(r.id)+'" style="padding:1px 6px;font-size:11px">Delete</button></span>';
-      }).join("") + '</div>' : '';
+      rolesListEl.innerHTML = allRoles.map(function(r){
+        var isActive = r.id === activePermRole;
+        var meta = r.is_admin ? "System Admin · Full access" : ((permCountByRole[r.id] || "0 tables") + " · " + (r.can_export ? "Export On" : "No Export"));
+        var actions = r.is_admin ? '' :
+          '<div style="display:flex;gap:4px">' +
+            '<button type="button" class="btn btn-ghost btn-sm rbac-edit-role-btn" data-rid="'+esc(r.id)+'" data-rname="'+esc(r.name)+'" data-rquery="'+(r.can_query!==false?"1":"0")+'" data-rexport="'+(r.can_export?"1":"0")+'" style="padding:3px 8px;font-size:11.5px">Edit</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm rbac-del-role-btn" data-rid="'+esc(r.id)+'" style="padding:3px 8px;font-size:11.5px">Del</button>' +
+          '</div>';
+        return '<div class="rbac-role-row'+(isActive?" active":"")+'" data-rid="'+esc(r.id)+'" data-admin="'+(r.is_admin?"1":"0")+'">' +
+          '<div><div style="font-size:13.5px;font-weight:500">'+esc(r.name)+'</div><div class="rbac-role-meta">'+esc(meta)+'</div></div>' +
+          actions + '</div>';
+      }).join("");
+      rolesListEl.querySelectorAll(".rbac-role-row").forEach(function(row){
+        row.addEventListener("click", function(e){
+          if(e.target.closest("button") || row.dataset.admin === "1") return;
+          rolesListEl.querySelectorAll(".rbac-role-row").forEach(function(x){ x.classList.remove("active"); });
+          row.classList.add("active");
+          var sel = document.getElementById("rbac-perm-role");
+          if(sel){ sel.value = row.dataset.rid; renderRbacPermTables(); }
+        });
+      });
       rolesListEl.querySelectorAll(".rbac-edit-role-btn").forEach(function(btn){
-        btn.addEventListener("click", async function(){
-          var nextName = window.prompt("Rename role:", btn.dataset.rname || "");
-          if(nextName === null) return;
-          var allowExp = window.confirm("Allow exports for this role? (OK = Yes, Cancel = No)");
-          var er = await api("/api/tenant/roles/" + btn.dataset.rid, {method:"PUT", body: JSON.stringify({name: nextName, can_export: allowExp})});
-          if(!er.ok) document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((er.data && er.data.error) || "Could not update role.")+'</div>';
-          else loadRbacOverview();
+        btn.addEventListener("click", function(e){
+          e.stopPropagation();
+          openRoleModal(btn.dataset.rid, btn.dataset.rname || "", btn.dataset.rquery === "1", btn.dataset.rexport === "1");
         });
       });
       rolesListEl.querySelectorAll(".rbac-del-role-btn").forEach(function(btn){
-        btn.addEventListener("click", async function(){
+        btn.addEventListener("click", async function(e){
+          e.stopPropagation();
           var dr = await api("/api/tenant/roles/" + btn.dataset.rid, {method:"DELETE"});
           if(!dr.ok) document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((dr.data && dr.data.error) || "Could not delete role.")+'</div>';
           else loadRbacOverview();
         });
       });
     }
-    document.getElementById("rbac-perm-role").innerHTML = nonAdminRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
-    document.getElementById("rbac-mem-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
-    document.getElementById("rbac-inv-role").innerHTML = allRoles.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.name)+'</option>'; }).join("");
-    document.getElementById("rbac-perm-source").innerHTML = (ov.sources || []).map(function(s){
-      return '<option value="'+esc(s.source_type+":"+s.source_id)+'">'+esc(s.name)+'</option>';
-    }).join("");
     renderRbacPermTables();
 
     var roleById = {};
@@ -2245,23 +2365,57 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     });
   }
 
+  var toggleAddSrcBtn = document.getElementById("toggle-add-source-btn");
+  if(toggleAddSrcBtn) toggleAddSrcBtn.addEventListener("click", function(){
+    var dr = document.getElementById("add-source-drawer");
+    if(dr){ dr.open = true; dr.scrollIntoView({behavior:"smooth", block:"start"}); }
+  });
+  function openRoleModal(roleId, roleName, canQuery, canExport){
+    document.getElementById("rbac-edit-role-id").value = roleId || "";
+    document.getElementById("rbac-role-name").value = roleName || "";
+    document.getElementById("rbac-role-query").checked = roleId ? Boolean(canQuery) : true;
+    document.getElementById("rbac-role-export").checked = roleId ? Boolean(canExport) : true;
+    document.getElementById("rbac-role-modal-title").textContent = roleId ? "Edit Department Role" : "Create Department Role";
+    document.getElementById("rbac-role-modal").classList.remove("hidden");
+  }
+  function closeRoleModal(){ document.getElementById("rbac-role-modal").classList.add("hidden"); }
+  function openMemberModal(){ document.getElementById("rbac-member-modal").classList.remove("hidden"); }
+  function closeMemberModal(){ document.getElementById("rbac-member-modal").classList.add("hidden"); }
+  var openRoleBtn = document.getElementById("rbac-open-role-modal-btn");
+  if(openRoleBtn) openRoleBtn.addEventListener("click", function(){ openRoleModal("", "", true, true); });
+  var openMemBtn = document.getElementById("rbac-open-member-modal-btn");
+  if(openMemBtn) openMemBtn.addEventListener("click", openMemberModal);
+  ["rbac-close-role-modal","rbac-cancel-role-modal"].forEach(function(id){
+    var b = document.getElementById(id); if(b) b.addEventListener("click", closeRoleModal);
+  });
+  var closeMemBtn = document.getElementById("rbac-close-member-modal");
+  if(closeMemBtn) closeMemBtn.addEventListener("click", closeMemberModal);
+
   ["rbac-perm-role","rbac-perm-source"].forEach(function(id){
     var el = document.getElementById(id);
-    if(el) el.addEventListener("change", renderRbacPermTables);
+    if(el) el.addEventListener("change", function(){
+      if(id === "rbac-perm-role"){
+        document.querySelectorAll(".rbac-role-row").forEach(function(x){ x.classList.toggle("active", x.dataset.rid === el.value); });
+      }
+      renderRbacPermTables();
+    });
   });
   var rbacRefreshBtn = document.getElementById("rbac-refresh-btn");
   if(rbacRefreshBtn) rbacRefreshBtn.addEventListener("click", loadRbacOverview);
   var rbacAddRoleBtn = document.getElementById("rbac-add-role-btn");
   if(rbacAddRoleBtn) rbacAddRoleBtn.addEventListener("click", async function(){
-    var r = await api("/api/tenant/roles", {
-      method:"POST",
-      body: JSON.stringify({
-        name: (document.getElementById("rbac-role-name") || {}).value || "",
-        can_export: Boolean((document.getElementById("rbac-role-export") || {}).checked)
-      })
-    });
+    var editId = (document.getElementById("rbac-edit-role-id") || {}).value || "";
+    var payload = {
+      name: (document.getElementById("rbac-role-name") || {}).value || "",
+      can_query: Boolean((document.getElementById("rbac-role-query") || {}).checked),
+      can_export: Boolean((document.getElementById("rbac-role-export") || {}).checked)
+    };
+    var r = editId
+      ? await api("/api/tenant/roles/" + editId, {method:"PUT", body: JSON.stringify(payload)})
+      : await api("/api/tenant/roles", {method:"POST", body: JSON.stringify(payload)});
+    closeRoleModal();
     if(r.ok){ document.getElementById("rbac-role-name").value = ""; loadRbacOverview(); }
-    else document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not create role.")+'</div>';
+    else document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not save role.")+'</div>';
   });
   async function saveOrRevokePerm(grant){
     var roleId = (document.getElementById("rbac-perm-role") || {}).value || "";
