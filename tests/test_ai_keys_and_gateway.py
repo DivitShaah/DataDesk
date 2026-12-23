@@ -180,6 +180,39 @@ class AIKeyCryptoAndRedactionTests(unittest.TestCase):
         self.assertIn("[REDACTED_API_KEY]", logged)
         self.assertNotIn("sk-proj-", redact_secrets("Authorization: Bearer sk-proj-abcdef1234567890"))
 
+    def test_tampered_ciphertext_and_invalid_master_key_raise(self):
+        k1 = Fernet.generate_key().decode()
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": k1}, clear=False):
+            ct, ver, _ = encrypt_ai_api_key("sk-test-12345678")
+            tampered = ct[:-4] + ("AAAA" if not ct.endswith("AAAA") else "BBBB")
+            with self.assertRaises(AIKeyCryptoError):
+                decrypt_ai_api_key(tampered, key_version=ver)
+
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": "not-a-valid-fernet-key"}, clear=False):
+            with self.assertRaises(AIKeyCryptoError):
+                encrypt_ai_api_key("sk-test-12345678")
+
+    def test_log_redaction_scrubs_v9_key_and_exception_tracebacks(self):
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(ApiKeyRedactionFilter())
+        test_logger = logging.getLogger("test.redaction.tb")
+        test_logger.handlers = [handler]
+        test_logger.setLevel(logging.INFO)
+        test_logger.propagate = False
+
+        v9_secret = "V9SuperSecretFernetKeyValue1234567890="
+        leaked_key = "sk-live-" + "secret999999"
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY_V9": v9_secret}, clear=False):
+            try:
+                raise RuntimeError(f"boom with {leaked_key} and {v9_secret}")
+            except RuntimeError:
+                test_logger.exception("Unhandled failure")
+        logged = stream.getvalue()
+        self.assertNotIn(v9_secret, logged)
+        self.assertNotIn(leaked_key, logged)
+        self.assertIn("[REDACTED_API_KEY]", logged)
+
 
 class ProviderAdapterAndGatewayTests(unittest.TestCase):
     def test_universal_provider_registry_and_custom_https_guard(self):
@@ -188,13 +221,76 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
             self.assertIn(expected, ids)
 
         custom = get_provider_adapter("custom")
-        with self.assertRaises(ProviderCallError):
-            custom.chat_completion(
-                "sk-custom-12345678",
-                "sys",
-                "user",
-                base_url="http://insecure.example.com/v1",
-            )
+        for bad_url in (
+            "http://insecure.example.com/v1",
+            "https://localhost/v1",
+            "https://127.0.0.1/v1",
+            "https://169.254.169.254/latest/meta-data",
+            "https://metadata.google.internal/v1",
+            "https://10.0.0.1/v1",
+            "https://192.168.1.1/v1",
+            "https://[::1]/v1",
+            "https://user:pass@api.example.com/v1",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(ProviderCallError):
+                    custom.chat_completion(
+                        "sk-custom-12345678",
+                        "sys",
+                        "user",
+                        base_url=bad_url,
+                    )
+
+    def test_ssrf_blocks_dns_resolving_to_private_ip_and_blocks_redirects(self):
+        from services.ai_providers import _NoRedirectHandler, _http_post_json, _validate_https_base_url
+
+        # DNS resolves to private IP -> rejected
+        with patch("services.ai_providers.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.20.30.40", 443))]):
+            with self.assertRaises(ProviderCallError):
+                _validate_https_base_url("https://rebind.attacker.example/v1")
+
+        # HTTP redirect handler raises ProviderCallError instead of following redirect
+        handler = _NoRedirectHandler()
+        with self.assertRaises(ProviderCallError) as ctx:
+            handler.redirect_request(None, None, 302, "Found", {}, "http://169.254.169.254/")
+        self.assertEqual(ctx.exception.category, "bad_request")
+
+        # Provider timeout & HTTP error sanitization
+        import urllib.error
+
+        err_401 = urllib.error.HTTPError("https://api.openai.com/v1", 401, "Unauthorized", {}, None)
+        opener = MagicMock()
+        opener.open.side_effect = err_401
+        with patch("services.ai_providers.urllib.request.build_opener", return_value=opener):
+            with self.assertRaises(ProviderCallError) as e_auth:
+                _http_post_json("https://api.openai.com/v1/chat/completions", headers={"Authorization": "Bearer sk-secret123456"}, payload={}, timeout_seconds=5.0)
+            self.assertEqual(e_auth.exception.category, "auth_error")
+            self.assertNotIn("sk-secret123456", str(e_auth.exception))
+
+        opener.open.side_effect = TimeoutError("timed out")
+        with patch("services.ai_providers.urllib.request.build_opener", return_value=opener):
+            with self.assertRaises(ProviderCallError) as e_to:
+                _http_post_json("https://api.openai.com/v1/chat/completions", headers={}, payload={}, timeout_seconds=5.0)
+            self.assertEqual(e_to.exception.category, "timeout")
+
+    def test_has_llm_api_key_respects_gemini_fallback_flag(self):
+        from services.config import has_llm_api_key
+
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "", "GEMINI_API_KEY": "AIzaDemoOnly1234567890", "ENABLE_GEMINI_FALLBACK": "0"},
+            clear=False,
+        ):
+            with patch("services.config.get_setting", side_effect=lambda k: os.environ.get(k, "")):
+                self.assertFalse(has_llm_api_key())
+
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "", "GEMINI_API_KEY": "AIzaDemoOnly1234567890", "ENABLE_GEMINI_FALLBACK": "1"},
+            clear=False,
+        ):
+            with patch("services.config.get_setting", side_effect=lambda k: os.environ.get(k, "")):
+                self.assertTrue(has_llm_api_key())
 
     def test_gateway_uses_groq_by_default_and_gates_gemini(self):
         with patch.dict(
@@ -420,6 +516,31 @@ class TenantBYOKKeyServiceAndEndpointTests(unittest.TestCase):
             self.assertEqual(r3.status_code, 200)
             self.assertEqual(mock_set.call_args.args[0], "tenant-a")
 
+    def test_cross_tenant_key_isolation_for_get_and_delete(self):
+        svc = _FakeServiceClient()
+        master_key = Fernet.generate_key().decode()
+        good_adapter = MagicMock()
+        good_adapter.provider_id = "openai"
+        good_adapter.validate_key.return_value = (True, "ok")
+
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": master_key}, clear=False):
+            set_tenant_ai_key(
+                "tenant-a",
+                user_id="u-a",
+                is_admin=True,
+                provider="openai",
+                api_key="sk-tenant-a-9999",
+                service_client_factory=lambda: svc,
+                adapter_resolver=lambda _p: good_adapter,
+            )
+            # Tenant B admin sees no key and cannot delete Tenant A's key
+            b_status = get_tenant_ai_key_status("tenant-b", is_admin=True, service_client_factory=lambda: svc)
+            self.assertFalse(b_status["has_key"])
+            delete_tenant_ai_key("tenant-b", user_id="u-b", is_admin=True, service_client_factory=lambda: svc)
+            a_status = get_tenant_ai_key_status("tenant-a", is_admin=True, service_client_factory=lambda: svc)
+            self.assertTrue(a_status["has_key"])
+            self.assertEqual(a_status["last4"], "9999")
+
 
 class Migration005SecurityInspectionTests(unittest.TestCase):
     def test_migration_005_locks_down_tables_and_rpcs(self):
@@ -448,6 +569,10 @@ class Migration005SecurityInspectionTests(unittest.TestCase):
         self.assertIn("SECURITY DEFINER", mig)
         self.assertIn("SET search_path = public, pg_temp", mig)
         self.assertIn("TO service_role;", mig)
+        self.assertIn("status = 'reserved'", mig)
+        self.assertIn("v_pending_count", mig)
+        self.assertIn("v_pending_reserved", mig)
+        self.assertIn("p_tenant_id IS NULL", mig)
 
 
 if __name__ == "__main__":

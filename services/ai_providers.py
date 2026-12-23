@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import socket
 import urllib.error
@@ -40,17 +41,105 @@ class ProviderCallError(RuntimeError):
         self.status_code = status_code
 
 
+_BLOCKED_HOSTNAMES = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata.goog",
+    "169.254.169.254",
+    "0.0.0.0",
+    "::1",
+})
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return bool(
+        ip.is_global
+        and not (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    )
+
+
 def _validate_https_base_url(base_url: str) -> str:
     cleaned = (base_url or "").strip().rstrip("/")
     if not cleaned:
         return ""
     parsed = urlparse(cleaned)
-    if parsed.scheme != "https" or not parsed.netloc:
+    if parsed.scheme != "https" or not parsed.netloc or not parsed.hostname:
         raise ProviderCallError(
             "bad_request",
             "Custom provider endpoint must be a valid https:// URL.",
         )
+    if parsed.username or parsed.password:
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider endpoint must not contain embedded credentials.",
+        )
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if (
+        host in _BLOCKED_HOSTNAMES
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider endpoint cannot target localhost or internal hosts.",
+        )
+    try:
+        ipaddress.ip_address(host)
+        if not _is_public_ip(host):
+            raise ProviderCallError(
+                "bad_request",
+                "Custom provider endpoint cannot target private or reserved IP addresses.",
+            )
+        return cleaned
+    except ValueError:
+        pass
+
+    port = parsed.port or 443
+    try:
+        addr_info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider hostname could not be resolved.",
+        ) from exc
+
+    if not addr_info:
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider hostname resolved to no addresses.",
+        )
+    for item in addr_info:
+        resolved_ip = item[4][0]
+        if not _is_public_ip(resolved_ip):
+            raise ProviderCallError(
+                "bad_request",
+                "Custom provider endpoint resolved to a non-public IP address.",
+            )
     return cleaned
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block all HTTP redirects so Authorization/API-key headers are never forwarded."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ProviderCallError(
+            "bad_request",
+            "HTTP redirects are not permitted on AI provider endpoints.",
+            status_code=int(code),
+        )
 
 
 def _http_post_json(
@@ -70,10 +159,13 @@ def _http_post_json(
         },
         method="POST",
     )
+    opener = urllib.request.build_opener(_NoRedirectHandler)
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        with opener.open(req, timeout=timeout_seconds) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw)
+    except ProviderCallError:
+        raise
     except urllib.error.HTTPError as exc:
         code = int(exc.code)
         if code in (401, 403):

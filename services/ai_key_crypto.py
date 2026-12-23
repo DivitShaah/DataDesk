@@ -24,8 +24,7 @@ _KEY_PATTERNS = (
 
 _SENSITIVE_ENV_VARS = (
     "AI_KEY_MASTER_KEY",
-    "AI_KEY_MASTER_KEY_V2",
-    "AI_KEY_MASTER_KEY_V3",
+    *(f"AI_KEY_MASTER_KEY_V{v}" for v in range(2, 10)),
     "GROQ_API_KEY",
     "GEMINI_API_KEY",
     "SUPABASE_SERVICE_ROLE_KEY",

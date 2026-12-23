@@ -233,12 +233,10 @@ def retry_sql_for_error(
     dialect: str = "PostgreSQL",
     language: str = "en",
 ) -> SQLResponse | ParameterizedSQLResponse:
-    """Attempt controlled SQL repair via Groq when a retryable DB error occurs."""
+    """Attempt controlled SQL repair via the centralized AI Gateway when a retryable DB error occurs."""
     from services.config import sync_groq_env_from_secrets
 
     sync_groq_env_from_secrets()
-    if not os.environ.get("GROQ_API_KEY"):
-        raise RuntimeError("Automatic SQL retry requires GROQ_API_KEY.")
 
     from backend import correct_sql_with_error
 

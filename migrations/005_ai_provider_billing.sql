@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS public.usage_events (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Automatic retries after a timeout are disabled (max_retries=0) until attempt-level
+-- billing semantics are designed; therefore request_id remains globally unique.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_usage_events_request_id
     ON public.usage_events (request_id);
 
@@ -274,7 +276,28 @@ AS $$
 DECLARE
     v_billing public.tenant_billing%ROWTYPE;
     v_event_id uuid;
+    v_pending_count integer := 0;
+    v_pending_reserved bigint := 0;
 BEGIN
+    IF p_tenant_id IS NULL THEN
+        RAISE EXCEPTION 'p_tenant_id cannot be null.' USING ERRCODE = '22023';
+    END IF;
+    IF NULLIF(btrim(p_request_id), '') IS NULL THEN
+        RAISE EXCEPTION 'p_request_id cannot be empty.' USING ERRCODE = '22023';
+    END IF;
+    IF NULLIF(btrim(p_provider), '') IS NULL OR NULLIF(btrim(p_model), '') IS NULL THEN
+        RAISE EXCEPTION 'p_provider and p_model cannot be empty.' USING ERRCODE = '22023';
+    END IF;
+    IF p_key_source IS NULL OR p_key_source NOT IN ('platform', 'tenant', 'platform_fallback') THEN
+        RAISE EXCEPTION 'Invalid p_key_source: %', p_key_source USING ERRCODE = '22023';
+    END IF;
+    IF p_estimated_tokens IS NULL OR p_estimated_tokens < 0 THEN
+        RAISE EXCEPTION 'p_estimated_tokens must be >= 0.' USING ERRCODE = '22023';
+    END IF;
+    IF p_reserved_minor IS NULL OR p_reserved_minor < 0 THEN
+        RAISE EXCEPTION 'p_reserved_minor must be >= 0.' USING ERRCODE = '22023';
+    END IF;
+
     SELECT * INTO v_billing
     FROM public.tenant_billing
     WHERE tenant_id = p_tenant_id
@@ -292,15 +315,26 @@ BEGIN
     END IF;
 
     IF p_key_source IN ('platform', 'platform_fallback') THEN
+        -- Account for all in-flight reserved rows while holding the tenant_billing lock
+        SELECT
+            COUNT(*),
+            COALESCE(SUM(reserved_minor), 0)
+        INTO v_pending_count, v_pending_reserved
+        FROM public.usage_events
+        WHERE tenant_id = p_tenant_id
+          AND status = 'reserved'
+          AND key_source IN ('platform', 'platform_fallback');
+
         IF v_billing.billing_mode = 'free_trial' THEN
-            IF v_billing.free_quota_used >= v_billing.free_quota_total THEN
+            IF (v_billing.free_quota_used + v_pending_count) >= v_billing.free_quota_total THEN
                 RETURN jsonb_build_object('allowed', false, 'reason', 'free_quota_exhausted');
             END IF;
         ELSIF v_billing.billing_mode = 'credits' OR p_key_source = 'platform_fallback' THEN
-            IF p_key_source = 'platform_fallback' AND v_billing.free_quota_used < v_billing.free_quota_total THEN
+            IF p_key_source = 'platform_fallback'
+               AND (v_billing.free_quota_used + v_pending_count) < v_billing.free_quota_total THEN
                 -- Fallback uses remaining free quota first
                 NULL;
-            ELSIF v_billing.credits_balance_minor < GREATEST(p_reserved_minor, 1) THEN
+            ELSIF (v_billing.credits_balance_minor - v_pending_reserved) < GREATEST(p_reserved_minor, 1) THEN
                 RETURN jsonb_build_object('allowed', false, 'reason', 'insufficient_credits');
             END IF;
         END IF;
@@ -312,9 +346,9 @@ BEGIN
         estimated_tokens, reserved_minor, status
     )
     VALUES (
-        p_request_id, p_tenant_id, p_user_id, 'tenant',
-        p_provider, p_model, p_key_source,
-        GREATEST(p_estimated_tokens, 0), GREATEST(p_reserved_minor, 0), 'reserved'
+        btrim(p_request_id), p_tenant_id, p_user_id, 'tenant',
+        btrim(p_provider), btrim(p_model), p_key_source,
+        p_estimated_tokens, p_reserved_minor, 'reserved'
     )
     RETURNING id INTO v_event_id;
 
@@ -343,9 +377,19 @@ DECLARE
     v_billing public.tenant_billing%ROWTYPE;
     v_new_balance bigint;
 BEGIN
+    IF NULLIF(btrim(p_request_id), '') IS NULL THEN
+        RAISE EXCEPTION 'p_request_id cannot be empty.' USING ERRCODE = '22023';
+    END IF;
+    IF p_input_tokens IS NULL OR p_input_tokens < 0 OR p_output_tokens IS NULL OR p_output_tokens < 0 THEN
+        RAISE EXCEPTION 'Token counts must be >= 0.' USING ERRCODE = '22023';
+    END IF;
+    IF p_cost_minor IS NULL OR p_cost_minor < 0 THEN
+        RAISE EXCEPTION 'p_cost_minor must be >= 0.' USING ERRCODE = '22023';
+    END IF;
+
     SELECT * INTO v_event
     FROM public.usage_events
-    WHERE request_id = p_request_id
+    WHERE request_id = btrim(p_request_id)
     FOR UPDATE;
 
     IF NOT FOUND THEN
@@ -375,7 +419,7 @@ BEGIN
             )
             VALUES (
                 v_event.tenant_id, 'usage', - (v_billing.credits_balance_minor - v_new_balance),
-                v_new_balance, COALESCE(NULLIF(p_reference, ''), p_request_id), v_event.user_id
+                v_new_balance, COALESCE(NULLIF(p_reference, ''), btrim(p_request_id)), v_event.user_id
             );
             UPDATE public.tenant_billing
             SET credits_balance_minor = v_new_balance
@@ -385,9 +429,9 @@ BEGIN
 
     UPDATE public.usage_events
     SET
-        input_tokens = GREATEST(p_input_tokens, 0),
-        output_tokens = GREATEST(p_output_tokens, 0),
-        cost_minor = GREATEST(p_cost_minor, 0),
+        input_tokens = p_input_tokens,
+        output_tokens = p_output_tokens,
+        cost_minor = p_cost_minor,
         status = 'settled'
     WHERE id = v_event.id;
 
@@ -407,13 +451,16 @@ AS $$
 DECLARE
     v_event public.usage_events%ROWTYPE;
 BEGIN
-    IF p_final_status NOT IN ('released', 'failed', 'uncertain') THEN
+    IF NULLIF(btrim(p_request_id), '') IS NULL THEN
+        RAISE EXCEPTION 'p_request_id cannot be empty.' USING ERRCODE = '22023';
+    END IF;
+    IF p_final_status IS NULL OR p_final_status NOT IN ('released', 'failed', 'uncertain') THEN
         RAISE EXCEPTION 'Invalid release status: %', p_final_status USING ERRCODE = '22023';
     END IF;
 
     SELECT * INTO v_event
     FROM public.usage_events
-    WHERE request_id = p_request_id
+    WHERE request_id = btrim(p_request_id)
     FOR UPDATE;
 
     IF NOT FOUND THEN
@@ -448,8 +495,14 @@ DECLARE
     v_billing public.tenant_billing%ROWTYPE;
     v_new_balance bigint;
 BEGIN
-    IF p_entry_type NOT IN ('topup', 'usage', 'adjustment', 'refund') THEN
+    IF p_tenant_id IS NULL THEN
+        RAISE EXCEPTION 'p_tenant_id cannot be null.' USING ERRCODE = '22023';
+    END IF;
+    IF p_entry_type IS NULL OR p_entry_type NOT IN ('topup', 'usage', 'adjustment', 'refund') THEN
         RAISE EXCEPTION 'Invalid credit_ledger entry_type: %', p_entry_type USING ERRCODE = '22023';
+    END IF;
+    IF p_amount_minor IS NULL OR p_amount_minor = 0 THEN
+        RAISE EXCEPTION 'p_amount_minor must be a non-zero integer.' USING ERRCODE = '22023';
     END IF;
 
     SELECT * INTO v_billing

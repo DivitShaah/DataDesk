@@ -52,9 +52,17 @@ def sync_groq_env_from_secrets() -> None:
 
 
 def has_llm_api_key() -> bool:
-    """Return True when either primary GEMINI_API_KEY or fallback GROQ_API_KEY is set."""
+    """Return True when GROQ_API_KEY is set, or GEMINI_API_KEY when Gemini fallback is enabled."""
     sync_llm_env_from_secrets()
-    return bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GROQ_API_KEY"))
+    if os.environ.get("GROQ_API_KEY"):
+        return True
+    gemini_enabled = (
+        (get_setting("ENABLE_GEMINI_FALLBACK") or os.environ.get("ENABLE_GEMINI_FALLBACK") or "0")
+        .strip()
+        .lower()
+        in ("1", "true", "yes", "on")
+    )
+    return bool(gemini_enabled and os.environ.get("GEMINI_API_KEY"))
 
 
 def is_supabase_auth_configured() -> bool:
