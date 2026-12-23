@@ -452,6 +452,13 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             <div id="rbac-fb" style="margin-top:10px"></div>
           </div>
 
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 2px" id="rbac-subtabs-bar">
+            <button type="button" class="btn btn-ghost btn-sm" data-rbac-subtab="roles" style="border-color:rgba(255,255,255,0.55)">Roles &amp; Permissions</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-rbac-subtab="members">Team Members</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-rbac-subtab="ai">AI &amp; Billing</button>
+          </div>
+
+          <div id="rbac-subtab-roles">
           <div class="rbac-split">
             <div class="panel">
               <div class="row-between">
@@ -491,7 +498,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               </details>
             </div>
           </div>
+          </div>
 
+          <div id="rbac-subtab-members" class="hidden">
           <div class="panel" style="margin-top:14px">
             <div class="row-between" style="margin-bottom:8px">
               <strong>Team Members</strong>
@@ -499,7 +508,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             </div>
             <div id="rbac-members-table"></div>
           </div>
+          </div>
 
+          <div id="rbac-subtab-ai" class="hidden">
           <div class="panel" id="rbac-ai-key-panel" style="margin-top:14px">
             <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
               <div>
@@ -603,6 +614,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             </details>
             <button type="button" id="ai-agent-save-btn" class="btn btn-ghost btn-sm">Save Verification Settings</button>
             <div id="ai-agent-fb" style="margin-top:8px"></div>
+          </div>
           </div>
 
           <!-- Role Create / Edit Modal -->
@@ -2812,6 +2824,24 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     }
   });
   loadAiStatusLine();
+
+  function _setRbacSubtab(tab){
+    var chosen = (tab === "members" || tab === "ai") ? tab : "roles";
+    sessionStorage.setItem("nl2sql_rbac_subtab", chosen);
+    document.querySelectorAll("[data-rbac-subtab]").forEach(function(b){
+      b.style.borderColor = (b.dataset.rbacSubtab === chosen) ? "rgba(255,255,255,0.55)" : "";
+    });
+    var rEl = document.getElementById("rbac-subtab-roles");
+    var mEl = document.getElementById("rbac-subtab-members");
+    var aEl = document.getElementById("rbac-subtab-ai");
+    if(rEl) rEl.classList.toggle("hidden", chosen !== "roles");
+    if(mEl) mEl.classList.toggle("hidden", chosen !== "members");
+    if(aEl) aEl.classList.toggle("hidden", chosen !== "ai");
+  }
+  document.querySelectorAll("[data-rbac-subtab]").forEach(function(btn){
+    btn.addEventListener("click", function(){ _setRbacSubtab(btn.dataset.rbacSubtab); });
+  });
+  _setRbacSubtab(sessionStorage.getItem("nl2sql_rbac_subtab") || "roles");
 
   document.querySelectorAll("[data-cust-tab]").forEach(function(btn){
     btn.addEventListener("click", function(){
