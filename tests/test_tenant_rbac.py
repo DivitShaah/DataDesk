@@ -22,6 +22,11 @@ from services.tenant_service import (
 
 
 def _run(coro):
+    """Drive an async Starlette handler synchronously without OS event-loop IOCP."""
+    try:
+        coro.send(None)
+    except StopIteration as exc:
+        return exc.value
     return asyncio.run(coro)
 
 
