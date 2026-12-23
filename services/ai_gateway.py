@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import uuid
@@ -24,6 +25,18 @@ DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_OUTPUT_TOKENS = 1500
 
+_AI_TENANT_ID: contextvars.ContextVar[str] = contextvars.ContextVar("_AI_TENANT_ID", default="")
+
+
+def set_ai_tenant_context(tenant_id: str | None) -> contextvars.Token[str]:
+    """Bind the server-resolved tenant_id for centralized gateway BYOK resolution."""
+    return _AI_TENANT_ID.set(tenant_id or "")
+
+
+def reset_ai_tenant_context(token: contextvars.Token[str]) -> None:
+    """Restore the previous tenant context after a request completes."""
+    _AI_TENANT_ID.reset(token)
+
 
 def is_gemini_fallback_enabled() -> bool:
     """Return True only when ENABLE_GEMINI_FALLBACK is explicitly enabled."""
@@ -44,12 +57,13 @@ def invoke_ai_chat(
     api_key_override: str = "",
     model_override: str = "",
     base_url_override: str = "",
+    tenant_id: str | None = None,
 ) -> str:
-    """Route every LLM call through one central gateway (Groq default; Gemini gated)."""
+    """Route every LLM call through one central gateway (BYOK if active, else Groq default)."""
     sync_llm_env_from_secrets()
     request_id = str(uuid.uuid4())
 
-    # Direct BYOK/adapter override path (used by Milestone 2+ tenant BYOK & tests)
+    # Direct BYOK/adapter override path
     if api_key_override and provider_override:
         adapter = get_provider_adapter(provider_override)
         resp = adapter.chat_completion(
@@ -65,6 +79,28 @@ def invoke_ai_chat(
             base_url=base_url_override,
         )
         return resp.text
+
+    # Tenant BYOK resolution (server-side only from encrypted tenant_api_keys)
+    effective_tenant_id = tenant_id if tenant_id is not None else _AI_TENANT_ID.get()
+    if effective_tenant_id:
+        from services.ai_key_service import get_decrypted_tenant_ai_key
+
+        byok = get_decrypted_tenant_ai_key(effective_tenant_id)
+        if byok and byok.get("api_key") and byok.get("provider"):
+            adapter = get_provider_adapter(byok["provider"])
+            resp = adapter.chat_completion(
+                byok["api_key"],
+                system_prompt,
+                user_prompt,
+                model=byok.get("model_override") or "",
+                temperature=temperature,
+                json_mode=json_mode,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=timeout_seconds,
+                request_id=request_id,
+                base_url=byok.get("base_url") or "",
+            )
+            return resp.text
 
     # Platform path: Groq default
     groq_key = (os.environ.get("GROQ_API_KEY") or get_setting("GROQ_API_KEY") or "").strip()

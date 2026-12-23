@@ -167,6 +167,19 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
+## 2026-12-23 — Milestone 1: AI Provider Options (BYOK) & Billing Foundation (Branch `feature/ai-provider-billing`)
+- **Status:** Implemented (Milestone 1); Unit/Security Tests Passed; Live PG Concurrency Tests Skipped (no isolated test DB); Migration `005` Unapplied
+- **What was done:**
+  - **Database Identity Verification (`tests/test_db_identities.py`):** Verified `nl2sql_app` query-path isolation against live PostgreSQL (no superuser/BYPASSRLS, no role escalation, denied on all platform tables).
+  - **Encryption & Redaction (`services/ai_key_crypto.py`):** Added Fernet encryption/decryption using `AI_KEY_MASTER_KEY` (with `key_version` rotation `V2..V9`) and global `ApiKeyRedactionFilter`.
+  - **Universal Provider Adapters & SSRF Hardening (`services/ai_providers.py`):** Added `AIProviderAdapter` supporting Groq, OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Mistral, Together, Fireworks, xAI, Perplexity, and `custom` HTTPS endpoints with DNS-pinned `_PinnedHTTPSConnection` (TLS SNI + cert verification preserved, redirects blocked).
+  - **Centralized AI Gateway (`services/ai_gateway.py`):** Routed all LLM calls (including `backend.py` and MongoDB path in `web_app.py`) through `invoke_ai_chat()`, with Groq as platform default, Gemini behind `ENABLE_GEMINI_FALLBACK`, and tenant BYOK resolution via `set_ai_tenant_context()`.
+  - **BYOK Management & Workspace UI (`services/ai_key_service.py`, `web_app.py`, `web/workspace.html`):** Added admin-only `/api/tenant/ai-providers`, `/api/tenant/ai-key` (`GET/POST/DELETE`), member-safe `/api/tenant/ai-status`, and the **AI Provider & API Key (BYOK)** card in `Team & RBAC`.
+  - **Migration `005_ai_provider_billing.sql` (Not Applied):** Prepared billing/key tables with RLS, `REVOKE ALL` from `PUBLIC`/`anon`/`authenticated`/`nl2sql_app`, append-only triggers, and row-locked transactional RPCs (`billing_reserve_usage`, `billing_settle_usage`, `billing_release_usage`, `billing_apply_credit_entry`), plus `tests/test_billing_concurrency_pg.py`.
+  - **Engineering Guidelines (`AGENTS.md`):** Added project-specific Ponytail Full Mode guidelines.
+
+---
+
 ## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.

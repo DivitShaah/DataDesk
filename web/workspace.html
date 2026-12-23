@@ -312,7 +312,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         </details>
         <div class="panel">
           <div class="row-between" style="margin-bottom:12px">
-            <span class="muted" id="cust-conn-meta">Select a connection</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span class="muted" id="cust-conn-meta">Select a connection</span>
+              <span class="muted" id="cust-ai-status-line" style="font-size:12px;border:1px solid var(--border);border-radius:999px;padding:2px 9px">AI: Platform (Groq)</span>
+            </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;flex:1 1 320px;justify-content:flex-end;max-width:100%">
               <select id="cust-conn-select" style="flex:1 1 200px;min-width:180px" aria-label="Data source"></select>
               <select id="cust-lang-select" style="flex:0 1 190px;min-width:150px" aria-label="Query language"></select>
@@ -495,6 +498,42 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               <span class="muted" style="font-size:12px">Role changes apply on the next request</span>
             </div>
             <div id="rbac-members-table"></div>
+          </div>
+
+          <div class="panel" id="rbac-ai-key-panel" style="margin-top:14px">
+            <div class="row-between" style="margin-bottom:10px">
+              <div>
+                <strong>AI Provider &amp; API Key (BYOK)</strong>
+                <div class="muted" style="font-size:12.5px">Use the platform default key or configure your company's encrypted API key.</div>
+              </div>
+              <span class="muted" id="ai-key-mode-badge" style="font-size:12px;border:1px solid var(--border);border-radius:999px;padding:3px 10px">Platform Key (Groq)</span>
+            </div>
+            <div id="ai-key-current-info" class="muted" style="font-size:12.5px;margin-bottom:10px"></div>
+            <div class="grid-2" style="margin-bottom:10px">
+              <div>
+                <label class="field-label" for="ai-key-provider">AI Provider</label>
+                <select id="ai-key-provider"></select>
+              </div>
+              <div>
+                <label class="field-label" for="ai-key-secret">API Key (encrypted at rest)</label>
+                <input type="password" id="ai-key-secret" autocomplete="off" placeholder="Paste your provider API key...">
+              </div>
+            </div>
+            <div class="grid-2" style="margin-bottom:12px">
+              <div>
+                <label class="field-label" for="ai-key-model">Model Override (optional)</label>
+                <input type="text" id="ai-key-model" placeholder="Uses provider default if blank">
+              </div>
+              <div id="ai-key-base-url-wrap" class="hidden">
+                <label class="field-label" for="ai-key-base-url">Custom Endpoint (https://)</label>
+                <input type="url" id="ai-key-base-url" placeholder="https://api.example.com/v1">
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="ai-key-save-btn" class="btn btn-solid btn-sm">Validate &amp; Save Key</button>
+              <button type="button" id="ai-key-delete-btn" class="btn btn-ghost btn-sm hidden">Revoke Key</button>
+            </div>
+            <div id="ai-key-fb" style="margin-top:10px"></div>
           </div>
 
           <!-- Role Create / Edit Modal -->
@@ -2259,6 +2298,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     rbacState.overview = ov;
     document.getElementById("rbac-co-title").textContent = ov.tenant.tenant_name;
     document.getElementById("rbac-co-meta").textContent = "Code: " + ov.tenant.tenant_slug + " · Roles: " + (ov.roles || []).length + " · Members: " + (ov.members || []).length;
+    loadTenantAiKeyPanel();
 
     var nonAdminRoles = (ov.roles || []).filter(function(r){ return !r.is_admin; });
     var allRoles = ov.roles || [];
@@ -2508,6 +2548,95 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     if(r.ok) window.location.reload();
     else document.getElementById("rbac-setup-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not join company.")+'</div>';
   });
+
+  var _aiProvidersCache = [];
+  async function loadAiStatusLine(){
+    var el = document.getElementById("cust-ai-status-line");
+    if(!el) return;
+    var r = await api("/api/tenant/ai-status");
+    if(r.ok && r.data){
+      el.textContent = r.data.mode === "own_key"
+        ? ("AI: Own Key (" + (r.data.provider || "BYOK") + ")")
+        : ("AI: Platform (" + (r.data.provider || "groq") + ")");
+    }
+  }
+  function _syncAiBaseUrlVisibility(){
+    var sel = document.getElementById("ai-key-provider");
+    var wrap = document.getElementById("ai-key-base-url-wrap");
+    if(!sel || !wrap) return;
+    var p = _aiProvidersCache.find(function(x){ return x.provider === sel.value; });
+    wrap.classList.toggle("hidden", !(p && p.supports_custom_base_url));
+  }
+  async function loadTenantAiKeyPanel(){
+    var provSel = document.getElementById("ai-key-provider");
+    if(!provSel) return;
+    if(!_aiProvidersCache.length){
+      var pr = await api("/api/tenant/ai-providers");
+      if(pr.ok && pr.data && pr.data.providers){
+        _aiProvidersCache = pr.data.providers;
+        provSel.innerHTML = _aiProvidersCache.map(function(p){
+          return '<option value="'+esc(p.provider)+'">'+esc(p.display_name)+' ('+esc(p.default_model)+')</option>';
+        }).join("");
+      }
+    }
+    var kr = await api("/api/tenant/ai-key");
+    var badge = document.getElementById("ai-key-mode-badge");
+    var info = document.getElementById("ai-key-current-info");
+    var delBtn = document.getElementById("ai-key-delete-btn");
+    if(kr.ok && kr.data){
+      if(kr.data.has_key){
+        if(badge) badge.textContent = "Own API Key (" + (kr.data.provider || "") + ")";
+        if(info) info.textContent = "Active key: " + (kr.data.provider || "") + " " + (kr.data.masked_key || "") + (kr.data.model_override ? (" · Model: " + kr.data.model_override) : "");
+        if(kr.data.provider) provSel.value = kr.data.provider;
+        if(delBtn) delBtn.classList.remove("hidden");
+      } else {
+        if(badge) badge.textContent = "Platform Key (Groq)";
+        if(info) info.textContent = "No company BYOK key configured. Using platform default (Groq).";
+        if(delBtn) delBtn.classList.add("hidden");
+      }
+    }
+    _syncAiBaseUrlVisibility();
+  }
+  var aiProvSel = document.getElementById("ai-key-provider");
+  if(aiProvSel) aiProvSel.addEventListener("change", _syncAiBaseUrlVisibility);
+  var aiSaveBtn = document.getElementById("ai-key-save-btn");
+  if(aiSaveBtn) aiSaveBtn.addEventListener("click", async function(){
+    var fb = document.getElementById("ai-key-fb");
+    var apiKeyEl = document.getElementById("ai-key-secret");
+    fb.innerHTML = '<div class="muted" style="font-size:12.5px">Validating API key with provider...</div>';
+    aiSaveBtn.disabled = true;
+    var r = await api("/api/tenant/ai-key", {
+      method: "POST",
+      body: JSON.stringify({
+        provider: document.getElementById("ai-key-provider").value,
+        api_key: apiKeyEl.value,
+        model_override: document.getElementById("ai-key-model").value,
+        base_url: document.getElementById("ai-key-base-url").value
+      })
+    });
+    aiSaveBtn.disabled = false;
+    apiKeyEl.value = "";
+    if(r.ok){
+      fb.innerHTML = '<div class="ok-box">Validated &amp; encrypted ('+esc(r.data.masked_key || "")+').</div>';
+      loadTenantAiKeyPanel();
+      loadAiStatusLine();
+    } else {
+      fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not validate API key.")+'</div>';
+    }
+  });
+  var aiDelBtn = document.getElementById("ai-key-delete-btn");
+  if(aiDelBtn) aiDelBtn.addEventListener("click", async function(){
+    var fb = document.getElementById("ai-key-fb");
+    var r = await api("/api/tenant/ai-key", { method: "DELETE" });
+    if(r.ok){
+      fb.innerHTML = '<div class="ok-box">Company API key revoked. Reverted to platform default.</div>';
+      loadTenantAiKeyPanel();
+      loadAiStatusLine();
+    } else {
+      fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not revoke API key.")+'</div>';
+    }
+  });
+  loadAiStatusLine();
 
   document.querySelectorAll("[data-cust-tab]").forEach(function(btn){
     btn.addEventListener("click", function(){

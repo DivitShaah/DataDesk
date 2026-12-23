@@ -67,3 +67,13 @@ This document details the security controls currently implemented in **DataDesk*
 - **Known v1 RBAC & Rate-Limit Limitations:**
   - **One role per user per tenant (v1):** `tenant_memberships` enforces `UNIQUE (tenant_id, user_id)`; multi-role union is deferred.
   - **Per-IP rate limiting:** `SlidingWindowRateLimiter` throttles requests per client IP rather than per tenant ID.
+
+---
+
+## 4. AI Provider Keys & Billing Isolation (Milestone 1)
+
+- **Separate DB Identities (Milestone 0):** Verified via `tests/test_db_identities.py` on a live `nl2sql_app` connection: `nl2sql_app` has `rolsuper=False`, `rolbypassrls=False`, cannot `SET ROLE` to `postgres`/`service_role`/`authenticated`/`anon`, and is denied `SELECT` on all platform tables.
+- **Migration 005 Lockdown (`migrations/005_ai_provider_billing.sql`, unapplied):** All 8 billing/key tables enable RLS with zero policies for `anon`/`authenticated`, revoke all table and function privileges from `PUBLIC`, `anon`, `authenticated`, and `nl2sql_app`, and restrict transactional RPC execution strictly to `service_role`.
+- **BYOK Encryption & Log Redaction (`services/ai_key_crypto.py`):** Keys are encrypted at rest with Fernet (`AI_KEY_MASTER_KEY` from env only, supporting `key_version` rotation) and never returned to clients or written to audit logs. `ApiKeyRedactionFilter` scrubs secrets from logs and exception values.
+- **Custom Provider SSRF & DNS Pinning (`services/ai_providers.py`):** Rejects `http://`, embedded credentials, `localhost`, `.local`/`.internal`, cloud metadata (`169.254.169.254`, `metadata.google.internal`), and private/non-global IPv4/IPv6 addresses; pins the TCP socket to the pre-validated IP (`_PinnedHTTPSConnection`) while preserving TLS SNI and certificate hostname verification; rejects all HTTP redirects (`301/302/303/307/308`).
+- **Remaining Limitations:** Full live PostgreSQL concurrency verification (`tests/test_billing_concurrency_pg.py`) is pending an isolated test PostgreSQL instance; Milestone 2 will wire quota/credit enforcement into `invoke_ai_chat()`.

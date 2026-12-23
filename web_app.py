@@ -1077,75 +1077,81 @@ async def api_connections_query(request: Request) -> JSONResponse:
     meta = CONNECTOR_BY_ID.get(summary.provider) or {}
     dialect = str(meta.get("dialect") or "postgres")
 
-    if summary.provider in POSTGRES_WIRE_PROVIDERS and engine is not None:
-        outcome = process_intelligent_question(
-            question,
-            lambda: engine,
-            schema_text=schema_prompt,
-            allowed_tables=frozenset(permitted),
-            dialect=dialect,
-            max_rows=MAX_RETURNED_ROWS,
-        )
-    elif summary.provider == "mongodb":
-        from services.ai_gateway import invoke_ai_chat
-        from services.ai_intelligence import compute_aggregate_summary_stats, _offline_aggregate_summary
-        try:
-            sys_p = (
-                "You translate natural-language questions into read-only MongoDB JSON queries.\n"
-                f"{schema_prompt}\n"
-                'Reply with JSON only: {"collection": "...", "filter": {}, "limit": 50, "explanation": "..."}'
-                ' or {"collection": "...", "pipeline": [...], "explanation": "..."}. Never use $out or $merge.'
-            )
-            raw = invoke_ai_chat(sys_p, question, temperature=0.0)
-            import re as _re
+    from services.ai_gateway import reset_ai_tenant_context, set_ai_tenant_context
 
-            m_json = _re.search(r"\{.*\}", raw, _re.DOTALL)
-            spec = json.loads(m_json.group(0) if m_json else raw)
-            df = execute_mongodb_readonly(
-                host=summary.host, port=summary.port, dbname=summary.dbname,
-                db_user=summary.db_user, password=secret, query_json=json.dumps(spec),
-                allowed_collections=frozenset(permitted), max_rows=MAX_RETURNED_ROWS,
+    ai_token = set_ai_tenant_context(tenant_ctx.tenant_id if tenant_ctx else "")
+    try:
+        if summary.provider in POSTGRES_WIRE_PROVIDERS and engine is not None:
+            outcome = process_intelligent_question(
+                question,
+                lambda: engine,
+                schema_text=schema_prompt,
+                allowed_tables=frozenset(permitted),
+                dialect=dialect,
+                max_rows=MAX_RETURNED_ROWS,
             )
-            outcome = {
-                "status": "ok",
-                "language": "en",
-                "sql": json.dumps({k: v for k, v in spec.items() if k != "explanation"}, indent=2),
-                "explanation": str(spec.get("explanation") or "Read-only MongoDB query executed."),
-                "summary": _offline_aggregate_summary(compute_aggregate_summary_stats(df), "en"),
-                "df": df,
-            }
-        except Exception as exc:
-            logger.warning("MongoDB query failed: %s", exc.__class__.__name__)
-            outcome = {"status": "sql_error", "language": "en"}
-    else:
-        allowed_frozenset = frozenset(permitted)
-        outcome = process_intelligent_question(
-            question,
-            lambda: None,
-            schema_text=schema_prompt,
-            allowed_tables=allowed_frozenset,
-            dialect=dialect,
-            executor_fn=lambda _eng, sql_q, _params, max_rows=MAX_RETURNED_ROWS: execute_connector_readonly_query(
-                provider=summary.provider,
-                host=summary.host,
-                port=summary.port,
-                dbname=summary.dbname,
-                db_user=summary.db_user,
-                password=secret,
-                sslmode=summary.sslmode,
-                extra=extra,
-                sql=sql_q,
+        elif summary.provider == "mongodb":
+            from services.ai_gateway import invoke_ai_chat
+            from services.ai_intelligence import compute_aggregate_summary_stats, _offline_aggregate_summary
+            try:
+                sys_p = (
+                    "You translate natural-language questions into read-only MongoDB JSON queries.\n"
+                    f"{schema_prompt}\n"
+                    'Reply with JSON only: {"collection": "...", "filter": {}, "limit": 50, "explanation": "..."}'
+                    ' or {"collection": "...", "pipeline": [...], "explanation": "..."}. Never use $out or $merge.'
+                )
+                raw = invoke_ai_chat(sys_p, question, temperature=0.0)
+                import re as _re
+
+                m_json = _re.search(r"\{.*\}", raw, _re.DOTALL)
+                spec = json.loads(m_json.group(0) if m_json else raw)
+                df = execute_mongodb_readonly(
+                    host=summary.host, port=summary.port, dbname=summary.dbname,
+                    db_user=summary.db_user, password=secret, query_json=json.dumps(spec),
+                    allowed_collections=frozenset(permitted), max_rows=MAX_RETURNED_ROWS,
+                )
+                outcome = {
+                    "status": "ok",
+                    "language": "en",
+                    "sql": json.dumps({k: v for k, v in spec.items() if k != "explanation"}, indent=2),
+                    "explanation": str(spec.get("explanation") or "Read-only MongoDB query executed."),
+                    "summary": _offline_aggregate_summary(compute_aggregate_summary_stats(df), "en"),
+                    "df": df,
+                }
+            except Exception as exc:
+                logger.warning("MongoDB query failed: %s", exc.__class__.__name__)
+                outcome = {"status": "sql_error", "language": "en"}
+        else:
+            allowed_frozenset = frozenset(permitted)
+            outcome = process_intelligent_question(
+                question,
+                lambda: None,
+                schema_text=schema_prompt,
                 allowed_tables=allowed_frozenset,
-                max_rows=max_rows,
-            ),
-            max_rows=MAX_RETURNED_ROWS,
+                dialect=dialect,
+                executor_fn=lambda _eng, sql_q, _params, max_rows=MAX_RETURNED_ROWS: execute_connector_readonly_query(
+                    provider=summary.provider,
+                    host=summary.host,
+                    port=summary.port,
+                    dbname=summary.dbname,
+                    db_user=summary.db_user,
+                    password=secret,
+                    sslmode=summary.sslmode,
+                    extra=extra,
+                    sql=sql_q,
+                    allowed_tables=allowed_frozenset,
+                    max_rows=max_rows,
+                ),
+                max_rows=MAX_RETURNED_ROWS,
+            )
+        serialized = _apply_target_language(
+            _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
+            provider=summary.provider,
+            target_lang=target_lang,
+            question=question,
         )
-    serialized = _apply_target_language(
-        _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
-        provider=summary.provider,
-        target_lang=target_lang,
-        question=question,
-    )
+    finally:
+        reset_ai_tenant_context(ai_token)
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
@@ -1334,24 +1340,30 @@ async def api_datasets_query(request: Request) -> JSONResponse:
     )
 
     allowed_frozenset = frozenset(allowed_tables)
-    outcome = process_intelligent_question(
-        question,
-        engine_factory=engine_factory,
-        schema_text=schema_prompt,
-        allowed_tables=allowed_frozenset,
-        dialect="sqlite",
-        fallback_generator=lambda q: generate_sql_demo(q, schema_tables=allowed_frozenset),
-        executor_fn=lambda eng, sql, params, max_rows=MAX_RETURNED_ROWS: execute_readonly_sqlite_query(
-            eng, sql, params, allowed_tables=allowed_frozenset, max_rows=max_rows
-        ),
-        max_rows=MAX_RETURNED_ROWS,
-    )
-    serialized = _apply_target_language(
-        _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
-        provider="dataset",
-        target_lang=target_lang,
-        question=question,
-    )
+    from services.ai_gateway import reset_ai_tenant_context, set_ai_tenant_context
+
+    ai_token = set_ai_tenant_context(tenant_ctx.tenant_id if tenant_ctx else "")
+    try:
+        outcome = process_intelligent_question(
+            question,
+            engine_factory=engine_factory,
+            schema_text=schema_prompt,
+            allowed_tables=allowed_frozenset,
+            dialect="sqlite",
+            fallback_generator=lambda q: generate_sql_demo(q, schema_tables=allowed_frozenset),
+            executor_fn=lambda eng, sql, params, max_rows=MAX_RETURNED_ROWS: execute_readonly_sqlite_query(
+                eng, sql, params, allowed_tables=allowed_frozenset, max_rows=max_rows
+            ),
+            max_rows=MAX_RETURNED_ROWS,
+        )
+        serialized = _apply_target_language(
+            _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
+            provider="dataset",
+            target_lang=target_lang,
+            question=question,
+        )
+    finally:
+        reset_ai_tenant_context(ai_token)
     bg_task = None
     if serialized["status"] not in ("empty", "clarify"):
         total_rows = (
@@ -1642,6 +1654,18 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_tenant_ai_status(request: Request) -> JSONResponse:
+    """Non-secret active AI mode/provider status for any authenticated workspace member."""
+    try:
+        user = _require_verified_user(request)
+        ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    from services.ai_key_service import get_tenant_ai_display_status
+
+    return JSONResponse(get_tenant_ai_display_status(ctx.tenant_id if ctx else None))
+
+
 async def api_tenant_ai_providers(request: Request) -> JSONResponse:
     try:
         _require_tenant_admin(request)
@@ -1821,6 +1845,7 @@ routes = [
     Route("/api/tenant/members", api_tenant_member_provision, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/role", api_tenant_member_role, methods=["POST"]),
     Route("/api/tenant/members/{user_id}/active", api_tenant_member_active, methods=["POST"]),
+    Route("/api/tenant/ai-status", api_tenant_ai_status, methods=["GET"]),
     Route("/api/tenant/ai-providers", api_tenant_ai_providers, methods=["GET"]),
     Route("/api/tenant/ai-key", api_tenant_ai_key_get, methods=["GET"]),
     Route("/api/tenant/ai-key", api_tenant_ai_key_set, methods=["POST"]),

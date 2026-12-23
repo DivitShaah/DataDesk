@@ -564,6 +564,73 @@ class TenantBYOKKeyServiceAndEndpointTests(unittest.TestCase):
             self.assertTrue(a_status["has_key"])
             self.assertEqual(a_status["last4"], "9999")
 
+    def test_gateway_resolves_tenant_byok_context_and_non_admin_ai_status_is_safe(self):
+        import web_app
+        from services.ai_gateway import reset_ai_tenant_context, set_ai_tenant_context
+        from services.ai_key_service import get_tenant_ai_display_status
+
+        def _req(method: str, path: str) -> Request:
+            async def _receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            return Request(
+                {
+                    "type": "http",
+                    "method": method,
+                    "path": path,
+                    "headers": [(b"x-requested-with", b"fetch")],
+                    "query_string": b"",
+                    "client": ("127.0.0.1", 12345),
+                },
+                _receive,
+            )
+
+        svc = _FakeServiceClient()
+        master_key = Fernet.generate_key().decode()
+        good_adapter = MagicMock()
+        good_adapter.provider_id = "openai"
+        good_adapter.validate_key.return_value = (True, "ok")
+
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": master_key, "GROQ_API_KEY": ""}, clear=False):
+            set_tenant_ai_key(
+                "tenant-byok",
+                user_id="u-adm",
+                is_admin=True,
+                provider="openai",
+                api_key="sk-tenant-byok-7788",
+                service_client_factory=lambda: svc,
+                adapter_resolver=lambda _p: good_adapter,
+            )
+            display = get_tenant_ai_display_status("tenant-byok", service_client_factory=lambda: svc)
+            self.assertEqual(display, {"mode": "own_key", "provider": "openai"})
+            self.assertNotIn("7788", json.dumps(display))
+
+            tok = set_ai_tenant_context("tenant-byok")
+            try:
+                with patch(
+                    "services.ai_key_service.create_service_client", return_value=svc
+                ), patch(
+                    "services.ai_providers.OpenAICompatibleAdapter.chat_completion",
+                    return_value=ProviderResponse('{"sql":"SELECT 1"}', 15, 7, "gpt-4o-mini", "openai"),
+                ) as mock_oai:
+                    out = invoke_ai_chat("sys", "user")
+                    self.assertEqual(out, '{"sql":"SELECT 1"}')
+                    mock_oai.assert_called_once()
+                    self.assertEqual(mock_oai.call_args.args[0], "sk-tenant-byok-7788")
+            finally:
+                reset_ai_tenant_context(tok)
+
+        # Non-admin denied on DELETE /api/tenant/ai-key, allowed on GET /api/tenant/ai-status
+        sales_user = AuthenticatedUser("u-s", "s@acme.test", "Sales", "user", True, True, "tok", "")
+        sales_ctx = TenantContext("tenant-byok", "Acme", "acme", "r-s", "Sales", False, False, True, True)
+        with patch("web_app._require_verified_user", return_value=sales_user), patch(
+            "web_app._resolve_tenant_ctx", return_value=sales_ctx
+        ), patch("services.ai_key_service.get_tenant_ai_display_status", return_value={"mode": "own_key", "provider": "openai"}):
+            st_resp = _run_coro(web_app.api_tenant_ai_status(_req("GET", "/api/tenant/ai-status")))
+            self.assertEqual(st_resp.status_code, 200)
+            del_resp = _run_coro(web_app.api_tenant_ai_key_delete(_req("DELETE", "/api/tenant/ai-key")))
+            self.assertEqual(del_resp.status_code, 403)
+
 
 class Migration005SecurityInspectionTests(unittest.TestCase):
     def test_migration_005_locks_down_tables_and_rpcs(self):

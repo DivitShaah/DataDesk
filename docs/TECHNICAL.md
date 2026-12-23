@@ -494,3 +494,38 @@ The main learning point is the complete path from a natural-language request to 
 | 2026-12-22 | Completed Multi-Tenant RBAC (`services/tenant_service.py`, `services/auth_service.py`, `web_app.py`, `web/workspace.html`, `migrations/003_multi_tenant_rbac.sql`, `migrations/004_audit_append_only.sql`, `scripts/seed_demo_tenants.py`, `tests/test_tenant_rbac.py`): added role editing (`PUT /api/tenant/roles/{role_id}`), last-admin protection, `tenant_id`-scoped `query_logs` and `auth_audit_logs`, server-side `can_export` enforcement, and `"No access. Contact your admin."` UI state. | Enforces tenant and department isolation across queries, exports, history, and role management; verified via full automated test suite. |
 
 Add a dated row here when making a project change. Note the files affected, why the change was needed and which checks were run.
+
+---
+
+## AI Provider Options (BYOK) & Usage Billing Architecture (Milestone 1)
+
+### 1. Centralized AI Gateway (`services/ai_gateway.py`)
+- Every LLM call across the application (`backend.complete_chat_with_fallback`, `services/ai_intelligence.py`, `services/connectors.py`, `web_app.py` MongoDB query path) routes through `invoke_ai_chat()`.
+- `web_app.api_connections_query` and `web_app.api_datasets_query` bind the server-resolved `tenant_id` using `set_ai_tenant_context()` / `reset_ai_tenant_context()`.
+- **Resolution order:**
+  1. If an active encrypted BYOK key exists for the tenant in `tenant_api_keys`, `invoke_ai_chat()` decrypts it server-side (`get_decrypted_tenant_ai_key`) and calls that provider's `AIProviderAdapter`.
+  2. Otherwise, it uses the platform's `GroqAdapter` (`GROQ_API_KEY`).
+  3. Gemini fallback (`GeminiAdapter`) is disabled by default and runs only when `ENABLE_GEMINI_FALLBACK=1` and `GEMINI_API_KEY` is set.
+
+### 2. Universal Provider Adapters (`services/ai_providers.py`)
+- `AIProviderAdapter` defines `chat_completion()` and `validate_key()` (one minimal test call before saving).
+- Supported adapters (zero new dependencies): `groq`, `openai` (supports custom `https://` base URL), `anthropic`, `gemini`, `deepseek`, `openrouter`, `mistral`, `together`, `fireworks`, `xai`, `perplexity`, and `custom` (any OpenAI-compatible `https://` endpoint).
+- Custom `https://` URLs pass `_validate_and_resolve_https_url()` and `_PinnedHTTPSConnection`: DNS is resolved once, private/loopback/link-local/metadata/multicast/reserved IPs are rejected, TCP connects strictly to the pre-validated IP (preserving `original_host` for TLS SNI and certificate hostname verification), and HTTP `301/302/303/307/308` redirects are rejected without forwarding credentials.
+
+### 3. Encrypted Key Management & Endpoints (`services/ai_key_crypto.py`, `services/ai_key_service.py`)
+- `encrypt_ai_api_key()` / `decrypt_ai_api_key()` use Fernet authenticated encryption with `AI_KEY_MASTER_KEY` from the environment (supporting rotation via `AI_KEY_MASTER_KEY_V2`..`V9` and per-row `key_version`).
+- `ApiKeyRedactionFilter` is installed on the root logger to scrub `AI_KEY_MASTER_KEY*`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DB_CREDENTIAL_KEY`, and common token prefixes (`gsk_`, `sk-`, `sk-ant-`, `AIza`, `Bearer`).
+- Endpoints in `web_app.py`:
+  - `GET /api/tenant/ai-status` — authenticated workspace members (returns non-secret `mode` and `provider` only).
+  - `GET /api/tenant/ai-providers` — Company Admin only.
+  - `GET /POST /DELETE /api/tenant/ai-key` — Company Admin only (`_require_tenant_admin`); returns masked metadata (`••••last4`) and records `api_key_set`, `api_key_replaced`, `api_key_deleted` in `public.auth_audit_logs` with zero key material.
+- UI in `web/workspace.html`: **AI Provider & API Key (BYOK)** card inside `Team & RBAC` (admin-only) and read-only `#cust-ai-status-line` in `Query Database`.
+
+### 4. Migration `005_ai_provider_billing.sql` & Configuration Variables
+- **Status:** Prepared and **not applied** (awaiting explicit review/approval).
+- **Tables (in `public` with RLS enabled, zero `anon`/`authenticated` policies, `REVOKE ALL` from `PUBLIC`, `anon`, `authenticated`, `nl2sql_app`):**
+  - `tenant_billing`, `tenant_api_keys`, `usage_events`, `credit_ledger` (append-only trigger), `model_pricing`, `platform_limits`, `usage_alerts`, `solo_usage`.
+- **Transactional RPCs (`SECURITY DEFINER`, `SET search_path = public, pg_temp`, `EXECUTE` granted only to `service_role`):**
+  - `billing_reserve_usage`, `billing_settle_usage`, `billing_release_usage`, `billing_apply_credit_entry` — lock `tenant_billing ... FOR UPDATE`, account for in-flight `'reserved'` rows, validate all arguments (`ERRCODE = '22023'`), and keep `credit_ledger` and `credits_balance_minor` consistent.
+- **Environment variables:** `AI_KEY_MASTER_KEY` (required for BYOK encryption, optional `AI_KEY_MASTER_KEY_V2`..`V9` for rotation), `GROQ_API_KEY`, `ENABLE_GEMINI_FALLBACK` (`0` by default), `GEMINI_API_KEY`, `TEST_BILLING_PG_DSN` (isolated test PostgreSQL only).
+- **Remaining steps (Milestone 2+ & Deployment):** Review and apply `migrations/005_ai_provider_billing.sql`, run `tests/test_billing_concurrency_pg.py` against an isolated PostgreSQL test DB, set `AI_KEY_MASTER_KEY` on Render, and wire Milestone 2 metering/quota enforcement in `invoke_ai_chat()`.

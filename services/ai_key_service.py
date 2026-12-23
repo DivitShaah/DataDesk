@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from services.ai_key_crypto import (
+    decrypt_ai_api_key,
     encrypt_ai_api_key,
     mask_api_key_last4,
 )
@@ -215,3 +216,71 @@ def delete_tenant_ai_key(
             service_client_factory=service_client_factory,
         )
     return _masked_key_payload(None)
+
+
+def get_decrypted_tenant_ai_key(
+    tenant_id: str,
+    *,
+    service_client_factory=None,
+) -> dict[str, str] | None:
+    """Internal server-side only: decrypt the tenant's active BYOK key for AI gateway calls.
+
+    Never expose the returned dictionary to HTTP responses, logs, or frontend JS.
+    Returns None when no active key exists or before migration 005 is applied.
+    """
+    if not tenant_id:
+        return None
+    try:
+        svc = (service_client_factory or create_service_client)()
+        res = (
+            svc.table("tenant_api_keys")
+            .select("provider,model_override,base_url,encrypted_secret,key_version")
+            .eq("tenant_id", tenant_id)
+            .is_("revoked_at", "null")
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+    except Exception:
+        return None
+    rows = res.data or []
+    if not rows:
+        return None
+    row = rows[0]
+    plaintext = decrypt_ai_api_key(
+        str(row.get("encrypted_secret") or ""),
+        key_version=int(row.get("key_version") or 1),
+    )
+    return {
+        "provider": str(row.get("provider") or ""),
+        "api_key": plaintext,
+        "model_override": str(row.get("model_override") or ""),
+        "base_url": str(row.get("base_url") or ""),
+    }
+
+
+def get_tenant_ai_display_status(
+    tenant_id: str | None,
+    *,
+    service_client_factory=None,
+) -> dict[str, str]:
+    """Return non-secret AI provider status for any authenticated workspace user."""
+    if not tenant_id:
+        return {"mode": "platform", "provider": "groq"}
+    try:
+        svc = (service_client_factory or create_service_client)()
+        res = (
+            svc.table("tenant_api_keys")
+            .select("provider")
+            .eq("tenant_id", tenant_id)
+            .is_("revoked_at", "null")
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        if rows:
+            return {"mode": "own_key", "provider": str(rows[0].get("provider") or "")}
+    except Exception:
+        pass
+    return {"mode": "platform", "provider": "groq"}
