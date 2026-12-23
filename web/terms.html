@@ -44,7 +44,7 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
 
   <main id="main-content">
     <h1>Terms &amp; <em>Conditions</em></h1>
-    <p class="updated">Last updated: December 16, 2026</p>
+    <p class="updated">Last updated: December 23, 2026</p>
 
     <p>By creating an account or using DataDesk, you agree to these Terms &amp; Conditions.</p>
 
@@ -54,17 +54,21 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
       <li>We strongly recommend connecting external databases using least-privilege, read-only (<code>SELECT</code>-only) credentials.</li>
     </ul>
 
-    <h2>2. AI-Generated SQL Verification</h2>
-    <p>DataDesk validates every generated query via SQLGlot AST parsing to allow only single read-only <code>SELECT</code> statements. However, AI-generated queries may still contain analytical inaccuracies; you are responsible for reviewing generated SQL and results before making business or operational decisions.</p>
+    <h2>2. AI-Generated Queries &amp; Limitations</h2>
+    <p>DataDesk validates SQL queries via SQLGlot AST parsing to allow only single read-only <code>SELECT</code> statements on SQL sources (with read-only execution for supported document connectors). AI-generated queries may still contain analytical inaccuracies; you are responsible for reviewing generated queries and results before making business or operational decisions.</p>
 
-    <h2>3. Prohibited Conduct</h2>
+    <h2>3. AI Providers, BYOK &amp; Usage Limits</h2>
     <ul>
-      <li>Attempting to bypass read-only SQL validation, SSRF protections, rate limits, or tenant isolation boundaries.</li>
-      <li>Uploading malicious files, probing internal network infrastructure, or automated scraping.</li>
+      <li><strong>Platform-Funded Usage:</strong> Solo workspaces include a configurable free query allowance, and company workspaces include a configurable free trial or prepaid credit balance subject to platform daily spending caps and emergency kill switches.</li>
+      <li><strong>Bring Your Own Key (BYOK):</strong> Company Admins who configure their own AI provider API key are responsible for their provider credentials, external provider terms, and usage charges with that provider.</li>
     </ul>
 
-    <h2>4. Service Availability</h2>
-    <p>DataDesk is provided on an "as-is" and "as-available" basis. We reserve the right to suspend accounts that violate security policies or abuse platform resources.</p>
+    <h2>4. Prohibited Conduct &amp; Service Availability</h2>
+    <ul>
+      <li>Attempting to bypass read-only SQL validation, SSRF protections, rate limits, billing enforcement, or tenant isolation boundaries.</li>
+      <li>Uploading malicious files, probing internal network infrastructure, or automated scraping.</li>
+    </ul>
+    <p>DataDesk is provided on an "as-is" and "as-available" basis. We may suspend accounts or pause platform-funded AI generation to protect security, billing integrity, or service availability.</p>
   </main>
 
   <footer>

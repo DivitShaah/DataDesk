@@ -425,7 +425,15 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         </details>
         <details class="faq-item">
           <summary>Can I connect my own database or upload files?</summary>
-          <p>Yes. Create a free account via <strong>Start for Free</strong> and open <strong>Data Sources</strong> in your Workspace. You can connect PostgreSQL or Supabase (with Fernet-encrypted credentials and SSRF protection) or upload private <strong>CSV, Excel (.xlsx), or SQLite (.db)</strong> files.</p>
+          <p>Yes. Create a free account via <strong>Start for Free</strong> and open <strong>Data Sources</strong> in your Workspace. You can connect PostgreSQL, Supabase, MySQL, MongoDB, warehouses, or upload private <strong>CSV, Excel (.xlsx), JSON, Parquet, or SQLite (.db)</strong> files with Fernet-encrypted credentials and SSRF protection.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Which AI providers, BYOK options, and billing modes are supported?</summary>
+          <p>Platform-funded workspaces run on Groq with configurable free trial allowances (25 queries for solo users, 50 for new companies) or prepaid credits. Company Admins can also switch to <strong>Bring Your Own Key (BYOK)</strong> using OpenAI, Anthropic, Google Gemini, DeepSeek, Groq, or a custom HTTPS endpoint—encrypted at rest with Fernet and never exposed to the browser.</p>
+        </details>
+        <details class="faq-item">
+          <summary>How do multi-tenant isolation, RBAC, and the SQL Planning Agent work?</summary>
+          <p>Company Admins define custom department roles (such as Sales or Accounts) with table-level permissions enforced server-side on every schema lookup and query. Admins can also enable the optional <strong>SQL Planning &amp; Verification Agent</strong> (off by default) to review or simplify complex queries within a per-question token budget.</p>
         </details>
         <details class="faq-item">
           <summary>Which languages are supported?</summary>

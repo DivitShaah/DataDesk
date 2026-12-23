@@ -44,29 +44,31 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
 
   <main id="main-content">
     <h1>Privacy <em>Policy</em></h1>
-    <p class="updated">Last updated: December 16, 2026</p>
+    <p class="updated">Last updated: December 23, 2026</p>
 
-    <p>DataDesk provides natural-language-to-SQL analytics with strict data minimization and read-only execution safeguards. This policy explains what information we process when you use our website and workspaces.</p>
+    <p>DataDesk provides natural-language database analytics with strict data minimization and read-only execution safeguards. This policy explains what information we process when you use our website, workspaces, and AI features.</p>
 
     <h2>1. Information We Collect</h2>
     <ul>
-      <li><strong>Account Information:</strong> When you register, Supabase Auth collects your email address, optional full name, and authentication credentials (passwords are hashed and managed solely by Supabase Auth).</li>
-      <li><strong>Database Connections:</strong> If you save a PostgreSQL or Supabase connection, we store the connection host, port, database name, username, and selected table list. Passwords are encrypted server-side using Fernet symmetric encryption and are never returned to the browser.</li>
-      <li><strong>Uploaded Datasets:</strong> CSV, Excel (<code>.xlsx</code>), and SQLite files uploaded to your Workspace are stored in a per-user directory and queried in read-only mode.</li>
-      <li><strong>Audit &amp; Query Metadata:</strong> Sign-in events, natural-language prompts, generated SQL, row counts, and status codes are logged for security governance and your Workspace Query History.</li>
+      <li><strong>Account &amp; Tenant Information:</strong> When you register, Supabase Auth collects your email address, optional full name, and authentication credentials (passwords are hashed and managed solely by Supabase Auth). For company workspaces, we store tenant names, slugs, role assignments, and invite records.</li>
+      <li><strong>Database Connections:</strong> If you save an external database connection, we store the connection host, port, database name, username, provider type, and permitted table list. Database passwords are encrypted server-side using Fernet symmetric encryption and are never returned to the browser.</li>
+      <li><strong>Uploaded Datasets:</strong> CSV, Excel (<code>.xlsx</code>), JSON/NDJSON, Parquet, and SQLite files uploaded to your Workspace are stored in a per-owner directory and queried in read-only mode.</li>
+      <li><strong>Questions, SQL, Audit &amp; Billing Metadata:</strong> Sign-in events, natural-language questions, generated queries, row counts, status codes, AI provider/model names, token counts, and billing/usage events are recorded for security governance, billing enforcement, and your Workspace Query History.</li>
     </ul>
 
-    <h2>2. How AI Processing Works</h2>
+    <h2>2. How AI Processing &amp; Third-Party Services Work</h2>
     <ul>
-      <li><strong>Schema-Only Context:</strong> Only your natural-language question and permitted table/column names are sent to Groq for SQL generation.</li>
-      <li><strong>No Raw Row Egress:</strong> Query result rows and personally identifiable records from your database are never sent to external LLM providers.</li>
+      <li><strong>Prompts &amp; Schema Context:</strong> Your natural-language question and permitted table/column names are sent to Groq (for platform-funded queries) or to the external AI provider you configure via Bring Your Own Key (BYOK), such as OpenAI, Anthropic, Google Gemini, DeepSeek, Groq, or a compatible HTTPS endpoint.</li>
+      <li><strong>No Raw Row Egress:</strong> Query result rows and personally identifiable records from your database are not sent to external AI providers for SQL generation; numeric summaries are computed locally.</li>
+      <li><strong>BYOK Key Protection:</strong> Tenant API keys are encrypted at rest with Fernet (<code>AI_KEY_MASTER_KEY</code>), masked in the UI, and never written to logs or client responses.</li>
+      <li><strong>Infrastructure Providers:</strong> DataDesk uses Supabase (authentication and PostgreSQL storage) and Render (application hosting).</li>
     </ul>
 
     <h2>3. Analytics &amp; Third-Party Tracking</h2>
     <p>DataDesk does <strong>not</strong> use third-party advertising trackers, behavioral profiling, or analytics cookies. See our <a href="/cookies">Cookie Policy</a> for details.</p>
 
-    <h2>4. Data Retention &amp; Deletion</h2>
-    <p>You may delete saved database connections and uploaded datasets at any time inside your Workspace under <strong>Data Sources</strong>. Authentication sessions can be terminated immediately via <strong>Sign Out</strong>, which revokes the active session token in Supabase Auth and clears session cookies.</p>
+    <h2>4. Data Retention, Security &amp; Deletion</h2>
+    <p>We apply server-side authentication, tenant/table-level RBAC, SQLGlot read-only validation, SSRF checks, and append-only audit/credit ledgers; however, no online system can guarantee absolute security. You may delete saved database connections, uploaded datasets, or revoke BYOK keys at any time inside your Workspace. Signing out revokes your active session token in Supabase Auth and clears session cookies.</p>
   </main>
 
   <footer>

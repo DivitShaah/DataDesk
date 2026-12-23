@@ -138,6 +138,8 @@ def upload_user_dataset(
 
     try:
         if ext == ".csv":
+            if b"\x00" in raw_bytes:
+                raise DatasetServiceError("Invalid CSV file content.")
             df = pd.read_csv(io.BytesIO(raw_bytes), nrows=MAX_IMPORT_ROWS)
             if df.empty and len(df.columns) == 0:
                 raise DatasetServiceError("CSV file contains no columns.")
@@ -151,6 +153,8 @@ def upload_user_dataset(
                 conn.close()
 
         elif ext == ".xlsx":
+            if raw_bytes[:4] not in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
+                raise DatasetServiceError("Invalid Excel (.xlsx) file signature.")
             sheets = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=None, nrows=MAX_IMPORT_ROWS, engine="openpyxl")
             if not sheets:
                 raise DatasetServiceError("Excel workbook contains no sheets.")
@@ -172,6 +176,8 @@ def upload_user_dataset(
                 raise DatasetServiceError("Excel workbook sheets contain no columns.")
 
         elif ext in (".json", ".ndjson"):
+            if b"\x00" in raw_bytes:
+                raise DatasetServiceError("Invalid JSON file content.")
             df = pd.read_json(io.BytesIO(raw_bytes), lines=(ext == ".ndjson"))
             if len(df) > MAX_IMPORT_ROWS:
                 df = df.head(MAX_IMPORT_ROWS)
@@ -190,6 +196,8 @@ def upload_user_dataset(
                 conn.close()
 
         elif ext == ".parquet":
+            if len(raw_bytes) < 8 or raw_bytes[:4] != b"PAR1" or raw_bytes[-4:] != b"PAR1":
+                raise DatasetServiceError("Invalid Parquet file signature.")
             import duckdb
             import tempfile
 
@@ -352,10 +360,17 @@ def import_url_dataset(
         sheet_id = sheet_match.group(1)
         cleaned_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
 
+    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise DatasetServiceError("Redirects are not allowed for remote dataset imports.")
+
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     req = urllib.request.Request(cleaned_url, headers={"User-Agent": "DataDesk/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with opener.open(req, timeout=15) as resp:
             raw_bytes = resp.read(MAX_UPLOAD_BYTES + 1)
+    except DatasetServiceError:
+        raise
     except Exception as exc:
         raise DatasetServiceError(f"Could not fetch URL: {exc}") from exc
 

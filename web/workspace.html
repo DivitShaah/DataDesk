@@ -2950,7 +2950,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
       fileInput.value = "";
       document.getElementById("ds-name").value = "";
-      fb.innerHTML = '<div class="ok-box">Imported '+esc(res.data.dataset.name)+' ('+(res.data.dataset.tables || []).join(", ")+').</div>';
+      fb.innerHTML = '<div class="ok-box">Imported '+esc(res.data.dataset.name)+' ('+(res.data.dataset.tables || []).map(esc).join(", ")+').</div>';
       loadDatasets();
     } finally {
       btn.disabled = false; btn.textContent = "Upload & Discover Tables";
@@ -2976,7 +2976,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
       document.getElementById("url-ds-name").value = "";
       document.getElementById("url-ds-link").value = "";
-      fb.innerHTML = '<div class="ok-box">Imported '+esc(res.data.dataset.name)+' ('+(res.data.dataset.tables || []).join(", ")+').</div>';
+      fb.innerHTML = '<div class="ok-box">Imported '+esc(res.data.dataset.name)+' ('+(res.data.dataset.tables || []).map(esc).join(", ")+').</div>';
       loadDatasets();
     } finally {
       btn.disabled = false; btn.textContent = "Import Sheet / CSV";

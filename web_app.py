@@ -684,7 +684,8 @@ async def api_auth_reset(request: Request) -> JSONResponse:
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     try:
-        request_password_reset(str(body.get("email") or ""))
+        reset_redirect = _public_base_url(request) + "/login"
+        request_password_reset(str(body.get("email") or ""), redirect_to=reset_redirect)
         return JSONResponse(
             {"message": "If an account exists for that email, a password reset link was sent."}
         )

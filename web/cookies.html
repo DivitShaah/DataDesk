@@ -48,25 +48,26 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
 
   <main id="main-content">
     <h1>Cookie <em>Policy</em></h1>
-    <p class="updated">Last updated: December 16, 2026</p>
+    <p class="updated">Last updated: December 23, 2026</p>
 
     <p>DataDesk uses <strong>strictly necessary cookies and browser storage only</strong>. We do not use analytics, advertising, or third-party tracking cookies.</p>
 
     <h2>1. Essential Cookies &amp; Storage</h2>
     <table>
       <thead>
-        <tr><th>Name</th><th>Purpose</th><th>Type</th></tr>
+        <tr><th>Name</th><th>Purpose</th><th>Type &amp; Attributes</th></tr>
       </thead>
       <tbody>
-        <tr><td><code>nl2sql_access_token</code></td><td>Authenticates your signed-in Workspace session</td><td>Strictly Necessary (HttpOnly Cookie)</td></tr>
-        <tr><td><code>nl2sql_refresh_token</code></td><td>Maintains session continuity across page reloads</td><td>Strictly Necessary (HttpOnly Cookie)</td></tr>
+        <tr><td><code>nl2sql_access_token</code></td><td>Authenticates your signed-in Workspace session</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
+        <tr><td><code>nl2sql_refresh_token</code></td><td>Maintains session continuity across page reloads</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
+        <tr><td><code>nl2sql_company_slug</code></td><td>Remembers your active company workspace context</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
         <tr><td><code>nl2sql_cookie_ack</code></td><td>Remembers dismissal of the essential cookie notice</td><td>Essential Local Storage</td></tr>
         <tr><td><code>nl2sql_hero_seen</code></td><td>Prevents replaying entrance animations on reload</td><td>Essential Session Storage</td></tr>
       </tbody>
     </table>
 
-    <h2>2. Is Cookie Consent Required?</h2>
-    <p>Because DataDesk sets only strictly necessary authentication cookies and uses zero analytics or marketing trackers, opt-in tracking consent is not required under ePrivacy/GDPR rules. We display a transparent essential-cookie notice for clarity.</p>
+    <h2>2. Browser Controls &amp; Consent</h2>
+    <p>Because DataDesk sets only strictly necessary authentication/workspace cookies and uses zero third-party analytics or marketing cookies, we display a transparent essential-cookie notice rather than an advertising consent banner. You can clear cookies or browser storage at any time in your browser settings, or sign out to invalidate your session.</p>
   </main>
 
   <footer>

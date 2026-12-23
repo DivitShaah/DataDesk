@@ -1,7 +1,7 @@
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from starlette.requests import Request
 
@@ -295,6 +295,77 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("sqlalchemy", out["sql"].lower())
         self.assertIn("sales", out["sql"].lower())
         self.assertTrue(out.get("native_sql"))
+
+    def test_malicious_file_upload_signatures_and_url_redirect_blocked(self):
+        from services.dataset_service import DatasetServiceError, import_url_dataset, upload_user_dataset
+
+        # Fake .xlsx (not ZIP PK header)
+        with self.assertRaises(DatasetServiceError):
+            upload_user_dataset("u-sec", "evil.xlsx", b"MZ\x90\x00not_excel")
+        # Fake .parquet (not PAR1)
+        with self.assertRaises(DatasetServiceError):
+            upload_user_dataset("u-sec", "evil.parquet", b"NOTPARQUET")
+        # Fake .db (not SQLite format 3)
+        with self.assertRaises(DatasetServiceError):
+            upload_user_dataset("u-sec", "../../evil.db", b"#!/bin/sh\nrm -rf /")
+        # NUL byte in .csv
+        with self.assertRaises(DatasetServiceError):
+            upload_user_dataset("u-sec", "evil.csv", b"a,b\n1,\x002\n")
+        # Disallowed executable extension
+        with self.assertRaises(DatasetServiceError):
+            upload_user_dataset("u-sec", "shell.exe", b"MZ\x90\x00")
+        # Private/localhost URL rejected by import_url_dataset
+        with self.assertRaises(DatasetServiceError):
+            import_url_dataset("u-sec", "https://127.0.0.1/secret.csv")
+
+    def test_password_reset_redirect_anti_enumeration_csrf_and_xss_sanitization(self):
+        from services.auth_service import sign_up
+
+        # Password reset passes server-derived redirect_to and returns anti-enumeration message
+        with patch("web_app.request_password_reset") as mock_reset:
+            res = _run(
+                web_app.api_auth_reset(
+                    _make_request("POST", "/api/auth/reset-password", json_body={"email": "nobody@example.com"})
+                )
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertIn("If an account exists", json.loads(res.body.decode("utf-8"))["message"])
+            mock_reset.assert_called_once()
+            self.assertTrue(mock_reset.call_args.kwargs["redirect_to"].endswith("/login"))
+
+        # Cookie-authenticated POST without Origin/Referer and without X-Requested-With is blocked by CSRF
+        req_no_csrf = _make_request(
+            "POST",
+            "/api/auth/logout",
+            headers={"cookie": "nl2sql_access_token=tok123"},
+        )
+        self.assertFalse(web_app._is_csrf_origin_valid(req_no_csrf))
+        req_with_csrf = _make_request(
+            "POST",
+            "/api/auth/logout",
+            headers={"cookie": "nl2sql_access_token=tok123", "x-requested-with": "fetch"},
+        )
+        self.assertTrue(web_app._is_csrf_origin_valid(req_with_csrf))
+
+        # Signup strips HTML angle brackets while preserving international Unicode names
+        mock_anon = MagicMock()
+        mock_anon.auth.sign_up.return_value = MagicMock(
+            user=MagicMock(id="u-intl", identities=[{"id": "1"}]),
+            session=None,
+        )
+        mock_svc = MagicMock()
+        mock_svc.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(data=[])
+        sign_up(
+            "intl@example.com",
+            "StrongPass123!",
+            "<script>alert(1)</script> José Müller",
+            anon_client_factory=lambda: mock_anon,
+            service_client_factory=lambda: mock_svc,
+        )
+        sent_name = mock_anon.auth.sign_up.call_args.args[0]["options"]["data"]["full_name"]
+        self.assertNotIn("<", sent_name)
+        self.assertNotIn(">", sent_name)
+        self.assertIn("José Müller", sent_name)
 
 
 if __name__ == "__main__":
