@@ -37,7 +37,7 @@ This document tracks the evolution of **DataDesk** from its verified Phase 0 bas
 
 ## Approved Architectural Decisions
 
-1. **Preserve Existing Repository & Working Baseline:** Keep `https://github.com/DivitShaah/nl2sql` and existing `process_question`, `backend.py`, `db.py`, and `nl2sql_app` read-only safeguards backward-compatible.
+1. **Preserve Existing Repository & Working Baseline:** Keep `https://github.com/DivitShaah/datadesk` and existing `process_question`, `backend.py`, `db.py`, and `nl2sql_app` read-only safeguards backward-compatible.
 2. **Preserve `company.db` as Legacy Snapshot Only:** `company.db` (1.59 MB, 23 tables, 19,165 synthetic rows) remains tracked unchanged and must **never** be used by the Public Demo.
 3. **Dedicated 3-Table SQLite Sandbox (`data/public_demo.db`):** Public Demo creates and runs read-only (`mode=ro` + `PRAGMA query_only = ON`) strictly on `departments`, `employees`, and `customers`.
 4. **Separate Unit Tests from Live Integration Tests:** Keep offline unit suites isolated from live Supabase integration tests (`tests/test_query_execution.py`), reporting verified counts distinctly without silent skips.
