@@ -35,11 +35,21 @@ def execute_read_only_query(
         allowed_functions=allowed_functions,
         dialect="postgres",
     )
-    limited_query = (
-        exp.select("*")
-        .from_(query.subquery("_nl2sql_result"))
-        .limit(max_rows)
-    )
+    if isinstance(query, exp.Select):
+        existing_limit = query.args.get("limit")
+        keep_existing = False
+        if isinstance(existing_limit, exp.Limit) and isinstance(existing_limit.expression, exp.Literal):
+            try:
+                keep_existing = 1 <= int(existing_limit.expression.this) <= max_rows
+            except (TypeError, ValueError):
+                keep_existing = False
+        limited_query = query if keep_existing else query.limit(max_rows)
+    else:
+        limited_query = (
+            exp.select("*")
+            .from_(query.subquery("_nl2sql_result"))
+            .limit(max_rows)
+        )
     statement = limited_query.sql(dialect="postgres")
 
     with engine.connect() as connection:

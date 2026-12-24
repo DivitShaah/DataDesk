@@ -70,6 +70,50 @@ class QueryServiceTests(unittest.TestCase):
             {"name": "Engineering"},
         )
 
+    def test_execute_read_only_query_preserves_top_level_order_by_and_caps_limit(self):
+        from unittest.mock import MagicMock
+        from services.query_execution import execute_read_only_query
+
+        executed_sqls: list[str] = []
+        fake_res = MagicMock()
+        fake_res.fetchall.return_value = [(1, "A", 9)]
+        fake_res.keys.return_value = ["id", "name", "leave_count"]
+
+        class _FakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def begin(self):
+                return self
+
+            def exec_driver_sql(self, sql, _params=None):
+                executed_sqls.append(str(sql))
+                return fake_res
+
+        fake_engine = MagicMock()
+        fake_engine.connect.return_value = _FakeConn()
+
+        execute_read_only_query(
+            fake_engine,
+            "SELECT e.id, e.name, COUNT(lr.id) AS leave_count FROM employees e JOIN leave_requests lr ON lr.employee_id = e.id GROUP BY e.id, e.name ORDER BY leave_count ASC",
+            max_rows=1000,
+        )
+        final_sql = executed_sqls[-1]
+        self.assertNotIn("_nl2sql_result", final_sql)
+        self.assertIn("ORDER BY leave_count ASC", final_sql)
+        self.assertIn("LIMIT 1000", final_sql)
+
+        executed_sqls.clear()
+        execute_read_only_query(
+            fake_engine,
+            "SELECT id, name FROM employees ORDER BY id ASC LIMIT 25",
+            max_rows=1000,
+        )
+        self.assertIn("LIMIT 25", executed_sqls[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -146,6 +146,7 @@ Rules:
 - Use only the tables and columns listed above. Never invent a column or table.
 {dialect_rules}
 - Give result columns readable aliases.
+- When using ORDER BY on non-unique counts or metrics, include a deterministic tie-breaker (such as a primary key id ASC).
 - If the question cannot be answered from these tables, set "answerable" to false.
 - Write the explanation for a non-technical manager: 2 to 4 short plain sentences,
   with no SQL jargon.

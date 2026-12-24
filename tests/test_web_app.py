@@ -413,6 +413,10 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("obText.textContent = obMsg", ws_html)
         self.assertIn("obText.textContent = carriedWarn", ws_html)
         self.assertIn('sessionStorage.removeItem("nl2sql_onboarding_warning")', ws_html)
+        index_html = Path("web/index.html").read_text(encoding="utf-8")
+        self.assertNotIn('url("inter.woff2")', index_html)
+        self.assertNotIn('url("instrument-serif-italic.woff2")', index_html)
+        self.assertIn('hasUserHint ? api("/api/auth/me") : Promise.resolve(null)', index_html)
 
 
 if __name__ == "__main__":

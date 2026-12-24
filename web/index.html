@@ -12,20 +12,6 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
 <style>
 html, body { background: #000000 !important; color: #ffffff; }
-@font-face {
-  font-family: "Inter";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("inter.woff2") format("woff2");
-}
-@font-face {
-  font-family: "Instrument Serif";
-  font-style: italic;
-  font-weight: 400;
-  font-display: swap;
-  src: url("instrument-serif-italic.woff2") format("woff2");
-}
 *{box-sizing:border-box;margin:0;padding:0}
 :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 .skip-link{position:absolute;left:-9999px;top:12px;background:#fff;color:#000;padding:8px 14px;border-radius:6px;font-weight:600;z-index:200;text-decoration:none}
@@ -909,9 +895,11 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       if(cachedHealth) applyHealthData(JSON.parse(cachedHealth));
     }catch(_e){}
 
+    var hasUserHint = false;
+    try{ hasUserHint = Boolean(localStorage.getItem("nl2sql_user_hint")); }catch(_e){}
     var results = await Promise.all([
       sessionStorage.getItem("nl2sql_health_cache") ? Promise.resolve(null) : api("/api/health"),
-      api("/api/auth/me")
+      hasUserHint ? api("/api/auth/me") : Promise.resolve(null)
     ]);
     var hRes = results[0];
     var me = results[1];
@@ -919,12 +907,12 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       try{ sessionStorage.setItem("nl2sql_health_cache", JSON.stringify(hRes.data)); }catch(_e){}
       applyHealthData(hRes.data);
     }
-    if(me.ok && me.data.user){
+    if(me && me.ok && me.data.user){
       state.user = me.data.user;
       saveUserHint(me.data.user);
       window.location.replace("/workspace");
       return;
-    } else if(me.status === 401 || me.status === 403){
+    } else if(me && (me.status === 401 || me.status === 403)){
       state.user = null;
       setTokens("", "");
     }
