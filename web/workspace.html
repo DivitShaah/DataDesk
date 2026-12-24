@@ -173,6 +173,33 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .ai-tooltip-row{display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums;color:#a4a4ae}
 .ai-tooltip-row strong{color:#6ee7b7}
 .ai-subbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+.activity-ribbon{--ac-muted:#a4a4ae;--ac-base:#0f0f14;--ac-ink:#34d399;color:#fafafa;background:var(--ac-base);border:1px solid rgba(255,255,255,.08);width:100%;max-width:100%;padding:18px 20px 16px;border-radius:14px;font-size:14px;line-height:20px;letter-spacing:-.02em;font-variant-numeric:tabular-nums;user-select:none}
+.activity-ribbon__header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.activity-ribbon__label{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;line-height:22px;color:#e4e4e7}
+.activity-ribbon__label svg{color:var(--ac-muted)}
+.activity-ribbon__delta{display:inline-flex;align-items:center;gap:5px;font-weight:500;padding:3px 8px;border-radius:8px;font-size:12px;line-height:16px;letter-spacing:-.01em;color:#ff9093;background:rgba(255,144,147,.12)}
+.activity-ribbon__delta[data-up="true"]{color:#34d399;background:rgba(52,211,153,.12)}
+.activity-ribbon__line{display:flex;align-items:baseline;gap:8px;margin:6px 0 20px;flex-wrap:wrap}
+.activity-ribbon__number{font-size:32px;line-height:38px;font-weight:500;letter-spacing:-.05em;display:inline-grid;white-space:pre;color:#fff}
+.activity-ribbon__number::before{content:attr(data-measure);visibility:hidden;grid-area:1/1}
+.activity-ribbon__digits{display:flex;grid-area:1/1;margin:-4px -6px;padding:4px 6px;mask-image:linear-gradient(to bottom,transparent,#000 21%,#000 81%,transparent)}
+.activity-ribbon__glyph{position:relative}
+.activity-ribbon__digit{display:block}
+.activity-ribbon__ghost{position:absolute;top:0;left:0}
+.activity-ribbon__ghost::before{content:attr(data-in)}
+.activity-ribbon__unit{color:var(--ac-muted);font-size:13px}
+.activity-ribbon__chart{display:flex;gap:13px;margin-bottom:32px;font-size:11px;line-height:14px;letter-spacing:-.01em}
+.activity-ribbon__plot{position:relative;flex:1;min-width:0;height:140px;touch-action:pan-y;cursor:crosshair;-webkit-tap-highlight-color:transparent;border-radius:4px}
+.activity-ribbon__plot:focus-visible{outline:1px solid rgba(52,211,153,.6);outline-offset:5px}
+.activity-ribbon__curve{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:visible;pointer-events:none}
+.activity-ribbon__guide{position:absolute;left:0;right:0;height:1px;opacity:.14;background:repeating-linear-gradient(90deg,currentColor 0 3px,transparent 3px 7px)}
+.activity-ribbon__scale{display:flex;flex-direction:column;justify-content:space-between;text-align:end;color:var(--ac-muted);margin-block:-7px;min-width:36px}
+.activity-ribbon__hairline{position:absolute;top:-5px;bottom:-6px;left:var(--ac-x);width:1px;transform:translateX(-50%);background:linear-gradient(transparent,var(--ac-ink) 32%,var(--ac-ink) 68%,transparent);opacity:.68;pointer-events:none}
+.activity-ribbon__point{position:absolute;left:var(--ac-x);top:var(--ac-y);transform:translate(-50%,-50%);height:10px;width:10px;border-radius:50%;background:var(--ac-ink);box-shadow:0 0 0 2px var(--ac-base),0 0 0 6px rgba(52,211,153,.2);pointer-events:none}
+.activity-ribbon__tick,.activity-ribbon__stamp{position:absolute;top:calc(100% + 12px);padding-block:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.activity-ribbon__tick{color:var(--ac-muted);max-width:26%;transition:opacity .12s ease}
+.activity-ribbon__stamp{left:clamp(12px,var(--ac-x),100% - 12px);transform:translateX(-50%);color:#09090d;background:#fafafa;border-radius:7px;min-width:49px;max-width:42%;padding-inline:8px;text-align:center;font-weight:600}
+@media (prefers-reduced-motion:no-preference){.activity-ribbon__point{transition:width .18s ease-out,height .18s ease-out}.activity-ribbon__plot[data-engaged="true"] .activity-ribbon__point{width:12px;height:12px}}
 .ai-pill-group{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .ai-mini-pill{padding:4px 9px;border-radius:6px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);color:#9a9aa4;font-size:11.5px;cursor:pointer;transition:all .14s}
 .ai-mini-pill:hover{color:#fff;border-color:rgba(255,255,255,.28)}
@@ -1240,49 +1267,79 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     }
 
     if(visType === "line"){
-      var w = 640, h = 236, padL = 64, padR = 22, padT = 20, padB = 38;
-      var zoomed = maxVal > 0 && minVal > 0 && ((maxVal - minVal) / maxVal) < 0.15;
-      var lineMin = zoomed ? minVal * 0.96 : Math.min(minVal, 0);
-      var span = (maxVal - lineMin) || 1;
-      var plotW = w - padL - padR, plotH = h - padT - padB;
-      var pts = sliceItems.map(function(x, i){
-        var px = sliceItems.length === 1 ? padL + plotW / 2 : padL + (i * plotW / (sliceItems.length - 1));
-        var py = padT + plotH - ((x.val - lineMin) / span) * plotH;
-        return [px, py, x];
+      var n = sliceItems.length;
+      var yMin = Math.min(minVal, 0);
+      var yMax = maxVal > yMin ? maxVal : yMin + 1;
+      var ySpan = yMax - yMin;
+      var last = n - 1;
+      var yPts = sliceItems.map(function(x){ return 100 - ((x.val - yMin) / ySpan) * 100; });
+      var tangent = yPts.map(function(v, i){
+        var left = v - yPts[i - 1], right = yPts[i + 1] - v;
+        if(i === 0) return right;
+        if(i === last) return left;
+        return left * right > 0 ? (2 * left * right) / (left + right) : 0;
       });
-      var polyPts = pts.map(function(p){ return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
-      var areaPts = pts.length > 1
-        ? (pts[0][0].toFixed(1)+","+(padT+plotH).toFixed(1)+" "+polyPts+" "+pts[pts.length-1][0].toFixed(1)+","+(padT+plotH).toFixed(1))
-        : "";
-      var ticks = [1, 0.75, 0.5, 0.25, 0];
-      var grids = ticks.map(function(f){
-        var gy = padT + plotH * (1 - f);
-        var gVal = lineMin + span * f;
-        return '<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+gy.toFixed(1)+'" stroke="rgba(255,255,255,'+(f===0?'0.16':'0.07')+')"'+(f===0?'':' stroke-dasharray="3 3"')+'/>' +
-          '<text x="'+(padL-8)+'" y="'+(gy+3.5).toFixed(1)+'" text-anchor="end" fill="#8e8e98" font-size="10.5" font-family="ui-monospace,monospace">'+esc(fmtCompactNum(gVal))+'</text>';
+      var step = 1000 / Math.max(1, last);
+      var curveD = last === 0 ? ("M0 " + yPts[0].toFixed(2) + "H1000") : yPts.map(function(v, i){
+        if(i === 0) return "M0 " + v.toFixed(2);
+        return "C" + ((i - 2/3) * step).toFixed(2) + " " + (yPts[i - 1] + tangent[i - 1] / 3).toFixed(2) + " " + ((i - 1/3) * step).toFixed(2) + " " + (v - tangent[i] / 3).toFixed(2) + " " + (i * step).toFixed(2) + " " + v.toFixed(2);
       }).join("");
-      var xStep = Math.max(1, Math.ceil(pts.length / 5));
-      var xTicks = pts.map(function(p, i){
-        if(i !== 0 && i !== pts.length - 1 && i % xStep !== 0) return "";
-        var lbl = p[2].label.length > 12 ? p[2].label.slice(0, 11) + "…" : p[2].label;
-        var anchor = i === 0 ? "start" : (i === pts.length - 1 ? "end" : "middle");
-        return '<text x="'+p[0].toFixed(1)+'" y="'+(padT+plotH+18)+'" text-anchor="'+anchor+'" fill="#8e8e98" font-size="10.5" font-family="Inter,sans-serif">'+esc(lbl)+'</text>';
+      var selIdx = Math.max(0, n - 1);
+      var frac = n > 1 ? selIdx / (n - 1) : 0.5;
+      var selItem = sliceItems[selIdx];
+      var selFormatted = fmtAiNum(selItem.val);
+      var measureTxt = sliceItems.reduce(function(w, p){
+        var s = fmtAiNum(p.val);
+        return s.length > w.length ? s : w;
+      }, "");
+      var prevVal = selIdx > 0 ? sliceItems[selIdx - 1].val : null;
+      var delta = (prevVal !== null && prevVal !== 0) ? ((selItem.val - prevVal) / Math.abs(prevVal)) * 100 : null;
+      var gradId = "arGrad_" + Math.random().toString(36).slice(2, 9);
+      var scaleVals = [yMax, yMin + ySpan / 2, yMin];
+      var tickIdxs = Array.from(new Set([0, Math.floor(n / 2), n - 1]));
+      var guidesHtml = scaleVals.map(function(_, i){
+        return '<span aria-hidden="true" class="activity-ribbon__guide" style="top:'+(i*50)+'%"></span>';
       }).join("");
-      var avgY = padT + plotH - ((avgVal - lineMin) / span) * plotH;
-      var avgLine = '<line x1="'+padL+'" y1="'+avgY.toFixed(1)+'" x2="'+(w-padR)+'" y2="'+avgY.toFixed(1)+'" stroke="rgba(251,191,36,0.55)" stroke-dasharray="4 4"/>' +
-        '<text x="'+(w-padR-4)+'" y="'+(avgY-5).toFixed(1)+'" text-anchor="end" fill="#fcd34d" font-size="10" font-family="ui-monospace,monospace">avg '+esc(fmtCompactNum(avgVal))+'</text>';
-      var dots = pts.map(function(p){
-        var isPeak = p[2].val === maxVal;
-        return '<circle class="ai-hit"'+tipAttrs(p[2])+' cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="'+(isPeak?'6':'4.8')+'" fill="'+(isPeak?'#38bdf8':'#34d399')+'" stroke="#09090d" stroke-width="2"/>';
+      var ticksHtml = tickIdxs.map(function(i){
+        var at = n === 1 ? 0.5 : i / (n - 1);
+        return '<span aria-hidden="true" data-tick="'+at+'" class="activity-ribbon__tick" style="left:'+(at*100)+'%;transform:translateX(-'+(at*100)+'%);opacity:0">'+esc(sliceItems[i].label)+'</span>';
       }).join("");
-      return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+w+' '+h+'" style="width:100%;height:236px;display:block;overflow:visible">' +
-        '<defs><linearGradient id="nlAiArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34d399" stop-opacity="0.34"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/></linearGradient></defs>' +
-        grids + avgLine +
-        (areaPts ? '<polygon points="'+areaPts+'" fill="url(#nlAiArea)"/>' : '') +
-        (pts.length > 1 ? '<polyline fill="none" stroke="#34d399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="'+polyPts+'"/>' : '') +
-        xTicks + dots +
-        '<text x="'+(w/2)+'" y="'+(h-4)+'" text-anchor="middle" fill="#71717a" font-size="10.5">'+esc(labelCol)+(zoomed?' · zoomed scale':'')+'</text>' +
-        '</svg>';
+      var scaleHtml = scaleVals.map(function(v){ return '<span>'+esc(fmtCompactNum(v))+'</span>'; }).join("");
+      var digitsHtml = Array.from(selFormatted).map(function(ch){ return '<span class="activity-ribbon__glyph">'+esc(ch)+'</span>'; }).join("");
+      var deltaHtml = delta !== null
+        ? '<span class="activity-ribbon__delta" data-up="'+(delta>=0)+'" title="'+delta.toFixed(1)+'% from previous">' +
+            '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"'+(delta<0?' style="transform:scaleY(-1)"':'')+'>' +
+            '<path d="'+(delta===0?'M2 8h12':'M1.5 11.5 6 7l3 3 5.5-6M10 4h4.5v4.5')+'"/></svg>' +
+            '<span>'+(delta>0?'+':'')+delta.toFixed(1)+'%</span></span>'
+        : '<span class="activity-ribbon__delta hidden"></span>';
+      return '<div class="activity-ribbon ai-anim" style="--ac-ink:#34d399;--ac-x:'+(frac*100)+'%;--ac-y:'+yPts[selIdx].toFixed(2)+'%">' +
+        '<div class="activity-ribbon__header">' +
+          '<span class="activity-ribbon__label"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 12V9m4 3V4m4 8V7m4 5V2"/></svg>'+esc(metricCol)+' by '+esc(labelCol)+'</span>' +
+          deltaHtml +
+        '</div>' +
+        '<div class="activity-ribbon__line" aria-hidden="true">' +
+          '<span class="activity-ribbon__number" data-measure="'+esc(measureTxt)+'"><span class="activity-ribbon__digits">'+digitsHtml+'</span></span>' +
+          '<span class="activity-ribbon__unit">'+esc(aggMode)+'</span>' +
+        '</div>' +
+        '<div class="activity-ribbon__chart">' +
+          '<div role="slider" aria-label="'+esc(metricCol)+'" aria-valuetext="'+esc(selItem.label+', '+selFormatted)+'" aria-valuenow="'+selIdx+'" aria-valuemin="0" aria-valuemax="'+(n-1)+'" tabindex="0" class="activity-ribbon__plot" data-engaged="false">' +
+            guidesHtml +
+            '<svg aria-hidden="true" class="ai-export-svg activity-ribbon__curve" viewBox="0 0 1000 100" preserveAspectRatio="none" fill="none">' +
+              '<defs><linearGradient id="'+gradId+'" x1="0" x2="0" y1="0" y2="100" gradientUnits="userSpaceOnUse"><stop stop-color="#34d399" stop-opacity=".4"/><stop offset="1" stop-color="#34d399" stop-opacity=".015"/></linearGradient></defs>' +
+              '<path d="'+curveD+'" vector-effect="non-scaling-stroke" stroke="currentColor" opacity=".23" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>' +
+              '<g class="activity-ribbon__clip" style="clip-path:inset(-10% calc(100% - var(--ac-x)) -10% -1%)">' +
+                '<path d="'+curveD+'L1000 100H0Z" fill="url(#'+gradId+')"/>' +
+                '<path d="'+curveD+'" vector-effect="non-scaling-stroke" stroke="var(--ac-ink)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>' +
+              '</g>' +
+            '</svg>' +
+            '<div class="activity-ribbon__hairline" aria-hidden="true"></div>' +
+            '<div class="activity-ribbon__point" aria-hidden="true"></div>' +
+            ticksHtml +
+            '<span data-stamp="" class="activity-ribbon__stamp" aria-hidden="true">'+esc(selItem.label)+'</span>' +
+          '</div>' +
+          '<div class="activity-ribbon__scale" aria-hidden="true">'+scaleHtml+'</div>' +
+        '</div>' +
+      '</div>';
     }
 
     if(visType === "scatter"){
@@ -1445,6 +1502,205 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         '</div>';
 
       var tip = getAiTooltip();
+      var ribbonEl = containerEl.querySelector(".activity-ribbon");
+      if(ribbonEl){
+        (function bindActivityRibbon(){
+          var cap = stateVis.topLimit === "all" ? Math.min(series.items.length, 25) : Math.min(series.items.length, Number(stateVis.topLimit) || 12);
+          var items = series.items.slice(0, cap);
+          var n = items.length;
+          if(!n) return;
+          var plot = ribbonEl.querySelector(".activity-ribbon__plot");
+          var digitsEl = ribbonEl.querySelector(".activity-ribbon__digits");
+          var deltaEl = ribbonEl.querySelector(".activity-ribbon__delta");
+          var stampEl = ribbonEl.querySelector("[data-stamp]");
+          var ticks = Array.from(ribbonEl.querySelectorAll("[data-tick]"));
+          var vals = items.map(function(x){ return x.val; });
+          var yMin = Math.min(Math.min.apply(null, vals), 0);
+          var yMax = Math.max.apply(null, vals);
+          if(yMax <= yMin) yMax = yMin + 1;
+          var ySpan = yMax - yMin;
+          var last = n - 1;
+          var yPts = vals.map(function(v){ return 100 - ((v - yMin) / ySpan) * 100; });
+          var tangent = yPts.map(function(v, i){
+            var left = v - yPts[i - 1], right = yPts[i + 1] - v;
+            if(i === 0) return right;
+            if(i === last) return left;
+            return left * right > 0 ? (2 * left * right) / (left + right) : 0;
+          });
+          function sampleY(f){
+            if(last < 1) return yPts[0] != null ? yPts[0] : 100;
+            var i = Math.min(Math.floor(f * last), last - 1);
+            var u = f * last - i;
+            return yPts[i] + (yPts[i + 1] - yPts[i]) * u * u * (3 - 2 * u) + u * (1 - u) * ((1 - u) * tangent[i] - u * tangent[i + 1]);
+          }
+          var selected = Math.max(0, n - 1);
+          var progress = n > 1 ? selected / (n - 1) : 0.5;
+          var layoutLabels = function(){};
+          function setupTicks(){
+            if(!plot || !stampEl) return;
+            var w = plot.clientWidth, half = stampEl.offsetWidth / 2;
+            var boxes = ticks.map(function(tk){
+              var left = Number(tk.dataset.tick) * (w - tk.offsetWidth);
+              return { tk: tk, left: left, right: left + tk.offsetWidth };
+            });
+            layoutLabels = function(f){
+              var x = Math.min(w - 12, Math.max(12, w * f));
+              boxes.forEach(function(b){
+                var gap = Math.max(b.left - x, x - b.right) - half;
+                b.tk.style.opacity = String(Math.max(0, Math.min(1, (gap - 4) / 12)));
+              });
+            };
+            layoutLabels(progress);
+          }
+          if(typeof ResizeObserver !== "undefined" && plot){
+            var ro = new ResizeObserver(setupTicks);
+            [plot, stampEl].concat(ticks).forEach(function(t){ if(t) ro.observe(t); });
+          }
+          setupTicks();
+
+          var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          var scrubFrame = 0;
+          function animateScrub(targetFrac){
+            cancelAnimationFrame(scrubFrame);
+            var from = progress;
+            var dur = reduced ? 0 : Math.min(260, 80 + Math.abs(from - targetFrac) * 350);
+            var t0 = performance.now();
+            function stepAnim(now){
+              var t = dur ? Math.max(0, Math.min(1, (now - t0) / dur)) : 1;
+              var f = targetFrac + (from - targetFrac) * Math.pow(1 - t, 3);
+              progress = f;
+              layoutLabels(f);
+              ribbonEl.style.setProperty("--ac-x", (f * 100) + "%");
+              ribbonEl.style.setProperty("--ac-y", sampleY(f) + "%");
+              if(t < 1 && from !== targetFrac) scrubFrame = requestAnimationFrame(stepAnim);
+            }
+            stepAnim(t0);
+          }
+
+          var rollState = { fromText: fmtAiNum(items[selected].val), toText: fmtAiNum(items[selected].val), fromIdx: selected, dir: 1, pos: 0, vel: 0 };
+          var rollTarget = { text: rollState.fromText, idx: selected };
+          var rollFrame = 0, rollLast = 0;
+          function renderDigits(){
+            if(!digitsEl) return;
+            var before = Array.from(rollState.fromText), after = Array.from(rollState.toText);
+            var aligned = before.length === after.length;
+            var blur = Math.min(1.05, Math.abs(rollState.vel) * 0.072);
+            var blurCss = blur > 0.1 ? ";filter:blur(" + blur.toFixed(2) + "px)" : "";
+            function spanStyle(off){
+              var y = (off - rollState.pos) * rollState.dir;
+              var op = Math.min(1, (1 - Math.abs(y)) * 2.5);
+              return "transform:translateY(" + (y * 84) + "%) scaleY(" + (1 - y * y * 0.15) + ");opacity:" + op + blurCss;
+            }
+            digitsEl.innerHTML = (aligned ? before : [rollState.fromText]).map(function(ch, i){
+              var nxt = aligned ? after[i] : rollState.toText;
+              if(ch === nxt) return '<span class="activity-ribbon__glyph">' + esc(ch) + '</span>';
+              return '<span class="activity-ribbon__glyph"><span class="activity-ribbon__digit" style="'+spanStyle(0)+'">'+esc(ch)+'</span><span class="activity-ribbon__ghost" style="'+spanStyle(1)+'" data-in="'+esc(nxt)+'"></span></span>';
+            }).join("");
+          }
+          function settleRoll(){
+            cancelAnimationFrame(rollFrame); rollFrame = 0;
+            rollState.fromText = rollState.toText = rollTarget.text;
+            rollState.fromIdx = rollTarget.idx;
+            rollState.pos = rollState.vel = 0;
+            renderDigits();
+          }
+          function tickRoll(now){
+            var goal = rollTarget;
+            var reverse = (goal.idx - rollState.fromIdx) * rollState.dir < 0;
+            var dest = goal.text === rollState.fromText ? 0 : (goal.text === rollState.toText ? 1 : (reverse ? -1 : 2));
+            var dt = Math.max(0, Math.min((now - rollLast) / 1000, 0.05));
+            rollLast = now;
+            var rate = (dest === 2 || dest === -1) ? 18 : 27;
+            var dist = rollState.pos - dest;
+            var slope = rollState.vel + rate * dist;
+            var decay = Math.exp(-rate * dt);
+            rollState.pos = dest + (dist + slope * dt) * decay;
+            rollState.vel = (rollState.vel - rate * slope * dt) * decay;
+            if(dest === 2 && rollState.pos >= 1){ rollState.fromText = rollState.toText; rollState.toText = goal.text; rollState.pos -= 1; }
+            else if(dest === -1 && rollState.pos <= 0){ rollState.toText = rollState.fromText; rollState.fromText = goal.text; rollState.pos += 1; }
+            if((dest === 0 && rollState.pos < 0.002) || (dest === 1 && rollState.pos > 0.998)){ settleRoll(); return; }
+            renderDigits();
+            rollFrame = requestAnimationFrame(tickRoll);
+          }
+          function startRoll(nextText, nextIdx){
+            rollTarget = { text: nextText, idx: nextIdx };
+            if(reduced){ settleRoll(); return; }
+            if(rollFrame){
+              if(rollState.pos < 0.03 && (nextIdx - rollState.fromIdx) * rollState.dir > 0) rollState.toText = nextText;
+              return;
+            }
+            if(nextText === rollState.fromText){ rollState.fromIdx = nextIdx; return; }
+            rollState.dir = nextIdx >= rollState.fromIdx ? 1 : -1;
+            rollState.toText = nextText;
+            rollLast = performance.now();
+            rollFrame = requestAnimationFrame(tickRoll);
+          }
+
+          function choose(idx){
+            var next = Math.max(0, Math.min(n - 1, Math.round(idx)));
+            if(selected === next) return;
+            selected = next;
+            var cur = items[selected];
+            var fmtVal = fmtAiNum(cur.val);
+            if(stampEl) stampEl.textContent = cur.label;
+            if(plot){
+              plot.setAttribute("aria-valuenow", String(selected));
+              plot.setAttribute("aria-valuetext", cur.label + ", " + fmtVal);
+            }
+            if(deltaEl){
+              var pv = selected > 0 ? items[selected - 1].val : null;
+              var dl = (pv !== null && pv !== 0) ? ((cur.val - pv) / Math.abs(pv)) * 100 : null;
+              if(dl === null){ deltaEl.classList.add("hidden"); }
+              else {
+                deltaEl.classList.remove("hidden");
+                deltaEl.setAttribute("data-up", String(dl >= 0));
+                deltaEl.title = dl.toFixed(1) + "% from previous";
+                deltaEl.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"'+(dl<0?' style="transform:scaleY(-1)"':'')+'><path d="'+(dl===0?'M2 8h12':'M1.5 11.5 6 7l3 3 5.5-6M10 4h4.5v4.5')+'"/></svg><span>'+(dl>0?'+':'')+dl.toFixed(1)+'%</span>';
+              }
+            }
+            animateScrub(n > 1 ? selected / (n - 1) : 0.5);
+            startRoll(fmtVal, selected);
+          }
+
+          function pointFromEvent(ev){
+            if(!plot) return;
+            var b = plot.getBoundingClientRect();
+            if(b.width) choose(((n - 1) * (ev.clientX - b.left)) / b.width);
+          }
+          if(plot){
+            plot.addEventListener("keydown", function(ev){
+              var page = Math.max(1, Math.floor(n / 10));
+              var map = { ArrowLeft: selected-1, ArrowDown: selected-1, ArrowUp: selected+1, ArrowRight: selected+1, Home: 0, End: n-1, PageUp: selected+page, PageDown: selected-page };
+              if(Object.prototype.hasOwnProperty.call(map, ev.key)){ ev.preventDefault(); choose(map[ev.key]); }
+            });
+            plot.addEventListener("pointerenter", function(ev){ if(ev.pointerType === "mouse") plot.dataset.engaged = "true"; });
+            plot.addEventListener("pointermove", function(ev){ if(ev.pointerType === "mouse" || plot.hasPointerCapture(ev.pointerId)) pointFromEvent(ev); });
+            plot.addEventListener("pointerdown", function(ev){
+              if(!ev.isPrimary || ev.button !== 0) return;
+              plot.setPointerCapture(ev.pointerId);
+              plot.focus({ preventScroll: true });
+              plot.dataset.engaged = "true";
+              pointFromEvent(ev);
+            });
+            plot.addEventListener("pointerleave", function(ev){ if(!plot.hasPointerCapture(ev.pointerId)) plot.dataset.engaged = "false"; });
+            plot.addEventListener("lostpointercapture", function(ev){ if(ev.pointerType !== "mouse" || !plot.matches(":hover")) plot.dataset.engaged = "false"; });
+            plot.addEventListener("focus", function(){ if(plot.matches(":focus-visible")) plot.dataset.engaged = "true"; });
+            plot.addEventListener("blur", function(){ plot.dataset.engaged = "false"; });
+            plot.addEventListener("click", function(){
+              var cur = items[selected];
+              if(!parentCard || !cur || !cur.origIndices || !cur.origIndices.length) return;
+              if(parentCard._goToRowPage) parentCard._goToRowPage(cur.origIndices[0]);
+              parentCard.querySelectorAll("tbody tr").forEach(function(r){ r.classList.remove("row-highlight"); });
+              var firstTarget = null;
+              cur.origIndices.forEach(function(idx){
+                var tr = parentCard.querySelector('tbody tr[data-orig-row="'+idx+'"]');
+                if(tr){ tr.classList.add("row-highlight"); if(!firstTarget) firstTarget = tr; }
+              });
+              if(firstTarget) firstTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+            });
+          }
+        })();
+      }
       var defaultCenterVal = containerEl.querySelector(".ai-donut-center-val");
       var defaultCenterLbl = containerEl.querySelector(".ai-donut-center-lbl");
       var origCenterVal = defaultCenterVal ? defaultCenterVal.textContent : "";

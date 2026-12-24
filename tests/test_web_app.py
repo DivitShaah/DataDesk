@@ -430,6 +430,8 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("Solo AI Quota &amp; API Access (BYOK)", ws_html)
         self.assertIn('tInfo ? "Team & RBAC" : "Workspace & AI"', ws_html)
         self.assertIn("scoreMetricCol", ws_html)
+        self.assertIn("activity-ribbon__plot", ws_html)
+        self.assertIn("activity-ribbon__digits", ws_html)
 
 
 if __name__ == "__main__":
