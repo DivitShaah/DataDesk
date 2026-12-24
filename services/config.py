@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Mapping
 
 
@@ -20,19 +21,20 @@ def get_setting(key: str, default: str | None = None) -> str | None:
         if stripped:
             return stripped
 
-    try:
-        import streamlit as st
+    if "streamlit" in sys.modules:
+        try:
+            import streamlit as st
 
-        secrets = getattr(st, "secrets", None)
-        if isinstance(secrets, Mapping) and key in secrets:
-            secret_val = secrets[key]
-            if secret_val is not None:
-                stripped = str(secret_val).strip()
-                if stripped:
-                    return stripped
-    except Exception:
-        # Running outside Streamlit or without a secrets.toml file is expected.
-        pass
+            secrets = getattr(st, "secrets", None)
+            if isinstance(secrets, Mapping) and key in secrets:
+                secret_val = secrets[key]
+                if secret_val is not None:
+                    stripped = str(secret_val).strip()
+                    if stripped:
+                        return stripped
+        except Exception:
+            # Running outside Streamlit or without a secrets.toml file is expected.
+            pass
 
     return default
 
