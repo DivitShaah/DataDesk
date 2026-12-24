@@ -339,9 +339,9 @@ def import_url_dataset(
     url: str,
     dataset_name: str = "",
 ) -> dict[str, Any]:
-    """Download a public Google Sheet or remote CSV URL (SSRF-checked) into a private SQLite DB."""
+    """Download a public Google Sheet or remote CSV URL (DNS-pinned SSRF-checked) into a private SQLite DB."""
     import urllib.parse
-    import urllib.request
+    from services.ai_providers import ProviderCallError, pinned_https_get_bytes
     from services.security import SSRFValidationError, validate_remote_host_ssrf
 
     cleaned_url = (url or "").strip()
@@ -360,17 +360,15 @@ def import_url_dataset(
         sheet_id = sheet_match.group(1)
         cleaned_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
 
-    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            raise DatasetServiceError("Redirects are not allowed for remote dataset imports.")
-
-    opener = urllib.request.build_opener(_NoRedirectHandler())
-    req = urllib.request.Request(cleaned_url, headers={"User-Agent": "DataDesk/1.0"})
     try:
-        with opener.open(req, timeout=15) as resp:
-            raw_bytes = resp.read(MAX_UPLOAD_BYTES + 1)
-    except DatasetServiceError:
-        raise
+        raw_bytes = pinned_https_get_bytes(
+            cleaned_url,
+            max_bytes=MAX_UPLOAD_BYTES,
+            timeout_seconds=15.0,
+            user_agent="DataDesk/1.0",
+        )
+    except ProviderCallError as exc:
+        raise DatasetServiceError(exc.safe_message) from exc
     except Exception as exc:
         raise DatasetServiceError(f"Could not fetch URL: {exc}") from exc
 

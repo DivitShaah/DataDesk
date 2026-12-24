@@ -367,6 +367,38 @@ class WebAppTests(unittest.TestCase):
         self.assertNotIn(">", sent_name)
         self.assertIn("José Müller", sent_name)
 
+    def test_csp_uses_per_request_nonce_without_unsafe_inline_scripts_and_dns_pinned_import(self):
+        import re
+        from services.dataset_service import DatasetServiceError, import_url_dataset
+
+        mw = web_app.SecurityHeadersMiddleware(web_app.app)
+        async def _call_page(req):
+            return await web_app.page_landing(req)
+
+        res1 = _run(mw.dispatch(_make_request("GET", "/"), _call_page))
+        res2 = _run(mw.dispatch(_make_request("GET", "/"), _call_page))
+        csp1 = res1.headers.get("Content-Security-Policy", "")
+        csp2 = res2.headers.get("Content-Security-Policy", "")
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", csp1)
+        m1 = re.search(r"'nonce-([^']+)'", csp1)
+        m2 = re.search(r"'nonce-([^']+)'", csp2)
+        self.assertIsNotNone(m1)
+        self.assertIsNotNone(m2)
+        self.assertNotEqual(m1.group(1), m2.group(1))
+        html1 = res1.body.decode("utf-8")
+        self.assertIn(f'<script nonce="{m1.group(1)}">', html1)
+
+        # Verify import_url_dataset uses DNS-pinned _PinnedHTTPSConnection and blocks redirects
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            fake_conn = MagicMock()
+            fake_conn.getresponse.return_value = MagicMock(status=302)
+            with patch("services.ai_providers._PinnedHTTPSConnection", return_value=fake_conn) as mock_pinned:
+                with self.assertRaises(DatasetServiceError) as ctx_redir:
+                    import_url_dataset("u-sec", "https://example.com/data.csv")
+                self.assertIn("Redirects", str(ctx_redir.exception))
+                mock_pinned.assert_called_once()
+                self.assertEqual(mock_pinned.call_args.kwargs["pinned_ip"], "93.184.216.34")
+
 
 if __name__ == "__main__":
     unittest.main()

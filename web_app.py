@@ -391,32 +391,40 @@ def _user_payload(user: AuthenticatedUser, tenant_ctx: TenantContext | None = No
     return payload
 
 
-async def page_landing(_request: Request) -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
+def _render_html_page(request: Request | None, filename: str, *, status_code: int = 200) -> HTMLResponse:
+    html = (WEB_DIR / filename).read_text(encoding="utf-8")
+    nonce = getattr(getattr(request, "state", None), "csp_nonce", "") if request is not None else ""
+    if nonce:
+        html = html.replace("<script>", f'<script nonce="{nonce}">')
+    return HTMLResponse(html, status_code=status_code)
 
 
-async def page_login(_request: Request) -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "login.html").read_text(encoding="utf-8"))
+async def page_landing(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "index.html")
 
 
-async def page_workspace(_request: Request) -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "workspace.html").read_text(encoding="utf-8"))
+async def page_login(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "login.html")
 
 
-async def page_app(_request: Request) -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "workspace.html").read_text(encoding="utf-8"))
+async def page_workspace(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "workspace.html")
 
 
-async def page_privacy(_request: Request) -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "privacy.html").read_text(encoding="utf-8"))
+async def page_app(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "workspace.html")
 
 
-async def page_terms(_request: Request) -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "terms.html").read_text(encoding="utf-8"))
+async def page_privacy(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "privacy.html")
 
 
-async def page_cookies(_request: Request) -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "cookies.html").read_text(encoding="utf-8"))
+async def page_terms(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "terms.html")
+
+
+async def page_cookies(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "cookies.html")
 
 
 async def asset_mascot(_request: Request) -> FileResponse:
@@ -430,7 +438,7 @@ async def asset_mascot(_request: Request) -> FileResponse:
 async def page_not_found(request: Request, _exc: Exception) -> HTMLResponse | JSONResponse:
     if request.url.path.startswith("/api/"):
         return JSONResponse({"error": "Not found."}, status_code=404)
-    return HTMLResponse((WEB_DIR / "404.html").read_text(encoding="utf-8"), status_code=404)
+    return _render_html_page(request, "404.html", status_code=404)
 
 
 async def api_workspace_history(request: Request) -> JSONResponse:
@@ -2051,6 +2059,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 {"error": "Cross-origin request blocked by CSRF protection."},
                 status_code=403,
             )
+        import secrets as _secrets
+
+        csp_nonce = _secrets.token_urlsafe(16)
+        request.state.csp_nonce = csp_nonce
         if request.method in _STATE_CHANGING_METHODS and request.url.path.startswith("/api/"):
             max_bytes = 22 * 1024 * 1024 if request.url.path == "/api/datasets/upload" else 512 * 1024
             raw_len = (request.headers.get("content-length") or "").strip()
@@ -2073,7 +2085,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
+            f"script-src 'self' 'nonce-{csp_nonce}'; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "font-src 'self' https://fonts.gstatic.com data:; "
             "img-src 'self' data: blob:; "
