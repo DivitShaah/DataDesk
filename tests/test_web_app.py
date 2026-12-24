@@ -418,6 +418,19 @@ class WebAppTests(unittest.TestCase):
         self.assertNotIn('url("instrument-serif-italic.woff2")', index_html)
         self.assertIn('hasUserHint ? api("/api/auth/me") : Promise.resolve(null)', index_html)
 
+    def test_login_and_workspace_ui_cleanup_and_ai_analysis_accuracy(self):
+        from pathlib import Path
+
+        login_html = Path("web/login.html").read_text(encoding="utf-8")
+        ws_html = Path("web/workspace.html").read_text(encoding="utf-8")
+        self.assertNotIn("oauth-apple-btn", login_html)
+        self.assertIn("oauth-google-btn", login_html)
+        self.assertNotIn("pdf-inc-chart", ws_html)
+        self.assertNotIn("&#10024;", ws_html)
+        self.assertIn("Solo AI Quota &amp; API Access (BYOK)", ws_html)
+        self.assertIn('tInfo ? "Team & RBAC" : "Workspace & AI"', ws_html)
+        self.assertIn("scoreMetricCol", ws_html)
+
 
 if __name__ == "__main__":
     unittest.main()
