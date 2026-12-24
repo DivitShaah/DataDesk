@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -109,6 +110,45 @@ def get_tenant_by_slug(slug: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+_ONBOARDING_CLAIM_LEASE_SECONDS = 60
+_ONBOARDING_LOCKS_GUARD = threading.Lock()
+_ONBOARDING_USER_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_user_onboarding_lock(user_id: str) -> threading.Lock:
+    """Intra-process optimization lock only; cross-process safety uses conditional DB updates."""
+    with _ONBOARDING_LOCKS_GUARD:
+        lock = _ONBOARDING_USER_LOCKS.get(user_id)
+        if lock is None:
+            lock = threading.Lock()
+            _ONBOARDING_USER_LOCKS[user_id] = lock
+        return lock
+
+
+def _is_unique_violation(exc: Exception) -> bool:
+    low = str(exc).lower()
+    return any(tok in low for tok in ("23505", "duplicate key", "unique constraint", "already exists"))
+
+
+def _compensate_partial_tenant(client: Any, tenant_id: str) -> None:
+    """Best-effort cleanup of an unreferenced partial tenant; never deletes if memberships exist."""
+    try:
+        members = (
+            client.table("tenant_memberships")
+            .select("id")
+            .eq("tenant_id", tenant_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if members:
+            return
+        client.table("tenants").delete().eq("id", tenant_id).execute()
+    except Exception as comp_exc:
+        logger.error("Compensating cleanup failed for partial tenant_id=%s: %s", tenant_id, comp_exc.__class__.__name__)
+
+
 def create_tenant_with_admin(
     *,
     user_id: str,
@@ -122,36 +162,130 @@ def create_tenant_with_admin(
     slug = slugify_company(company_slug or name)
 
     client = create_service_client()
-    existing = client.table("tenants").select("id").eq("slug", slug).limit(1).execute().data or []
-    if existing:
-        raise TenantServiceError(f"Company code '{slug}' is already registered. Choose another or join via invite.")
+    existing_rows = client.table("tenants").select("*").eq("slug", slug).limit(1).execute().data or []
+    tenant: dict[str, Any] | None = None
+    created_new_tenant = False
 
-    t_rows = (
-        client.table("tenants")
-        .insert({"name": name, "slug": slug, "created_by": user_id, "is_active": True})
-        .execute()
-        .data
-        or []
-    )
-    if not t_rows:
-        raise TenantServiceError("Could not create company workspace.")
-    tenant = t_rows[0]
+    if existing_rows:
+        existing_tenant = existing_rows[0]
+        existing_tid = str(existing_tenant["id"])
+        existing_members = (
+            client.table("tenant_memberships")
+            .select("*")
+            .eq("tenant_id", existing_tid)
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if existing_members and existing_members[0].get("is_active", True):
+            role_rows = (
+                client.table("tenant_roles")
+                .select("*")
+                .eq("id", existing_members[0]["role_id"])
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if role_rows:
+                role = role_rows[0]
+                return TenantContext(
+                    tenant_id=existing_tid,
+                    tenant_name=str(existing_tenant.get("name") or name),
+                    tenant_slug=slug,
+                    role_id=str(role["id"]),
+                    role_name=str(role["name"]),
+                    is_admin=bool(role.get("is_admin")),
+                    can_manage_sources=bool(role.get("can_manage_sources")),
+                    can_query=bool(role.get("can_query", True)),
+                    can_export=bool(role.get("can_export", True)),
+                )
+        any_members = (
+            client.table("tenant_memberships")
+            .select("id")
+            .eq("tenant_id", existing_tid)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if existing_tenant.get("created_by") == user_id and not any_members:
+            # Recover an interrupted partial creation owned by the same founder before any memberships existed.
+            tenant = existing_tenant
+        else:
+            raise TenantServiceError(f"Company code '{slug}' is already registered. Choose another or join via invite.")
+    else:
+        try:
+            t_rows = (
+                client.table("tenants")
+                .insert({"name": name, "slug": slug, "created_by": user_id, "is_active": True})
+                .execute()
+                .data
+                or []
+            )
+        except Exception as exc:
+            if _is_unique_violation(exc):
+                raise TenantServiceError(
+                    f"Company code '{slug}' is already registered. Choose another or join via invite."
+                ) from exc
+            raise
+        if not t_rows:
+            raise TenantServiceError("Could not create company workspace.")
+        tenant = t_rows[0]
+        created_new_tenant = True
+
     tenant_id = str(tenant["id"])
+    try:
+        existing_roles = (
+            client.table("tenant_roles").select("*").eq("tenant_id", tenant_id).execute().data or []
+        )
+        existing_role_names = {str(r.get("name")) for r in existing_roles}
+        missing_roles = [{**r, "tenant_id": tenant_id} for r in DEFAULT_ROLES if r["name"] not in existing_role_names]
+        if missing_roles:
+            try:
+                inserted_roles = client.table("tenant_roles").insert(missing_roles).execute().data or []
+                existing_roles.extend(inserted_roles)
+            except Exception as role_exc:
+                if not _is_unique_violation(role_exc):
+                    raise
+                existing_roles = (
+                    client.table("tenant_roles").select("*").eq("tenant_id", tenant_id).execute().data or []
+                )
 
-    role_payload = [{**r, "tenant_id": tenant_id} for r in DEFAULT_ROLES]
-    inserted_roles = client.table("tenant_roles").insert(role_payload).execute().data or []
-    admin_role = next((r for r in inserted_roles if r.get("is_admin")), None)
-    if not admin_role:
-        raise TenantServiceError("Could not initialize Company Admin role.")
+        admin_role = next((r for r in existing_roles if r.get("is_admin")), None)
+        if not admin_role:
+            raise TenantServiceError("Could not initialize Company Admin role.")
 
-    client.table("tenant_memberships").insert(
-        {
-            "tenant_id": tenant_id,
-            "user_id": user_id,
-            "role_id": admin_role["id"],
-            "is_active": True,
-        }
-    ).execute()
+        try:
+            client.table("tenant_memberships").insert(
+                {
+                    "tenant_id": tenant_id,
+                    "user_id": user_id,
+                    "role_id": admin_role["id"],
+                    "is_active": True,
+                }
+            ).execute()
+        except Exception as mem_exc:
+            if not _is_unique_violation(mem_exc):
+                raise
+            verify_mem = (
+                client.table("tenant_memberships")
+                .select("id")
+                .eq("tenant_id", tenant_id)
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if not verify_mem:
+                raise
+    except Exception:
+        if created_new_tenant:
+            _compensate_partial_tenant(client, tenant_id)
+        raise
 
     # Attach any pre-existing unattached connections for this founder to their new company.
     try:
@@ -161,7 +295,7 @@ def create_tenant_with_admin(
 
     return TenantContext(
         tenant_id=tenant_id,
-        tenant_name=name,
+        tenant_name=str(tenant.get("name") or name),
         tenant_slug=slug,
         role_id=str(admin_role["id"]),
         role_name=str(admin_role["name"]),
@@ -172,20 +306,20 @@ def create_tenant_with_admin(
     )
 
 
-def join_tenant_with_invite(
+def _validate_invite_for_join(
+    client: Any,
     *,
-    user_id: str,
-    email: str,
     company_slug: str,
     invite_code: str,
-) -> TenantContext:
-    """Validate an invite code for a company and enroll the user under the invited role."""
+    email: str,
+    user_id: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Validate company, invite code, expiration, email restriction, and role."""
     clean_slug = slugify_company(company_slug)
     code = (invite_code or "").strip().upper()
     if not code:
         raise TenantServiceError("Invite code is required to join an existing company.")
 
-    client = create_service_client()
     tenant = get_tenant_by_slug(clean_slug)
     if not tenant or not tenant.get("is_active", True):
         raise TenantServiceError(f"Company '{clean_slug}' was not found or is inactive.")
@@ -204,7 +338,8 @@ def join_tenant_with_invite(
         raise TenantServiceError("Invalid invite code for this company.")
     inv = inv_rows[0]
     if inv.get("used_at"):
-        raise TenantServiceError("This invite code has already been used.")
+        if not (user_id and str(inv.get("used_by") or "") == str(user_id)):
+            raise TenantServiceError("This invite code has already been used.")
     exp = _parse_iso(inv.get("expires_at"))
     if exp and exp < datetime.now(timezone.utc):
         raise TenantServiceError("This invite code has expired. Ask your Company Admin for a new one.")
@@ -215,33 +350,112 @@ def join_tenant_with_invite(
     role_rows = client.table("tenant_roles").select("*").eq("id", inv["role_id"]).limit(1).execute().data or []
     if not role_rows:
         raise TenantServiceError("Assigned role no longer exists.")
-    role = role_rows[0]
+    return tenant, inv, role_rows[0]
 
-    client.table("tenant_memberships").upsert(
-        {
-            "tenant_id": tenant["id"],
-            "user_id": user_id,
-            "role_id": role["id"],
-            "is_active": True,
-        },
-        on_conflict="tenant_id,user_id",
-    ).execute()
 
-    client.table("tenant_invites").update(
-        {"used_by": user_id, "used_at": datetime.now(timezone.utc).isoformat()}
-    ).eq("id", inv["id"]).execute()
+def join_tenant_with_invite(
+    *,
+    user_id: str,
+    email: str,
+    company_slug: str,
+    invite_code: str,
+) -> TenantContext:
+    """Validate an invite code for a company and enroll the user under the invited role."""
+    clean_slug = slugify_company(company_slug)
+    code = (invite_code or "").strip().upper()
+    if not code:
+        raise TenantServiceError("Invite code is required to join an existing company.")
 
-    return TenantContext(
-        tenant_id=str(tenant["id"]),
-        tenant_name=str(tenant["name"]),
-        tenant_slug=str(tenant["slug"]),
-        role_id=str(role["id"]),
-        role_name=str(role["name"]),
-        is_admin=bool(role.get("is_admin")),
-        can_manage_sources=bool(role.get("can_manage_sources")),
-        can_query=bool(role.get("can_query", True)),
-        can_export=bool(role.get("can_export", True)),
+    client = create_service_client()
+    tenant, inv, role = _validate_invite_for_join(
+        client,
+        company_slug=clean_slug,
+        invite_code=code,
+        email=email,
+        user_id=user_id,
     )
+
+    def _build_ctx(r: dict[str, Any]) -> TenantContext:
+        return TenantContext(
+            tenant_id=str(tenant["id"]),
+            tenant_name=str(tenant["name"]),
+            tenant_slug=str(tenant["slug"]),
+            role_id=str(r["id"]),
+            role_name=str(r["name"]),
+            is_admin=bool(r.get("is_admin")),
+            can_manage_sources=bool(r.get("can_manage_sources")),
+            can_query=bool(r.get("can_query", True)),
+            can_export=bool(r.get("can_export", True)),
+        )
+
+    existing_member = (
+        client.table("tenant_memberships")
+        .select("*")
+        .eq("tenant_id", tenant["id"])
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if existing_member:
+        if str(inv.get("used_by") or "") == str(user_id):
+            mem_role_rows = (
+                client.table("tenant_roles")
+                .select("*")
+                .eq("id", existing_member[0]["role_id"])
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            return _build_ctx(mem_role_rows[0] if mem_role_rows else role)
+        raise TenantServiceError("You are already a member of this company.")
+
+    if not inv.get("used_at"):
+        consumed = (
+            client.table("tenant_invites")
+            .update({"used_by": user_id, "used_at": datetime.now(timezone.utc).isoformat()})
+            .eq("id", inv["id"])
+            .is_("used_at", "null")
+            .execute()
+            .data
+        )
+        if consumed is not None and len(consumed) == 0:
+            latest_inv = (
+                client.table("tenant_invites").select("*").eq("id", inv["id"]).limit(1).execute().data or []
+            )
+            if not (latest_inv and str(latest_inv[0].get("used_by") or "") == str(user_id)):
+                raise TenantServiceError("This invite code has already been used.")
+
+    try:
+        client.table("tenant_memberships").insert(
+            {
+                "tenant_id": tenant["id"],
+                "user_id": user_id,
+                "role_id": role["id"],
+                "is_active": True,
+            }
+        ).execute()
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            verify_mem = (
+                client.table("tenant_memberships")
+                .select("*")
+                .eq("tenant_id", tenant["id"])
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if verify_mem:
+                return _build_ctx(role)
+            raise TenantServiceError("You are already a member of this company.") from exc
+        # Keep invite bound to user_id so same user can safely retry without another worker's claim being reset.
+        raise
+
+    return _build_ctx(role)
 
 
 def resolve_user_tenant_context(
@@ -846,3 +1060,257 @@ def provision_company_member(
         "role_id": role_id,
         "role_name": role_rows[0]["name"],
     }
+
+
+def validate_pending_onboarding_request(
+    *,
+    signup_mode: str,
+    email: str,
+    company_name: str = "",
+    company_slug: str = "",
+    invite_code: str = "",
+) -> dict[str, str] | None:
+    """Validate create/join company signup parameters before auth user creation."""
+    mode = (signup_mode or "").strip().lower()
+    if mode == "join_company" or (invite_code or "").strip():
+        clean_slug = slugify_company(company_slug)
+        code = (invite_code or "").strip().upper()
+        client = create_service_client()
+        _validate_invite_for_join(
+            client,
+            company_slug=clean_slug,
+            invite_code=code,
+            email=email,
+        )
+        return {
+            "mode": "join_company",
+            "company_name": "",
+            "company_slug": clean_slug,
+            "invite_code": code,
+        }
+    if mode == "create_company" or (company_name or "").strip():
+        name = (company_name or "").strip()
+        if len(name) < 2:
+            raise TenantServiceError("Company name must be at least 2 characters.")
+        slug = slugify_company(company_slug or name)
+        client = create_service_client()
+        existing = client.table("tenants").select("id").eq("slug", slug).limit(1).execute().data or []
+        if existing:
+            raise TenantServiceError(
+                f"Company code '{slug}' is already registered. Choose another or join via invite."
+            )
+        return {
+            "mode": "create_company",
+            "company_name": name,
+            "company_slug": slug,
+            "invite_code": "",
+        }
+    return None
+
+
+def save_pending_tenant_onboarding(
+    *,
+    user_id: str,
+    email: str,
+    mode: str,
+    company_name: str = "",
+    company_slug: str = "",
+    invite_code: str = "",
+) -> None:
+    """Persist verified server-side onboarding intent until email verification completes."""
+    if not user_id or mode not in ("create_company", "join_company"):
+        return
+    client = create_service_client()
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    client.table("pending_tenant_onboarding").upsert(
+        {
+            "user_id": str(user_id),
+            "mode": mode,
+            "company_name": (company_name or "").strip(),
+            "company_slug": (company_slug or "").strip(),
+            "invite_code": (invite_code or "").strip().upper(),
+            "email": (email or "").strip().lower(),
+            "claim_token": None,
+            "claimed_at": None,
+            "claim_expires_at": None,
+            "expires_at": expires_at,
+        },
+        on_conflict="user_id",
+    ).execute()
+
+
+def _release_onboarding_claim(client: Any, user_id: str, claim_token: str) -> None:
+    """Release an active claim only if claim_token still matches."""
+    try:
+        client.table("pending_tenant_onboarding").update(
+            {"claim_token": None, "claimed_at": None, "claim_expires_at": None}
+        ).eq("user_id", str(user_id)).eq("claim_token", claim_token).execute()
+    except Exception as rel_exc:
+        logger.warning("Failed to release onboarding claim for user_id=%s: %s", user_id, rel_exc.__class__.__name__)
+
+
+def _delete_claimed_onboarding(client: Any, user_id: str, claim_token: str) -> None:
+    """Delete a completed/invalid pending row only when claim_token matches."""
+    client.table("pending_tenant_onboarding").delete().eq("user_id", str(user_id)).eq(
+        "claim_token", claim_token
+    ).execute()
+
+
+def complete_pending_tenant_onboarding(
+    *,
+    user_id: str,
+    email: str,
+    email_verified: bool,
+) -> dict[str, Any]:
+    """Claim via lease-token conditional UPDATE and apply pending onboarding once email is verified."""
+    if not user_id or not email_verified:
+        return {"status": "unverified", "reason": ""}
+    client = create_service_client()
+
+    with _get_user_onboarding_lock(str(user_id)):
+        try:
+            rows = (
+                client.table("pending_tenant_onboarding")
+                .select("*")
+                .eq("user_id", str(user_id))
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            # Migration 010 may not be applied in legacy/dev environments; do not block normal login.
+            return {"status": "none", "reason": ""}
+        if not rows:
+            return {"status": "none", "reason": ""}
+
+        pending = rows[0]
+        now = datetime.now(timezone.utc)
+        existing_token = pending.get("claim_token")
+        existing_claim_exp = _parse_iso(pending.get("claim_expires_at"))
+        exp = _parse_iso(pending.get("expires_at"))
+        if exp and exp < now:
+            if existing_token and (not existing_claim_exp or existing_claim_exp >= now):
+                return {
+                    "status": "recovery_required",
+                    "reason": "Company setup is currently in progress on another request. Please refresh shortly.",
+                }
+            try:
+                q_del = client.table("pending_tenant_onboarding").delete().eq("user_id", str(user_id))
+                if existing_token:
+                    q_del = q_del.eq("claim_token", str(existing_token))
+                else:
+                    q_del = q_del.is_("claim_token", "null")
+                q_del.execute()
+            except Exception:
+                pass
+            return {
+                "status": "recovery_required",
+                "reason": "Pending company onboarding expired. You can create or join a company from Workspace.",
+            }
+
+        claim_token = secrets.token_urlsafe(24)
+        claim_expires_at = (now + timedelta(seconds=_ONBOARDING_CLAIM_LEASE_SECONDS)).isoformat()
+        claim_payload = {
+            "claim_token": claim_token,
+            "claimed_at": now.isoformat(),
+            "claim_expires_at": claim_expires_at,
+        }
+
+        try:
+            if not existing_token:
+                claimed_rows = (
+                    client.table("pending_tenant_onboarding")
+                    .update(claim_payload)
+                    .eq("user_id", str(user_id))
+                    .is_("claim_token", "null")
+                    .execute()
+                    .data
+                    or []
+                )
+            elif existing_claim_exp and existing_claim_exp < now:
+                # Previous worker crashed or lease expired; atomically take over via CAS on expired token.
+                claimed_rows = (
+                    client.table("pending_tenant_onboarding")
+                    .update(claim_payload)
+                    .eq("user_id", str(user_id))
+                    .eq("claim_token", str(existing_token))
+                    .execute()
+                    .data
+                    or []
+                )
+            else:
+                return {
+                    "status": "recovery_required",
+                    "reason": "Company setup is currently in progress on another request. Please refresh shortly.",
+                }
+        except Exception:
+            return {
+                "status": "recovery_required",
+                "reason": "Could not start company setup right now. Please retry or set up your company from Workspace.",
+            }
+
+        if not claimed_rows:
+            return {
+                "status": "recovery_required",
+                "reason": "Company setup is currently in progress on another request. Please refresh shortly.",
+            }
+
+        claimed = claimed_rows[0]
+        mode = str(claimed.get("mode") or "")
+        slug = str(claimed.get("company_slug") or "").strip()
+
+        try:
+            if mode == "create_company":
+                ctx = create_tenant_with_admin(
+                    user_id=str(user_id),
+                    company_name=str(claimed.get("company_name") or ""),
+                    company_slug=slug,
+                )
+            elif mode == "join_company":
+                target_tenant = get_tenant_by_slug(slug) if slug else None
+                if target_tenant:
+                    existing_member = (
+                        client.table("tenant_memberships")
+                        .select("id")
+                        .eq("tenant_id", target_tenant["id"])
+                        .eq("user_id", user_id)
+                        .limit(1)
+                        .execute()
+                        .data
+                        or []
+                    )
+                    if existing_member:
+                        _delete_claimed_onboarding(client, str(user_id), claim_token)
+                        return {"status": "completed", "reason": ""}
+                ctx = join_tenant_with_invite(
+                    user_id=str(user_id),
+                    email=email,
+                    company_slug=slug,
+                    invite_code=str(claimed.get("invite_code") or ""),
+                )
+            else:
+                _delete_claimed_onboarding(client, str(user_id), claim_token)
+                return {
+                    "status": "recovery_required",
+                    "reason": "Invalid pending onboarding mode. Please create or join a company from Workspace.",
+                }
+
+            try:
+                _delete_claimed_onboarding(client, str(user_id), claim_token)
+            except Exception as del_exc:
+                logger.warning("Completed onboarding but failed deleting pending row for user_id=%s: %s", user_id, del_exc.__class__.__name__)
+            return {"status": "completed", "reason": "", "tenant": ctx.to_dict()}
+        except TenantServiceError as exc:
+            try:
+                _delete_claimed_onboarding(client, str(user_id), claim_token)
+            except Exception:
+                _release_onboarding_claim(client, str(user_id), claim_token)
+            return {"status": "recovery_required", "reason": str(exc)}
+        except Exception as exc:
+            logger.warning("Pending onboarding failed transiently for user_id=%s: %s", user_id, exc.__class__.__name__)
+            _release_onboarding_claim(client, str(user_id), claim_token)
+            return {
+                "status": "recovery_required",
+                "reason": "Could not complete company setup right now. Please retry or set up your company from Workspace.",
+            }

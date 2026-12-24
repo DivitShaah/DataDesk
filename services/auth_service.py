@@ -270,6 +270,7 @@ def sign_up(
     return {
         "requires_email_verification": session_obj is None,
         "user": authenticated_user,
+        "user_id": str(user_id),
         "email": cleaned_email,
     }
 

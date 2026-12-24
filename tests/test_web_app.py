@@ -400,6 +400,20 @@ class WebAppTests(unittest.TestCase):
                 mock_pinned.assert_called_once()
                 self.assertEqual(mock_pinned.call_args.kwargs["pinned_ip"], "93.184.216.34")
 
+    def test_onboarding_recovery_warnings_rendered_safely_in_login_and_workspace(self):
+        from pathlib import Path
+
+        login_html = Path("web/login.html").read_text(encoding="utf-8")
+        ws_html = Path("web/workspace.html").read_text(encoding="utf-8")
+        self.assertIn("onboarding_pending_recovery", login_html)
+        self.assertIn("onboarding_recovery_required", login_html)
+        self.assertIn("box.textContent = recMsg", login_html)
+        self.assertIn("onboarding-recovery-banner", ws_html)
+        self.assertIn("onboarding_recovery_required", ws_html)
+        self.assertIn("obText.textContent = obMsg", ws_html)
+        self.assertIn("obText.textContent = carriedWarn", ws_html)
+        self.assertIn('sessionStorage.removeItem("nl2sql_onboarding_warning")', ws_html)
+
 
 if __name__ == "__main__":
     unittest.main()

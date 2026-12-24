@@ -1,63 +1,64 @@
-"""Unit tests for Gemini primary + Groq automatic fallback LLM routing."""
+"""Unit tests for Groq primary + gated Gemini fallback LLM routing."""
 
 from __future__ import annotations
 
-import json
 import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from backend import complete_chat_with_fallback
-
-
-class _FakeHTTPResponse:
-    def __init__(self, payload: dict) -> None:
-        self._raw = json.dumps(payload).encode("utf-8")
-
-    def read(self) -> bytes:
-        return self._raw
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return False
+from services.ai_providers import ProviderResponse
 
 
 class LLMFallbackTests(unittest.TestCase):
-    def test_gemini_primary_used_when_configured_and_healthy(self) -> None:
-        fake_resp = _FakeHTTPResponse(
-            {"candidates": [{"content": {"parts": [{"text": '{"sql":"SELECT 1;","explanation":"ok"}'}]}}]}
+    def test_groq_primary_used_by_default_even_when_gemini_key_present(self) -> None:
+        fake_groq_client = MagicMock()
+        fake_groq_client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"sql":"SELECT 1;","explanation":"ok"}'))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
         )
         with (
-            patch.dict(os.environ, {"GEMINI_API_KEY": "gem-test-key", "GROQ_API_KEY": "groq-test-key"}, clear=False),
-            patch("urllib.request.urlopen", return_value=fake_resp) as mock_url,
-            patch("groq.Groq") as mock_groq,
+            patch.dict(
+                os.environ,
+                {"GROQ_API_KEY": "groq-test-key", "GEMINI_API_KEY": "gem-test-key", "ENABLE_GEMINI_FALLBACK": "0"},
+                clear=False,
+            ),
+            patch("groq.Groq", return_value=fake_groq_client) as mock_groq,
+            patch("services.ai_providers.GeminiAdapter.chat_completion") as mock_gem,
         ):
             out = complete_chat_with_fallback("sys", "user")
 
         self.assertIn("SELECT 1;", out)
-        self.assertTrue(mock_url.called)
-        req = mock_url.call_args[0][0]
-        self.assertIn("generativelanguage.googleapis.com", req.full_url)
-        self.assertEqual(req.headers.get("X-goog-api-key"), "gem-test-key")
-        self.assertFalse(mock_groq.called)
+        self.assertTrue(mock_groq.called)
+        self.assertFalse(mock_gem.called)
 
-    def test_groq_fallback_triggered_when_gemini_fails(self) -> None:
+    def test_gemini_fallback_triggered_when_enabled_and_groq_fails(self) -> None:
         fake_groq_client = MagicMock()
-        fake_groq_client.chat.completions.create.return_value = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content='{"sql":"SELECT 2;","explanation":"fallback"}'))]
-        )
+        fake_groq_client.chat.completions.create.side_effect = RuntimeError("Groq 429")
         with (
-            patch.dict(os.environ, {"GEMINI_API_KEY": "gem-test-key", "GROQ_API_KEY": "groq-test-key"}, clear=False),
-            patch("urllib.request.urlopen", side_effect=RuntimeError("Gemini 429")),
+            patch.dict(
+                os.environ,
+                {"GROQ_API_KEY": "groq-test-key", "GEMINI_API_KEY": "gem-test-key", "ENABLE_GEMINI_FALLBACK": "1"},
+                clear=False,
+            ),
             patch("groq.Groq", return_value=fake_groq_client) as mock_groq,
+            patch(
+                "services.ai_providers.GeminiAdapter.chat_completion",
+                return_value=ProviderResponse(
+                    text='{"sql":"SELECT 2;","explanation":"gemini-fallback"}',
+                    input_tokens=12,
+                    output_tokens=6,
+                    model="gemini-2.5-flash",
+                    provider="gemini",
+                ),
+            ) as mock_gem,
         ):
             out = complete_chat_with_fallback("sys", "user")
 
         self.assertIn("SELECT 2;", out)
         self.assertTrue(mock_groq.called)
+        self.assertTrue(mock_gem.called)
 
 
 if __name__ == "__main__":

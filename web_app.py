@@ -103,6 +103,7 @@ from services.tenant_service import (
     TenantAccessError,
     TenantContext,
     TenantServiceError,
+    complete_pending_tenant_onboarding,
     create_tenant_invite,
     create_tenant_role,
     create_tenant_with_admin,
@@ -113,10 +114,12 @@ from services.tenant_service import (
     list_tenant_overview,
     provision_company_member,
     resolve_user_tenant_context,
+    save_pending_tenant_onboarding,
     set_role_source_permission,
     toggle_member_active,
     update_member_role,
     update_tenant_role,
+    validate_pending_onboarding_request,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -615,6 +618,13 @@ async def api_auth_signup(request: Request) -> JSONResponse:
     company_slug = str(body.get("company_slug") or "").strip()
     invite_code = str(body.get("invite_code") or "").strip()
     try:
+        pending_plan = validate_pending_onboarding_request(
+            signup_mode=signup_mode,
+            email=str(body.get("email") or ""),
+            company_name=company_name,
+            company_slug=company_slug,
+            invite_code=invite_code,
+        )
         redirect_url = _public_base_url(request) + "/login"
         res = sign_up(
             str(body.get("email") or ""),
@@ -624,6 +634,8 @@ async def api_auth_signup(request: Request) -> JSONResponse:
         )
         user = res.get("user")
         tenant_ctx: TenantContext | None = None
+        onboarding_pending_recovery = False
+        onboarding_warning = ""
         if user is not None:
             if signup_mode == "join_company" or invite_code:
                 tenant_ctx = join_tenant_with_invite(
@@ -638,13 +650,32 @@ async def api_auth_signup(request: Request) -> JSONResponse:
                     company_name=company_name or (user.full_name + "'s Workspace" if user.full_name else "My Workspace"),
                     company_slug=company_slug,
                 )
-        resp = JSONResponse(
-            {
-                "requires_email_verification": bool(res.get("requires_email_verification")),
-                "email": res.get("email"),
-                "user": _user_payload(user, tenant_ctx) if user is not None else None,
-            }
-        )
+        elif pending_plan is not None and res.get("user_id"):
+            try:
+                save_pending_tenant_onboarding(
+                    user_id=str(res["user_id"]),
+                    email=str(res.get("email") or ""),
+                    mode=pending_plan["mode"],
+                    company_name=pending_plan["company_name"],
+                    company_slug=pending_plan["company_slug"],
+                    invite_code=pending_plan["invite_code"],
+                )
+            except Exception as save_exc:
+                logger.warning("Could not persist pending onboarding for user_id=%s: %s", res["user_id"], save_exc.__class__.__name__)
+                onboarding_pending_recovery = True
+                onboarding_warning = (
+                    "Your account was created, but company setup could not be saved automatically. "
+                    "After verifying your email and signing in, create or join your company from Workspace."
+                )
+        payload = {
+            "requires_email_verification": bool(res.get("requires_email_verification")),
+            "email": res.get("email"),
+            "user": _user_payload(user, tenant_ctx) if user is not None else None,
+        }
+        if onboarding_pending_recovery:
+            payload["onboarding_pending_recovery"] = True
+            payload["warning"] = onboarding_warning
+        resp = JSONResponse(payload)
         return (
             _set_session_cookies(resp, user, request, company_slug=tenant_ctx.tenant_slug if tenant_ctx else None)
             if user is not None
@@ -664,9 +695,18 @@ async def api_auth_login(request: Request) -> JSONResponse:
     requested_company = str(body.get("company_slug") or "").strip() or None
     try:
         user = login(str(body.get("email") or ""), str(body.get("password") or ""))
+        onboarding_res = complete_pending_tenant_onboarding(
+            user_id=user.user_id,
+            email=user.email,
+            email_verified=user.email_verified,
+        )
         tenant_ctx = resolve_user_tenant_context(user.user_id, requested_company_slug=requested_company)
+        out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
+        if onboarding_res.get("status") == "recovery_required":
+            out["onboarding_recovery_required"] = True
+            out["onboarding_warning"] = onboarding_res.get("reason", "")
         return _set_session_cookies(
-            JSONResponse({"user": _user_payload(user, tenant_ctx)}),
+            JSONResponse(out),
             user,
             request,
             company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
@@ -704,9 +744,18 @@ async def api_auth_reset(request: Request) -> JSONResponse:
 async def api_auth_me(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
+        onboarding_res = complete_pending_tenant_onboarding(
+            user_id=user.user_id,
+            email=user.email,
+            email_verified=user.email_verified,
+        )
         tenant_ctx = _resolve_tenant_ctx(user, request)
+        out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
+        if onboarding_res.get("status") == "recovery_required":
+            out["onboarding_recovery_required"] = True
+            out["onboarding_warning"] = onboarding_res.get("reason", "")
         return _set_session_cookies(
-            JSONResponse({"user": _user_payload(user, tenant_ctx)}),
+            JSONResponse(out),
             user,
             request,
             company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
@@ -721,9 +770,18 @@ async def api_auth_session(request: Request) -> JSONResponse:
     refresh_token = str(body.get("refresh_token") or "").strip()
     try:
         user = verify_session(access_token, refresh_token=refresh_token)
+        onboarding_res = complete_pending_tenant_onboarding(
+            user_id=user.user_id,
+            email=user.email,
+            email_verified=user.email_verified,
+        )
         tenant_ctx = _resolve_tenant_ctx(user, request)
+        out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
+        if onboarding_res.get("status") == "recovery_required":
+            out["onboarding_recovery_required"] = True
+            out["onboarding_warning"] = onboarding_res.get("reason", "")
         return _set_session_cookies(
-            JSONResponse({"user": _user_payload(user, tenant_ctx)}),
+            JSONResponse(out),
             user,
             request,
             company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
@@ -759,10 +817,25 @@ async def api_auth_oauth_exchange(request: Request) -> JSONResponse:
     code_verifier = (request.cookies.get("nl2sql_pkce_verifier") or "").strip()
     try:
         user = exchange_oauth_code(code, code_verifier=code_verifier)
-        resp = _set_session_cookies(JSONResponse({"user": _user_payload(user)}), user, request)
+        onboarding_res = complete_pending_tenant_onboarding(
+            user_id=user.user_id,
+            email=user.email,
+            email_verified=user.email_verified,
+        )
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+        out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
+        if onboarding_res.get("status") == "recovery_required":
+            out["onboarding_recovery_required"] = True
+            out["onboarding_warning"] = onboarding_res.get("reason", "")
+        resp = _set_session_cookies(
+            JSONResponse(out),
+            user,
+            request,
+            company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
+        )
         resp.delete_cookie("nl2sql_pkce_verifier", path="/")
         return resp
-    except (AuthenticationError, SupabaseConfigError) as exc:
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
 
 

@@ -115,13 +115,13 @@ def _validate_and_resolve_https_url(base_url: str) -> tuple[str, list[str]]:
     except OSError as exc:
         raise ProviderCallError(
             "bad_request",
-            "Custom provider hostname could not be resolved.",
+            "Remote hostname could not be resolved.",
         ) from exc
 
     if not addr_info:
         raise ProviderCallError(
             "bad_request",
-            "Custom provider hostname resolved to no addresses.",
+            "Remote hostname resolved to no addresses.",
         )
     validated_ips: list[str] = []
     for item in addr_info:

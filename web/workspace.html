@@ -303,6 +303,13 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     <!-- CUSTOMER WORKSPACE (role = user / admin) -->
     <section id="ws-customer" class="hidden">
       <h1 class="page-title" id="cust-page-title">Database <em>Workspace</em></h1>
+      <div id="onboarding-recovery-banner" class="hidden" role="status" style="background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.35);border-radius:10px;padding:12px 14px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <span id="onboarding-recovery-text" style="font-size:13px;line-height:1.5;color:#fde68a"></span>
+        <div style="display:flex;gap:8px;flex-shrink:0">
+          <button type="button" class="btn btn-ghost btn-sm" id="onboarding-recovery-action">Open Team &amp; RBAC</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="onboarding-recovery-dismiss">Dismiss</button>
+        </div>
+      </div>
       <div class="tabs">
         <button type="button" class="tab-btn active" data-cust-tab="query">Query Database</button>
         <button type="button" class="tab-btn" data-cust-tab="connections" id="cust-conn-tab-btn">Data Sources (0)</button>
@@ -2275,6 +2282,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
       state.user = me.data.user;
       var tInfo = state.user.tenant;
+      var obBanner = document.getElementById("onboarding-recovery-banner");
+      var obText = document.getElementById("onboarding-recovery-text");
+      if(me.data.onboarding_recovery_required){
+        var obMsg = String(me.data.onboarding_warning || "Your company setup needs recovery. Open Team & RBAC to retry or contact your administrator.");
+        sessionStorage.removeItem("nl2sql_onboarding_warning");
+        if(obBanner && obText){ obText.textContent = obMsg; obBanner.classList.remove("hidden"); }
+      } else if(tInfo){
+        sessionStorage.removeItem("nl2sql_onboarding_warning");
+        if(obBanner) obBanner.classList.add("hidden");
+      } else {
+        var carriedWarn = sessionStorage.getItem("nl2sql_onboarding_warning");
+        if(carriedWarn && obBanner && obText){
+          sessionStorage.removeItem("nl2sql_onboarding_warning");
+          obText.textContent = carriedWarn;
+          obBanner.classList.remove("hidden");
+        }
+      }
       localStorage.setItem("nl2sql_user_hint", JSON.stringify({email: state.user.email, role: state.user.role || "user"}));
       document.getElementById("header-user-pill").textContent = tInfo
         ? (tInfo.tenant_name + " · " + state.user.email + " (" + tInfo.role_name + ")")
@@ -2318,6 +2342,16 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
 
   document.getElementById("nav-ws-btn").addEventListener("click", function(){ showPanel("workspace"); });
   document.getElementById("nav-admin-btn").addEventListener("click", function(){ showPanel("admin"); });
+  var obActionBtn = document.getElementById("onboarding-recovery-action");
+  if(obActionBtn) obActionBtn.addEventListener("click", function(){
+    var rbacBtn = document.getElementById("cust-rbac-tab-btn");
+    if(rbacBtn) rbacBtn.click();
+  });
+  var obDismissBtn = document.getElementById("onboarding-recovery-dismiss");
+  if(obDismissBtn) obDismissBtn.addEventListener("click", function(){
+    var obBannerEl = document.getElementById("onboarding-recovery-banner");
+    if(obBannerEl) obBannerEl.classList.add("hidden");
+  });
   document.getElementById("pres-run-btn").addEventListener("click", function(){ runPresentation(); });
   document.getElementById("cust-run-btn").addEventListener("click", function(){ runCustomerQuery(); });
   document.getElementById("pres-question").addEventListener("keydown", function(e){

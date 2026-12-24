@@ -8,7 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from starlette.testclient import TestClient
+from starlette.requests import Request
+
+import web_app
 
 from services.connection_service import ConnectionServiceError, validate_connection_inputs
 from services.connectors import (
@@ -27,10 +29,15 @@ class ConnectorsTests(unittest.TestCase):
         ids = {c["id"] for c in CONNECTOR_CATALOG}
         self.assertEqual(len(ids), 19)
 
-        client = TestClient(app)
-        resp = client.get("/api/connectors")
+        req = Request({"type": "http", "method": "GET", "path": "/api/connectors", "headers": [], "query_string": b""})
+        coro = web_app.api_connectors_catalog(req)
+        try:
+            while True:
+                coro.send(None)
+        except StopIteration as exc:
+            resp = exc.value
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(resp.json()["connectors"]), 19)
+        self.assertEqual(len(json.loads(resp.body)["connectors"]), 19)
 
     def test_pack_and_unpack_connector_secret(self) -> None:
         self.assertEqual(unpack_connector_secret("legacy-pw"), ("legacy-pw", {}))
@@ -184,14 +191,14 @@ class ConnectorsTests(unittest.TestCase):
             )
             self.assertIn("FETCH FIRST 5 ROWS ONLY", fake_cur.execute.call_args[0][0])
 
-        # Google Sheets URL conversion
+        # Google Sheets URL conversion via DNS-pinned HTTPS import
         with patch("services.security.validate_remote_host_ssrf", return_value=["142.250.1.1"]), \
-             patch("urllib.request.urlopen", return_value=type("R", (), {"read": lambda _s, _n=-1: b"col1,col2\na,1\n", "__enter__": lambda s: s, "__exit__": lambda *a: False})()) as mock_gs, \
+             patch("services.ai_providers.pinned_https_get_bytes", return_value=b"col1,col2\na,1\n") as mock_gs, \
              tempfile.TemporaryDirectory() as tmpdir, \
              patch("services.dataset_service.USER_DATASETS_DIR", Path(tmpdir)):
             gs_rec = import_url_dataset("u1", "https://docs.google.com/spreadsheets/d/abc123XYZ/edit#gid=0", dataset_name="MySheet")
             self.assertEqual(gs_rec["source_type"], "csv")
-            self.assertIn("export?format=csv", mock_gs.call_args[0][0].full_url)
+            self.assertIn("export?format=csv", mock_gs.call_args[0][0])
 
 
 if __name__ == "__main__":

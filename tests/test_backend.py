@@ -1,3 +1,4 @@
+import os
 import sys
 import types
 import unittest
@@ -41,13 +42,19 @@ class BackendTests(unittest.TestCase):
         fake_message = Mock(
             content='{"answerable": true, "sql": "SELECT id FROM departments", "explanation": "Reads departments."}'
         )
-        fake_response = Mock(choices=[Mock(message=fake_message)])
+        fake_response = Mock(
+            choices=[Mock(message=fake_message)],
+            usage=Mock(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
         fake_client = Mock()
         fake_client.chat.completions.create.return_value = fake_response
         fake_groq_cls = Mock(return_value=fake_client)
         fake_groq_module = types.SimpleNamespace(Groq=fake_groq_cls)
 
-        with patch.dict(sys.modules, {"groq": fake_groq_module}):
+        with (
+            patch.dict(os.environ, {"GROQ_API_KEY": "groq-test-key"}, clear=False),
+            patch.dict(sys.modules, {"groq": fake_groq_module}),
+        ):
             result = backend.generate_sql("List departments")
 
         self.assertEqual(

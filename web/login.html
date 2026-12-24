@@ -351,6 +351,11 @@ button,input{font-family:inherit;color:inherit}
     }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
       .then(function(res){
         if(res.ok && res.d && res.d.user){
+          if(res.d.onboarding_recovery_required){
+            sessionStorage.setItem("nl2sql_onboarding_warning", String(res.d.onboarding_warning || "Your company setup needs recovery. Open Team & RBAC in Workspace to retry or contact an administrator."));
+          } else if(res.d.user.tenant){
+            sessionStorage.removeItem("nl2sql_onboarding_warning");
+          }
           setTokens(res.d.user.access_token, res.d.user.refresh_token || "", res.d.user);
           window.location.replace("/workspace");
         } else {
@@ -374,6 +379,11 @@ button,input{font-family:inherit;color:inherit}
         body: JSON.stringify({access_token: hashToken, refresh_token: hashRefresh})
       }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
         if(d && d.user){
+          if(d.onboarding_recovery_required){
+            sessionStorage.setItem("nl2sql_onboarding_warning", String(d.onboarding_warning || "Your company setup needs recovery. Open Team & RBAC in Workspace to retry or contact an administrator."));
+          } else if(d.user.tenant){
+            sessionStorage.removeItem("nl2sql_onboarding_warning");
+          }
           setTokens(d.user.access_token, d.user.refresh_token || "", d.user);
           window.location.replace("/workspace");
         } else if(overlay){ overlay.classList.add("hidden"); }
@@ -392,6 +402,11 @@ button,input{font-family:inherit;color:inherit}
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(d){
         if(d && d.user){
+          if(d.onboarding_recovery_required){
+            sessionStorage.setItem("nl2sql_onboarding_warning", String(d.onboarding_warning || "Your company setup needs recovery. Open Team & RBAC in Workspace to retry or contact an administrator."));
+          } else if(d.user.tenant){
+            sessionStorage.removeItem("nl2sql_onboarding_warning");
+          }
           setTokens(d.user.access_token, d.user.refresh_token || "", d.user);
           window.location.replace("/workspace");
         } else if(overlay){
@@ -450,6 +465,11 @@ button,input{font-family:inherit;color:inherit}
       if(!res.ok || !data.user){
         fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign in failed.")+'</div>';
       } else {
+        if(data.onboarding_recovery_required){
+          sessionStorage.setItem("nl2sql_onboarding_warning", String(data.onboarding_warning || "Your company setup needs recovery. Open Team & RBAC in Workspace to retry or contact an administrator."));
+        } else if(data.user.tenant){
+          sessionStorage.removeItem("nl2sql_onboarding_warning");
+        }
         setTokens(data.user.access_token, data.user.refresh_token || "", data.user);
         window.location.href = "/workspace";
       }
@@ -507,6 +527,13 @@ button,input{font-family:inherit;color:inherit}
       } else if(data.user){
         setTokens(data.user.access_token, data.user.refresh_token || "", data.user);
         window.location.href = "/workspace";
+      } else if(data.onboarding_pending_recovery){
+        var recMsg = String(data.warning || "Your account was created, but company setup could not be saved automatically. Verify your email, sign in, and retry in Team & RBAC or contact an administrator.");
+        sessionStorage.setItem("nl2sql_onboarding_warning", recMsg);
+        var box = document.createElement("div");
+        box.className = "ok-box";
+        box.textContent = recMsg;
+        fb.replaceChildren(box);
       } else {
         fb.innerHTML = '<div class="ok-box">Account created. Check your inbox to verify your email before logging in.</div>';
       }
