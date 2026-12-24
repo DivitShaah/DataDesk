@@ -330,9 +330,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         </details>
         <div class="panel">
           <div class="row-between" style="margin-bottom:12px">
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <span class="muted" id="cust-conn-meta">Select a connection</span>
-              <span class="muted" id="cust-ai-status-line" style="font-size:12px;border:1px solid var(--border);border-radius:999px;padding:2px 9px">AI: Platform (Groq)</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span style="width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block"></span>
+              <span class="muted" id="cust-conn-meta" style="font-size:12.5px">Select a connection</span>
+              <span class="muted" id="cust-ai-status-line" style="font-size:11.5px;border:1px solid var(--border);border-radius:999px;padding:2px 9px">AI: Platform (Groq)</span>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;flex:1 1 320px;justify-content:flex-end;max-width:100%">
               <select id="cust-conn-select" style="flex:1 1 200px;min-width:180px" aria-label="Data source"></select>
@@ -341,8 +342,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           </div>
           <label class="field-label" for="cust-question">Your question</label>
           <textarea id="cust-question" placeholder="Ask a question about your permitted tables..."></textarea>
-          <div class="chips" id="cust-examples"></div>
-          <div style="margin-top:12px"><button type="button" id="cust-run-btn" class="btn btn-solid">Generate Query</button></div>
+          <div class="row-between" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:center">
+            <div class="chips" id="cust-examples" style="margin:0;flex:1"></div>
+            <button type="button" id="cust-run-btn" class="btn btn-solid">Generate Query</button>
+          </div>
         </div>
         <div id="cust-output"></div>
       </div>
@@ -1920,7 +1923,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var id = val.slice(3);
       var c = (state.connections || []).find(function(x){return x.id === id;});
       var cTables = c ? (c.selected_tables.length ? c.selected_tables : Object.keys(c.cached_schema || {})) : [];
-      meta.textContent = c ? "Connected as " + c.db_user + " · Permitted tables: " + cTables.length + " · SSL: " + c.sslmode : "Select a data source";
+      meta.textContent = c ? "Read-only · " + cTables.length + " tables · SSL: " + c.sslmode : "Select a data source";
       updateLanguageOptionsForSource(c ? c.provider : "postgresql");
       renderCustomerSuggestions(cTables, c ? c.cached_schema : {});
       renderCustomerSchema(cTables, c ? c.cached_schema : {});
