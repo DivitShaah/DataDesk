@@ -429,7 +429,32 @@ def invoke_ai_chat(
             request_id=request_id,
         )
 
-    # 2. Public Demo or Solo user platform call
+    # 2. Solo BYOK or Public Demo / Solo user platform call
+    if workspace_scope == "solo" and effective_user_id:
+        from services.ai_key_service import get_decrypted_user_ai_key
+
+        solo_byok = get_decrypted_user_ai_key(effective_user_id)
+        if solo_byok and solo_byok.get("api_key") and solo_byok.get("provider"):
+            adapter = get_provider_adapter(solo_byok["provider"])
+            try:
+                resp = adapter.chat_completion(
+                    solo_byok["api_key"],
+                    system_prompt,
+                    user_prompt,
+                    model=solo_byok.get("model_override") or "",
+                    temperature=temperature,
+                    json_mode=json_mode,
+                    max_output_tokens=bounded_max_tokens,
+                    timeout_seconds=timeout_seconds,
+                    request_id=request_id,
+                    base_url=solo_byok.get("base_url") or "",
+                )
+                if req_ctx is not None:
+                    req_ctx["tokens_used"] = int(req_ctx.get("tokens_used") or 0) + int(resp.input_tokens or 0) + int(resp.output_tokens or 0)
+                return resp.text
+            except ProviderCallError as exc:
+                raise RuntimeError(exc.safe_message) from exc
+
     question_id = (req_ctx or {}).get("question_id") or None
     step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
     solo_reserved = False

@@ -427,7 +427,8 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("oauth-google-btn", login_html)
         self.assertNotIn("pdf-inc-chart", ws_html)
         self.assertNotIn("&#10024;", ws_html)
-        self.assertIn("Solo AI Quota &amp; API Access (BYOK)", ws_html)
+        self.assertIn("Optional: Set up a Multi-Tenant Company Workspace", ws_html)
+        self.assertIn("ai-solo-hide", ws_html)
         self.assertIn('tInfo ? "Team & RBAC" : "Workspace & AI"', ws_html)
         self.assertIn("scoreMetricCol", ws_html)
         self.assertIn("activity-ribbon__plot", ws_html)
@@ -446,6 +447,64 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("specular-button__light", ws_html)
         self.assertIn("specular-button__label", ws_html)
         self.assertIn("initSpecularButton", ws_html)
+
+    def test_solo_user_can_manage_and_use_own_byok_key_while_non_admin_member_blocked(self):
+        from services.tenant_service import TenantContext
+
+        solo_user = AuthenticatedUser(
+            user_id="solo-1",
+            email="solo@example.com",
+            role="user",
+            full_name="Solo",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-solo",
+            refresh_token="ref-solo",
+        )
+        member_user = AuthenticatedUser(
+            user_id="mem-1",
+            email="mem@example.com",
+            role="user",
+            full_name="Mem",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-mem",
+            refresh_token="ref-mem",
+        )
+        member_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-sales",
+            role_name="Sales",
+            is_admin=False,
+            can_query=True,
+            can_export=True,
+            can_manage_sources=False,
+        )
+
+        with patch.object(web_app, "_require_verified_user", return_value=solo_user), \
+             patch.object(web_app, "_resolve_tenant_ctx", return_value=None), \
+             patch("services.ai_key_service.get_user_ai_key_status", return_value={"has_key": False, "provider": None}), \
+             patch("services.ai_key_service.set_user_ai_key", return_value={"has_key": True, "provider": "openai", "masked_key": "...1234"}) as mock_set, \
+             patch("services.ai_key_service.delete_user_ai_key", return_value={"has_key": False, "provider": None}) as mock_del:
+            p_res = _run(web_app.api_tenant_ai_providers(_make_request("GET", "/api/tenant/ai-providers")))
+            self.assertEqual(p_res.status_code, 200)
+            g_res = _run(web_app.api_tenant_ai_key_get(_make_request("GET", "/api/tenant/ai-key")))
+            self.assertEqual(g_res.status_code, 200)
+            s_res = _run(web_app.api_tenant_ai_key_set(_make_request("POST", "/api/tenant/ai-key", json_body={"provider": "openai", "api_key": "sk-test-1234"})))
+            self.assertEqual(s_res.status_code, 200)
+            self.assertEqual(json.loads(s_res.body)["masked_key"], "...1234")
+            mock_set.assert_called_once()
+            d_res = _run(web_app.api_tenant_ai_key_delete(_make_request("DELETE", "/api/tenant/ai-key")))
+            self.assertEqual(d_res.status_code, 200)
+            mock_del.assert_called_once()
+
+        with patch.object(web_app, "_require_verified_user", return_value=member_user), \
+             patch.object(web_app, "_resolve_tenant_ctx", return_value=member_ctx):
+            self.assertEqual(_run(web_app.api_tenant_ai_key_get(_make_request("GET", "/api/tenant/ai-key"))).status_code, 403)
+            self.assertEqual(_run(web_app.api_tenant_ai_key_set(_make_request("POST", "/api/tenant/ai-key", json_body={"provider": "openai", "api_key": "sk-x"}))).status_code, 403)
+            self.assertEqual(_run(web_app.api_tenant_ai_key_delete(_make_request("DELETE", "/api/tenant/ai-key"))).status_code, 403)
 
 
 if __name__ == "__main__":

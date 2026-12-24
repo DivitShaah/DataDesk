@@ -905,6 +905,8 @@ def get_tenant_billing_summary(
         limits = get_platform_limits(service_client_factory=service_client_factory)
         default_solo = int(limits.get("solo_free_quota_total") or 25)
         used = 0
+        has_solo_key = False
+        solo_provider = "groq"
         if user_id:
             try:
                 svc = (service_client_factory or create_service_client)()
@@ -912,11 +914,25 @@ def get_tenant_billing_summary(
                 if r.data:
                     default_solo = int(r.data[0].get("free_quota_total") or default_solo)
                     used = int(r.data[0].get("free_quota_used") or 0)
+                k_res = (
+                    svc.table("user_api_keys")
+                    .select("provider")
+                    .eq("user_id", user_id)
+                    .is_("revoked_at", "null")
+                    .order("created_at", desc=True)
+                    .limit(1)
+                    .execute()
+                )
+                if k_res.data:
+                    has_solo_key = True
+                    solo_provider = str(k_res.data[0].get("provider") or "groq")
             except Exception:
                 pass
         return {
             "scope": "solo",
-            "billing_mode": "free_trial",
+            "billing_mode": "own_key" if has_solo_key else "free_trial",
+            "has_active_key": has_solo_key,
+            "provider": solo_provider,
             "free_quota_total": default_solo,
             "free_quota_used": used,
             "free_quota_remaining": max(default_solo - used, 0),

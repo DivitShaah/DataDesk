@@ -1904,11 +1904,12 @@ async def api_tenant_ai_status(request: Request) -> JSONResponse:
 
 async def api_tenant_ai_providers(request: Request) -> JSONResponse:
     try:
-        _require_tenant_admin(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        user = _require_verified_user(request)
+        ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    except TenantAccessError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=403)
+    if ctx is not None and not ctx.is_admin:
+        return JSONResponse({"error": "Only Company Admins can manage tenant AI provider keys."}, status_code=403)
     from services.ai_providers import list_supported_providers
 
     return JSONResponse({"providers": list_supported_providers()})
@@ -1916,15 +1917,24 @@ async def api_tenant_ai_providers(request: Request) -> JSONResponse:
 
 async def api_tenant_ai_key_get(request: Request) -> JSONResponse:
     try:
-        _user, ctx = _require_tenant_admin(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        user = _require_verified_user(request)
+        ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    except TenantAccessError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=403)
-    from services.ai_key_service import AIKeyAccessError, AIKeyValidationError, get_tenant_ai_key_status
+    if ctx is not None and not ctx.is_admin:
+        return JSONResponse({"error": "Only Company Admins can manage tenant AI provider keys."}, status_code=403)
+    from services.ai_key_service import (
+        AIKeyAccessError,
+        AIKeyValidationError,
+        get_tenant_ai_key_status,
+        get_user_ai_key_status,
+    )
 
     try:
-        status = get_tenant_ai_key_status(ctx.tenant_id, is_admin=ctx.is_admin)
+        if ctx is not None:
+            status = get_tenant_ai_key_status(ctx.tenant_id, is_admin=ctx.is_admin)
+        else:
+            status = get_user_ai_key_status(user.user_id)
         return JSONResponse(status)
     except AIKeyAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
@@ -1934,27 +1944,43 @@ async def api_tenant_ai_key_get(request: Request) -> JSONResponse:
 
 async def api_tenant_ai_key_set(request: Request) -> JSONResponse:
     try:
-        user, ctx = _require_tenant_admin(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        user = _require_verified_user(request)
+        ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    except TenantAccessError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=403)
+    if ctx is not None and not ctx.is_admin:
+        return JSONResponse({"error": "Only Company Admins can manage tenant AI provider keys."}, status_code=403)
     from services.ai_key_crypto import AIKeyCryptoError
-    from services.ai_key_service import AIKeyAccessError, AIKeyValidationError, set_tenant_ai_key
+    from services.ai_key_service import (
+        AIKeyAccessError,
+        AIKeyValidationError,
+        set_tenant_ai_key,
+        set_user_ai_key,
+    )
 
     body = await request.json()
     try:
-        status = set_tenant_ai_key(
-            ctx.tenant_id,
-            user_id=user.user_id,
-            user_email=user.email,
-            role_name=ctx.role_name,
-            is_admin=ctx.is_admin,
-            provider=str(body.get("provider") or ""),
-            api_key=str(body.get("api_key") or ""),
-            model_override=str(body.get("model_override") or ""),
-            base_url=str(body.get("base_url") or ""),
-        )
+        if ctx is not None:
+            status = set_tenant_ai_key(
+                ctx.tenant_id,
+                user_id=user.user_id,
+                user_email=user.email,
+                role_name=ctx.role_name,
+                is_admin=ctx.is_admin,
+                provider=str(body.get("provider") or ""),
+                api_key=str(body.get("api_key") or ""),
+                model_override=str(body.get("model_override") or ""),
+                base_url=str(body.get("base_url") or ""),
+            )
+        else:
+            status = set_user_ai_key(
+                user.user_id,
+                user_email=user.email,
+                provider=str(body.get("provider") or ""),
+                api_key=str(body.get("api_key") or ""),
+                model_override=str(body.get("model_override") or ""),
+                base_url=str(body.get("base_url") or ""),
+            )
         return JSONResponse(status)
     except AIKeyAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
@@ -1966,21 +1992,33 @@ async def api_tenant_ai_key_set(request: Request) -> JSONResponse:
 
 async def api_tenant_ai_key_delete(request: Request) -> JSONResponse:
     try:
-        user, ctx = _require_tenant_admin(request)
-    except (AuthenticationError, SupabaseConfigError) as exc:
+        user = _require_verified_user(request)
+        ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    except TenantAccessError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=403)
-    from services.ai_key_service import AIKeyAccessError, AIKeyValidationError, delete_tenant_ai_key
+    if ctx is not None and not ctx.is_admin:
+        return JSONResponse({"error": "Only Company Admins can manage tenant AI provider keys."}, status_code=403)
+    from services.ai_key_service import (
+        AIKeyAccessError,
+        AIKeyValidationError,
+        delete_tenant_ai_key,
+        delete_user_ai_key,
+    )
 
     try:
-        status = delete_tenant_ai_key(
-            ctx.tenant_id,
-            user_id=user.user_id,
-            user_email=user.email,
-            role_name=ctx.role_name,
-            is_admin=ctx.is_admin,
-        )
+        if ctx is not None:
+            status = delete_tenant_ai_key(
+                ctx.tenant_id,
+                user_id=user.user_id,
+                user_email=user.email,
+                role_name=ctx.role_name,
+                is_admin=ctx.is_admin,
+            )
+        else:
+            status = delete_user_ai_key(
+                user.user_id,
+                user_email=user.email,
+            )
         return JSONResponse(status)
     except AIKeyAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)

@@ -490,37 +490,6 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       </div>
 
       <div id="cust-tab-rbac" class="hidden">
-        <div id="rbac-no-tenant" class="panel hidden">
-          <div style="margin-bottom:16px;padding:14px 16px;border:1px solid rgba(255,255,255,.12);border-radius:10px;background:rgba(255,255,255,.02)">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-              <strong>Solo AI Quota &amp; API Access (BYOK)</strong>
-              <span class="pill">Platform Key (Groq)</span>
-            </div>
-            <p class="muted" style="margin:6px 0 0;font-size:13px">Solo accounts include <strong>25 free platform queries</strong> using DataDesk&#8217;s Groq key. To connect your own API key (OpenAI, Claude, Gemini, DeepSeek, Groq, or custom HTTPS), enable the SQL Verification Agent, or manage Team &amp; RBAC roles, create a free Company Workspace below.</p>
-          </div>
-          <strong>Set up a Multi-Tenant Company Workspace</strong>
-          <p class="muted" style="margin:6px 0 14px">Create a company workspace to manage department roles (Sales, Accounts, HR) and restrict each team to its own databases and tables, or join an existing company with an invite code.</p>
-          <div class="grid-2">
-            <div>
-              <label class="field-label" for="rbac-new-co-name">Create Company</label>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <input type="text" id="rbac-new-co-name" placeholder="Acme Corp" style="flex:1;min-width:160px">
-                <input type="text" id="rbac-new-co-slug" placeholder="acme-corp (optional)" style="flex:1;min-width:140px">
-                <button type="button" id="rbac-create-co-btn" class="btn btn-solid btn-sm">Create</button>
-              </div>
-            </div>
-            <div>
-              <label class="field-label" for="rbac-join-co-slug">Join Existing Company</label>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <input type="text" id="rbac-join-co-slug" placeholder="acme-corp" style="flex:1;min-width:130px">
-                <input type="text" id="rbac-join-inv-code" placeholder="NL2-XXXXXXXX" style="flex:1;min-width:130px">
-                <button type="button" id="rbac-join-co-btn" class="btn btn-ghost btn-sm">Join</button>
-              </div>
-            </div>
-          </div>
-          <div id="rbac-setup-fb" style="margin-top:12px"></div>
-        </div>
-
         <div id="rbac-admin-view" class="hidden">
           <div class="panel">
             <div class="row-between">
@@ -594,6 +563,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             <div id="rbac-members-table"></div>
           </div>
           </div>
+        </div>
 
           <div id="rbac-subtab-ai" class="hidden">
           <div class="ai-split">
@@ -616,7 +586,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 </button>
               </div>
               <div id="ai-key-current-info" class="muted" style="font-size:12px;margin-bottom:10px"></div>
-              <div id="ai-platform-pane" class="hidden" style="margin-bottom:10px">
+              <div id="ai-platform-pane" class="hidden ai-solo-hide" style="margin-bottom:10px">
                 <div class="row-between" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
                   <div style="flex:1;min-width:200px">
                     <label class="field-label" for="ai-billing-mode">Platform Billing Mode</label>
@@ -666,7 +636,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                     <label class="field-label" for="ai-key-model">Model Override (optional)</label>
                     <input type="text" id="ai-key-model" placeholder="Uses provider default if blank">
                   </div>
-                  <div>
+                  <div id="ai-billing-limit-wrap" class="ai-solo-hide">
                     <label class="field-label" for="ai-billing-limit">Monthly Spend Limit (minor units)</label>
                     <input type="number" id="ai-billing-limit" min="0" placeholder="No limit">
                   </div>
@@ -675,7 +645,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                   <label class="field-label" for="ai-key-base-url">Custom Endpoint (https://)</label>
                   <input type="url" id="ai-key-base-url" placeholder="https://api.example.com/v1">
                 </div>
-                <div class="row-between" style="flex-wrap:wrap;gap:8px">
+                <div id="ai-billing-adv-row" class="row-between ai-solo-hide" style="flex-wrap:wrap;gap:8px">
                   <label class="check-item" style="font-size:12px"><input type="checkbox" id="ai-billing-fallback"><span>Allow platform fallback if own key fails</span></label>
                   <button type="button" id="ai-billing-adv-save-btn" class="btn btn-ghost btn-sm">Save Advanced</button>
                 </div>
@@ -693,7 +663,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               </div>
               <div class="ai-quota-track"><div id="ai-quota-fill" class="ai-quota-fill" style="width:100%"></div></div>
               <div class="ai-stat-tiles">
-                <div class="ai-stat-tile">
+                <div id="ai-stat-credits-tile" class="ai-stat-tile ai-solo-hide">
                   <div class="muted" style="font-size:11px">Credits Balance</div>
                   <div id="ai-stat-credits" style="font-size:15px;font-weight:600;margin-top:2px">0</div>
                 </div>
@@ -702,7 +672,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                   <div id="ai-stat-queries" style="font-size:15px;font-weight:600;margin-top:2px">0</div>
                 </div>
               </div>
-              <div style="border-top:1px solid var(--border-soft);padding-top:12px">
+              <div id="ai-agent-section" class="ai-solo-hide" style="border-top:1px solid var(--border-soft);padding-top:12px">
                 <div class="row-between" style="margin-bottom:8px">
                   <strong style="font-size:13.5px">Query Verification</strong>
                   <span class="muted" style="font-size:11.5px">Off by default</span>
@@ -787,6 +757,29 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               </div>
             </div>
           </div>
+
+        <div id="rbac-no-tenant" class="panel hidden" style="margin-top:16px">
+          <strong>Optional: Set up a Multi-Tenant Company Workspace</strong>
+          <p class="muted" style="margin:6px 0 14px">You can use DataDesk Solo with your own API key or free queries. Create a company workspace only if you need team roles (Sales, Accounts, HR) and table-level RBAC, or join an existing company with an invite code.</p>
+          <div class="grid-2">
+            <div>
+              <label class="field-label" for="rbac-new-co-name">Create Company</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input type="text" id="rbac-new-co-name" placeholder="Acme Corp" style="flex:1;min-width:160px">
+                <input type="text" id="rbac-new-co-slug" placeholder="acme-corp (optional)" style="flex:1;min-width:140px">
+                <button type="button" id="rbac-create-co-btn" class="btn btn-solid btn-sm">Create</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="rbac-join-co-slug">Join Existing Company</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input type="text" id="rbac-join-co-slug" placeholder="acme-corp" style="flex:1;min-width:130px">
+                <input type="text" id="rbac-join-inv-code" placeholder="NL2-XXXXXXXX" style="flex:1;min-width:130px">
+                <button type="button" id="rbac-join-co-btn" class="btn btn-ghost btn-sm">Join</button>
+              </div>
+            </div>
+          </div>
+          <div id="rbac-setup-fb" style="margin-top:12px"></div>
         </div>
       </div>
     </section>
@@ -2884,15 +2877,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   async function loadRbacOverview(){
     var noT = document.getElementById("rbac-no-tenant");
     var admV = document.getElementById("rbac-admin-view");
+    var aiSub = document.getElementById("rbac-subtab-ai");
     var tInfo = state.user && state.user.tenant;
     if(!tInfo){
       if(noT) noT.classList.remove("hidden");
       if(admV) admV.classList.add("hidden");
+      if(aiSub) aiSub.classList.remove("hidden");
+      loadTenantAiKeyPanel();
       return;
     }
     if(noT) noT.classList.add("hidden");
     if(!tInfo.is_admin){
       if(admV) admV.classList.add("hidden");
+      if(aiSub) aiSub.classList.add("hidden");
       return;
     }
     if(admV) admV.classList.remove("hidden");
@@ -3214,6 +3211,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   async function loadTenantAiKeyPanel(){
     var provSel = document.getElementById("ai-key-provider");
     if(!provSel) return;
+    var isSolo = !(state.user && state.user.tenant);
+    document.querySelectorAll(".ai-solo-hide").forEach(function(el){
+      el.classList.toggle("hidden", isSolo);
+    });
     if(!_aiProvidersCache.length){
       var pr = await api("/api/tenant/ai-providers");
       if(pr.ok && pr.data && pr.data.providers){
@@ -3236,12 +3237,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         if(delBtn) delBtn.classList.remove("hidden");
       } else {
         if(badge) badge.textContent = "Platform Key (Groq)";
-        if(info) info.textContent = "No company BYOK key configured. Using platform default (Groq).";
+        if(info) info.textContent = isSolo ? "No personal BYOK key configured. Using platform default (Groq)." : "No company BYOK key configured. Using platform default (Groq).";
         if(delBtn) delBtn.classList.add("hidden");
       }
     }
     _syncAiBaseUrlVisibility();
-    loadAgentSettingsPanel();
+    if(!isSolo) loadAgentSettingsPanel();
     var br = await api("/api/tenant/billing");
     if(br.ok && br.data){
       var b = br.data;
@@ -3397,11 +3398,13 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     apiKeyEl.value = "";
     _hideAiKeyReveal();
     if(r.ok){
-      // Automatically switch company billing mode to own_key on successful BYOK save.
-      await api("/api/tenant/billing", {
-        method: "PUT",
-        body: JSON.stringify({ billing_mode: "own_key" })
-      });
+      if(state.user && state.user.tenant){
+        // Automatically switch company billing mode to own_key on successful BYOK save.
+        await api("/api/tenant/billing", {
+          method: "PUT",
+          body: JSON.stringify({ billing_mode: "own_key" })
+        });
+      }
       fb.innerHTML = '<div class="ok-box">Validated, encrypted ('+esc(r.data.masked_key || "")+'), and switched to Own Key mode.</div>';
       loadTenantAiKeyPanel();
       loadAiStatusLine();
