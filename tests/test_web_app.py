@@ -432,6 +432,20 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("scoreMetricCol", ws_html)
         self.assertIn("activity-ribbon__plot", ws_html)
         self.assertIn("activity-ribbon__digits", ws_html)
+        self.assertIn("key-reveal-field", ws_html)
+        self.assertIn("ai-key-reveal-btn", ws_html)
+        self.assertIn(
+            "function renderAiVisualHtml(visType, origRows, series, labelCol, metricCol, secondMetric, topLimit, aggMode)",
+            ws_html,
+        )
+        self.assertIn(
+            "stateVis.topLimit, stateVis.aggMode)",
+            ws_html,
+        )
+        self.assertNotIn("zoomedB", ws_html)
+        self.assertIn("specular-button__light", ws_html)
+        self.assertIn("specular-button__label", ws_html)
+        self.assertIn("initSpecularButton", ws_html)
 
 
 if __name__ == "__main__":
