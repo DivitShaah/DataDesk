@@ -388,14 +388,15 @@ class WebAppTests(unittest.TestCase):
         html1 = res1.body.decode("utf-8")
         self.assertIn(f'<script nonce="{m1.group(1)}">', html1)
 
-        # Verify import_url_dataset uses DNS-pinned _PinnedHTTPSConnection and blocks redirects
+        # Verify import_url_dataset uses DNS-pinned _PinnedHTTPSConnection and blocks SSRF redirects
         with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            fake_resp = MagicMock(status=302)
+            fake_resp.getheader.return_value = "https://127.0.0.1/secret.csv"
             fake_conn = MagicMock()
-            fake_conn.getresponse.return_value = MagicMock(status=302)
+            fake_conn.getresponse.return_value = fake_resp
             with patch("services.ai_providers._PinnedHTTPSConnection", return_value=fake_conn) as mock_pinned:
-                with self.assertRaises(DatasetServiceError) as ctx_redir:
+                with self.assertRaises(DatasetServiceError):
                     import_url_dataset("u-sec", "https://example.com/data.csv")
-                self.assertIn("Redirects", str(ctx_redir.exception))
                 mock_pinned.assert_called_once()
                 self.assertEqual(mock_pinned.call_args.kwargs["pinned_ip"], "93.184.216.34")
 

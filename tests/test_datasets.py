@@ -3,7 +3,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from openpyxl import Workbook
 
@@ -80,6 +80,109 @@ class UserDatasetServiceTests(unittest.TestCase):
     def test_rejects_invalid_sqlite_file(self):
         with self.assertRaises(ds_svc.DatasetServiceError):
             ds_svc.upload_user_dataset("user_a", "fake.db", b"not a sqlite file")
+
+    def test_url_import_google_sheets_redirects_ssrf_and_direct_csv(self):
+        from services.ai_providers import ProviderCallError, _http_post_json, pinned_https_get_bytes
+
+        def _fake_getaddrinfo(host, *_args, **_kwargs):
+            mapping = {
+                "docs.google.com": [(2, 1, 6, "", ("142.250.190.14", 443))],
+                "doc-01-sheets.googleusercontent.com": [(2, 1, 6, "", ("172.217.16.1", 443))],
+                "cdn.example.com": [(2, 1, 6, "", ("93.184.216.34", 443))],
+                "rebind.example.com": [(2, 1, 6, "", ("10.0.0.5", 443))],
+            }
+            return mapping.get(host, [(2, 1, 6, "", ("93.184.216.34", 443))])
+
+        def _make_resp(status: int, *, location: str = "", body: bytes = b""):
+            r = MagicMock(status=status)
+            r.getheader.side_effect = lambda k: location if k.lower() == "location" else ""
+            r.read.return_value = body
+            return r
+
+        with patch("socket.getaddrinfo", side_effect=_fake_getaddrinfo):
+            # 1. Successful Google Sheets 307 redirect -> googleusercontent.com with DNS pinning & no auth headers
+            conns = []
+            for resp in (
+                _make_resp(307, location="https://doc-01-sheets.googleusercontent.com/export?id=abc"),
+                _make_resp(200, body=b"city,revenue\nMumbai,5000\n"),
+            ):
+                c = MagicMock()
+                c.getresponse.return_value = resp
+                conns.append(c)
+            with patch("services.ai_providers._PinnedHTTPSConnection", side_effect=conns) as mock_cls:
+                rec = ds_svc.import_url_dataset("user_gs", "https://docs.google.com/spreadsheets/d/abc123/edit#gid=0")
+                self.assertEqual(rec["tables"], ["edit"])
+                self.assertEqual(mock_cls.call_count, 2)
+                self.assertEqual(mock_cls.call_args_list[0].kwargs["pinned_ip"], "142.250.190.14")
+                self.assertEqual(mock_cls.call_args_list[1].kwargs["pinned_ip"], "172.217.16.1")
+                for c in conns:
+                    sent_headers = c.request.call_args.kwargs["headers"]
+                    self.assertNotIn("Authorization", sent_headers)
+                    self.assertNotIn("Cookie", sent_headers)
+
+            # 2. Multiple valid redirects (3 hops <= 3) succeed
+            conns_3 = []
+            for resp in (
+                _make_resp(302, location="https://cdn.example.com/hop1"),
+                _make_resp(302, location="https://cdn.example.com/hop2"),
+                _make_resp(307, location="https://cdn.example.com/final.csv"),
+                _make_resp(200, body=b"a,b\n1,2\n"),
+            ):
+                c = MagicMock()
+                c.getresponse.return_value = resp
+                conns_3.append(c)
+            with patch("services.ai_providers._PinnedHTTPSConnection", side_effect=conns_3):
+                rec3 = ds_svc.import_url_dataset("user_gs", "https://example.com/start.csv")
+                self.assertEqual(rec3["tables"], ["start_csv"])
+
+            # 3. Direct CSV import (0 redirects) works
+            c_dir = MagicMock()
+            c_dir.getresponse.return_value = _make_resp(200, body=b"item,qty\nPen,10\n")
+            with patch("services.ai_providers._PinnedHTTPSConnection", return_value=c_dir):
+                rec_dir = ds_svc.import_url_dataset("user_gs", "https://cdn.example.com/items.csv")
+                self.assertEqual(rec_dir["tables"], ["items_csv"])
+
+            # 4. Redirect to private IP, localhost, HTTP downgrade, loop, and >3 redirects all blocked
+            for bad_loc in (
+                "https://rebind.example.com/internal.csv",
+                "https://localhost/admin.csv",
+                "http://cdn.example.com/downgrade.csv",
+            ):
+                c_bad = MagicMock()
+                c_bad.getresponse.return_value = _make_resp(302, location=bad_loc)
+                with patch("services.ai_providers._PinnedHTTPSConnection", return_value=c_bad):
+                    with self.assertRaises(ds_svc.DatasetServiceError):
+                        ds_svc.import_url_dataset("user_gs", "https://example.com/start.csv")
+
+            # Redirect loop
+            c_loop1 = MagicMock()
+            c_loop1.getresponse.return_value = _make_resp(302, location="https://cdn.example.com/hop1")
+            c_loop2 = MagicMock()
+            c_loop2.getresponse.return_value = _make_resp(302, location="https://example.com/start.csv")
+            with patch("services.ai_providers._PinnedHTTPSConnection", side_effect=[c_loop1, c_loop2]):
+                with self.assertRaises(ds_svc.DatasetServiceError) as ctx_loop:
+                    ds_svc.import_url_dataset("user_gs", "https://example.com/start.csv")
+                self.assertIn("loop", str(ctx_loop.exception).lower())
+
+            # More than 3 redirects blocked
+            conns_4 = []
+            for idx in range(4):
+                c = MagicMock()
+                c.getresponse.return_value = _make_resp(302, location=f"https://cdn.example.com/h{idx}")
+                conns_4.append(c)
+            with patch("services.ai_providers._PinnedHTTPSConnection", side_effect=conns_4):
+                with self.assertRaises(ds_svc.DatasetServiceError) as ctx_many:
+                    ds_svc.import_url_dataset("user_gs", "https://example.com/start.csv")
+                self.assertIn("Too many redirects", str(ctx_many.exception))
+
+            # 5. Default pinned_https_get_bytes(max_redirects=0) and AI provider _http_post_json still reject redirects
+            c_ai = MagicMock()
+            c_ai.getresponse.return_value = _make_resp(302, location="https://cdn.example.com/other")
+            with patch("services.ai_providers._PinnedHTTPSConnection", return_value=c_ai):
+                with self.assertRaises(ProviderCallError):
+                    pinned_https_get_bytes("https://example.com/a", max_bytes=1024)
+                with self.assertRaises(ProviderCallError):
+                    _http_post_json("https://example.com/v1/chat", headers={"Authorization": "Bearer sk-x"}, payload={}, timeout_seconds=5.0)
 
 
 if __name__ == "__main__":

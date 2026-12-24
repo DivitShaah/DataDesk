@@ -7,10 +7,11 @@ import ipaddress
 import json
 import socket
 import ssl
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from services.ai_key_crypto import redact_secrets
 
@@ -293,64 +294,98 @@ def pinned_https_get_bytes(
     max_bytes: int,
     timeout_seconds: float = 15.0,
     user_agent: str = "DataDesk/1.0",
+    max_redirects: int = 0,
 ) -> bytes:
-    """Fetch HTTPS bytes strictly via a DNS-pinned public IP with redirects disabled."""
-    clean_url, validated_ips = _validate_and_resolve_https_url(url)
-    parsed = urlparse(clean_url)
-    original_host = (parsed.hostname or "").strip()
-    port = parsed.port or 443
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-
+    """Fetch HTTPS bytes strictly via DNS-pinned public IPs, validating every redirect hop."""
+    allowed_redirects = max(int(max_redirects), 0)
+    current_url = url
+    visited_urls: set[str] = set()
     ssl_ctx = ssl.create_default_context()
-    req_headers = {
-        "Host": parsed.netloc,
-        "User-Agent": user_agent,
-        "Connection": "close",
-    }
-    last_os_err: OSError | None = None
-    for pinned_ip in validated_ips:
-        conn = _PinnedHTTPSConnection(
-            original_host,
-            pinned_ip=pinned_ip,
-            port=port,
-            timeout=timeout_seconds,
-            context=ssl_ctx,
-        )
-        try:
-            conn.request("GET", path, headers=req_headers)
-            resp = conn.getresponse()
-            code = int(resp.status)
-            if code in (301, 302, 303, 307, 308):
-                raise ProviderCallError(
-                    "bad_request",
-                    "Redirects are not allowed for remote imports.",
-                    status_code=code,
-                )
-            if code >= 400:
-                raise ProviderCallError(
-                    "bad_request",
-                    f"Remote URL returned HTTP {code}.",
-                    status_code=code,
-                )
-            return resp.read(max_bytes + 1)
-        except ProviderCallError:
-            raise
-        except (TimeoutError, socket.timeout) as exc:
-            raise ProviderCallError("timeout", "Remote URL request timed out.") from exc
-        except OSError as exc:
-            last_os_err = exc
-            continue
-        finally:
+    deadline = time.monotonic() + max(float(timeout_seconds), 0.1)
+
+    for hop in range(allowed_redirects + 1):
+        clean_url, validated_ips = _validate_and_resolve_https_url(current_url)
+        if clean_url in visited_urls:
+            raise ProviderCallError("bad_request", "Redirect loop detected on remote import.")
+        visited_urls.add(clean_url)
+
+        parsed = urlparse(clean_url)
+        original_host = (parsed.hostname or "").strip()
+        port = parsed.port or 443
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+
+        req_headers = {
+            "Host": parsed.netloc,
+            "User-Agent": user_agent,
+            "Connection": "close",
+        }
+        last_os_err: OSError | None = None
+        next_redirect_url: str | None = None
+
+        for pinned_ip in validated_ips:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProviderCallError("timeout", "Remote URL request timed out.")
+            conn = _PinnedHTTPSConnection(
+                original_host,
+                pinned_ip=pinned_ip,
+                port=port,
+                timeout=remaining,
+                context=ssl_ctx,
+            )
             try:
-                conn.close()
-            except Exception:
-                pass
-    raise ProviderCallError(
-        "network_error",
-        f"Could not reach remote host ({last_os_err.__class__.__name__ if last_os_err else 'network'}).",
-    )
+                conn.request("GET", path, headers=req_headers)
+                resp = conn.getresponse()
+                code = int(resp.status)
+                if code in (301, 302, 303, 307, 308):
+                    if hop >= allowed_redirects:
+                        msg = (
+                            "Redirects are not allowed for remote imports."
+                            if allowed_redirects == 0
+                            else "Too many redirects on remote import."
+                        )
+                        raise ProviderCallError("bad_request", msg, status_code=code)
+                    location = (resp.getheader("Location") or "").strip()
+                    if not location:
+                        raise ProviderCallError(
+                            "bad_request",
+                            "Redirect response missing Location header.",
+                            status_code=code,
+                        )
+                    next_redirect_url = urljoin(clean_url, location)
+                    break
+                if code >= 400:
+                    raise ProviderCallError(
+                        "bad_request",
+                        f"Remote URL returned HTTP {code}.",
+                        status_code=code,
+                    )
+                return resp.read(max_bytes + 1)
+            except ProviderCallError:
+                raise
+            except (TimeoutError, socket.timeout) as exc:
+                raise ProviderCallError("timeout", "Remote URL request timed out.") from exc
+            except OSError as exc:
+                last_os_err = exc
+                continue
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        if next_redirect_url is not None:
+            current_url = next_redirect_url
+            continue
+
+        raise ProviderCallError(
+            "network_error",
+            f"Could not reach remote host ({last_os_err.__class__.__name__ if last_os_err else 'network'}).",
+        )
+
+    raise ProviderCallError("bad_request", "Too many redirects on remote import.")
 
 
 class AIProviderAdapter(ABC):

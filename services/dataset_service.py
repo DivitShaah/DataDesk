@@ -366,6 +366,7 @@ def import_url_dataset(
             max_bytes=MAX_UPLOAD_BYTES,
             timeout_seconds=15.0,
             user_agent="DataDesk/1.0",
+            max_redirects=3,
         )
     except ProviderCallError as exc:
         raise DatasetServiceError(exc.safe_message) from exc
