@@ -1214,6 +1214,63 @@ class MultiTenantRbacTests(unittest.TestCase):
             self.assertEqual(mock_audit.call_args.kwargs["event_type"], "member_provisioned")
             self.assertEqual(mock_audit.call_args.kwargs["actor_email"], "admin@acme.com")
 
+    def test_resolve_user_tenant_context_fails_closed_when_all_memberships_disabled_or_inactive(self):
+        from services.tenant_service import resolve_user_tenant_context
+
+        class _FakeQuery:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def select(self, *_a):
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def in_(self, *_a):
+                return self
+
+            def execute(self):
+                return type("R", (), {"data": self._rows})()
+
+        class _FakeClient:
+            def __init__(self, *, memberships, tenants, roles):
+                self._tables = {
+                    "tenant_memberships": memberships,
+                    "tenants": tenants,
+                    "tenant_roles": roles,
+                }
+
+            def table(self, name):
+                return _FakeQuery(self._tables.get(name, []))
+
+        roles = [{"id": "r-sales", "name": "Sales", "is_admin": False, "can_manage_sources": False}]
+
+        # 1. All memberships disabled (is_active=False) with no requested_company_slug -> TenantAccessError
+        disabled_client = _FakeClient(
+            memberships=[{"tenant_id": "t-acme", "role_id": "r-sales", "is_active": False}],
+            tenants=[{"id": "t-acme", "name": "Acme", "slug": "acme", "is_active": True}],
+            roles=roles,
+        )
+        with patch("services.tenant_service.create_service_client", return_value=disabled_client):
+            with self.assertRaisesRegex(TenantAccessError, "disabled or inactive"):
+                resolve_user_tenant_context("u-1")
+
+        # 2. Active membership whose tenant is inactive -> TenantAccessError
+        inactive_tenant_client = _FakeClient(
+            memberships=[{"tenant_id": "t-acme", "role_id": "r-sales", "is_active": True}],
+            tenants=[{"id": "t-acme", "name": "Acme", "slug": "acme", "is_active": False}],
+            roles=roles,
+        )
+        with patch("services.tenant_service.create_service_client", return_value=inactive_tenant_client):
+            with self.assertRaisesRegex(TenantAccessError, "disabled or inactive"):
+                resolve_user_tenant_context("u-1")
+
+        # 3. Zero memberships with no requested_company_slug -> still returns None (Solo user)
+        solo_client = _FakeClient(memberships=[], tenants=[], roles=[])
+        with patch("services.tenant_service.create_service_client", return_value=solo_client):
+            self.assertIsNone(resolve_user_tenant_context("u-solo"))
+
     def test_member_role_and_active_routes_pass_actor_email(self):
         admin_user = AuthenticatedUser(
             user_id="u-admin",

@@ -537,7 +537,7 @@ def resolve_user_tenant_context(
     if not matched_m:
         if target_slug:
             raise TenantAccessError(f"You are not a member of company '{target_slug}'.")
-        return None
+        raise TenantAccessError("Your company membership is disabled or inactive.")
 
     tenant = tenants[matched_m["tenant_id"]]
     role = roles.get(matched_m["role_id"])
