@@ -106,7 +106,7 @@ def commit_deferred_trial_unit() -> bool:
             reserved_minor=0,
             consume_trial_unit=True,
             question_id=qid,
-            step="settle_trial",
+            step="generate",
         )
         settle_tenant_usage(
             request_id=trial_req_id,
@@ -126,7 +126,7 @@ def commit_deferred_trial_unit() -> bool:
             limits=limits,
             consume_trial_unit=True,
             question_id=qid,
-            step="settle_trial",
+            step="generate",
             estimated_tokens=0,
             reserved_minor=0,
         )
@@ -643,8 +643,6 @@ def invoke_ai_chat(
                     }
                 else:
                     req_ctx["trial_unit_consumed"] = True
-            if req_ctx is not None:
-                req_ctx["trial_unit_consumed"] = True
         elif workspace_scope == "public_demo" and demo_reserved:
             demo_actual_cost = resolve_actual_settlement_cost_minor(
                 response_text=resp.text,

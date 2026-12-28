@@ -741,6 +741,53 @@ class Milestone2BillingTests(unittest.TestCase):
                 self.assertTrue(web_app._outcome_gave_answer({"status": "ok"}))
                 self.assertTrue(commit_deferred_trial_unit())
                 self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 1)
+                trial_events = [e for e in svc.store["usage_events"] if str(e.get("request_id", "")).startswith("trial:")]
+                self.assertEqual(len(trial_events), 1)
+                self.assertIn(trial_events[0]["step"], ("plan", "generate", "review", "repair"))
+        finally:
+            reset_ai_request_context(tok2)
+
+    def test_solo_deferred_trial_unit_and_valid_step(self):
+        from services.ai_gateway import (
+            commit_deferred_trial_unit,
+            invoke_ai_chat,
+            reset_ai_request_context,
+            set_ai_request_context,
+        )
+        from services.ai_providers import ProviderResponse
+        import web_app
+
+        svc = _FakeBillingServiceClient()
+        svc.store["solo_usage"].append({"user_id": "u-solo-def", "free_quota_total": 25, "free_quota_used": 0})
+        fake_resp = ProviderResponse("SELECT 1", 10, 5, "llama-3.3-70b-versatile", "groq", "req-solo-1")
+
+        # 1. Blocked / sql_error outcome must NOT consume a Solo trial unit
+        tok = set_ai_request_context(user_id="u-solo-def", workspace_scope="solo", defer_trial_unit=True)
+        try:
+            with patch("services.billing_service.create_service_client", return_value=svc), \
+                 patch("services.ai_key_service.get_decrypted_user_ai_key", return_value=None), \
+                 patch("services.ai_gateway._call_platform_provider", return_value=fake_resp):
+                invoke_ai_chat("sys", "usr")
+                self.assertFalse(web_app._outcome_gave_answer({"status": "blocked"}))
+                self.assertFalse(web_app._outcome_gave_answer({"status": "sql_error"}))
+                self.assertEqual(svc.store["solo_usage"][0]["free_quota_used"], 0)
+        finally:
+            reset_ai_request_context(tok)
+
+        # 2. Successful answer ('ok') DOES consume 1 Solo trial unit with a valid DB CHECK step
+        tok2 = set_ai_request_context(user_id="u-solo-def", workspace_scope="solo", defer_trial_unit=True)
+        try:
+            with patch("services.billing_service.create_service_client", return_value=svc), \
+                 patch("services.ai_key_service.get_decrypted_user_ai_key", return_value=None), \
+                 patch("services.ai_gateway._call_platform_provider", return_value=fake_resp):
+                invoke_ai_chat("sys", "usr")
+                self.assertTrue(web_app._outcome_gave_answer({"status": "ok"}))
+                self.assertTrue(commit_deferred_trial_unit())
+                self.assertEqual(svc.store["solo_usage"][0]["free_quota_used"], 1)
+                trial_events = [e for e in svc.store["usage_events"] if str(e.get("request_id", "")).startswith("trial:")]
+                self.assertEqual(len(trial_events), 1)
+                self.assertEqual(trial_events[0]["step"], "generate")
+                self.assertIn(trial_events[0]["step"], ("plan", "generate", "review", "repair"))
         finally:
             reset_ai_request_context(tok2)
 
