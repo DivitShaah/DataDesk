@@ -59,8 +59,9 @@ When signed in with a server-verified administrator account, the **Admin Dashboa
 
 ---
 
-## 4. Multi-Tenant Company Workspaces & Department RBAC
+## 4. Solo BYOK, Multi-Tenant Workspaces & Department RBAC
 
-- **Workspace Modes:** Sign in as a solo user, **Create Company** to provision a new company workspace, or **Join via Invite** using a company code and invite code (`NL2-...`).
-- **Department Roles & Permissions:** Company admins can create, edit, and delete custom department roles, grant or revoke table-level access per data source, assign or toggle team members, and restrict export permissions (`can_export`). Users without query access see `No access. Contact your admin.`.
+- **Solo Accounts (`Workspace & AI`):** Solo users get **25 free platform queries** (Groq) and can also connect their own encrypted API key (**Bring Your Own Key**: OpenAI, Claude, Gemini, DeepSeek, Groq, or custom HTTPS) directly in **Workspace & AI** without creating a company. Use the hold-to-reveal eye button on the key field to peek at a newly pasted key (auto-hides after 5 seconds); saved keys stay masked server-side.
+- **Multi-Tenant Company Workspaces:** Optionally **Create Company** to provision a company workspace, or **Join Existing Company** using a company code and invite code (`NL2-...`).
+- **Department Roles & Permissions:** Company admins can create, edit, and delete custom department roles, grant or revoke table-level access per data source, assign or toggle team members, configure billing/agent verification, and restrict export permissions (`can_export`). Users without query access see `No access. Contact your admin.`.
 - **Tenant-Isolated Query History:** Query history (`query_logs`) is scoped to the active company workspace (`tenant_id`), and server-side export endpoints (`/api/export/excel`, `/api/export/pdf`) enforce `can_export`.

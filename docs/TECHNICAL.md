@@ -560,3 +560,16 @@ Add a dated row here when making a project change. Note the files affected, why 
 - **Synthetic Benchmark (`scripts/benchmark_sql_agent.py`, 26 questions × 3 reps = 78 runs, mocked reviewer/repair responses):**
   - Baseline: `60/78` (`76.9%`) correct, `9` unnecessary JOINs, `15` `SELECT *` queries, `22,230` tokens, `234` minor units, `4.355 ms` avg latency.
   - Agent-Enabled: `66/78` (`84.6%`) correct, `0` unnecessary JOINs, `0` `SELECT *` queries, `96` review calls, `30` repair calls, `50,820` tokens, `486` minor units, `8.698 ms` avg latency.
+
+---
+
+## Solo BYOK & Workspace UI Updates (`migrations/011_solo_api_keys.sql`, `web/workspace.html`)
+
+- **Solo BYOK (`services/ai_key_service.py`, `services/billing_service.py`, `services/ai_gateway.py`, `web_app.py`):**
+  - `get_user_ai_key_status()`, `set_user_ai_key()`, `delete_user_ai_key()`, and `get_decrypted_user_ai_key()` manage per-user Fernet-encrypted keys in `public.user_api_keys` (`011_solo_api_keys.sql`, `FORCE ROW LEVEL SECURITY`, `service_role`-only).
+  - `/api/tenant/ai-providers` and `GET/POST/DELETE /api/tenant/ai-key` route Solo users (`ctx is None`) to `user_api_keys` while keeping `403` enforcement for non-admin company members.
+  - When a Solo user has an active BYOK key, `ai_gateway.invoke_ai_chat()` executes with their key without consuming `solo_usage` free-trial quota; otherwise it falls back to the 25-query `solo_usage` allowance.
+- **Workspace & Login UI (`web/login.html`, `web/workspace.html`):**
+  - Removed Apple OAuth from `/login` (Google OAuth + Email/Password remain).
+  - Solo users see **Workspace & AI** (with **AI Provider & Key** BYOK controls and **Free Allowance Remaining**, plus optional Create/Join Company below).
+  - AI Analysis uses `scoreMetricCol()` and strict date detection, replaces the polyline line chart with an interactive emerald **ActivityRibbon** scrubber, wraps the BYOK key input in a hold-to-reveal **KeyReveal** field (5s auto-hide), and renders `#cust-run-btn` as a WebGL2 **SpecularButton** with CSS border fallback.

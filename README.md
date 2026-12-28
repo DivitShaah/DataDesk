@@ -1,6 +1,6 @@
 # DataDesk
 
-A multi-user **DataDesk** SaaS platform built with Python, Streamlit, Groq, SQLGlot, and Supabase. Visitors can explore a safe 3-table **Public Demo** with no login required, registered users sign in via Supabase Auth to connect and query their own PostgreSQL or Supabase databases, a dedicated **Presentation Demo** login showcases the 23-table synthetic company dataset (`1,520,828` rows), and verified **Administrators** monitor users, audit trails, and database health.
+A multi-user **DataDesk** SaaS platform built with Python (Starlette + Uvicorn), Groq/BYOK AI Providers, SQLGlot, and Supabase. Visitors can explore a safe 3-table **Public Demo** with no login required, registered Solo users can connect their own databases/datasets and use either **25 free queries** or **Bring Your Own Key (BYOK)**, **Multi-Tenant Companies** get department-level RBAC + SQL Verification Agent, a dedicated **Presentation Demo** showcases the 23-table synthetic company dataset (`1,520,828` rows), and verified **Administrators** monitor users, audit trails, and database health.
 
 Screenshot of the tool:
 ![DataDesk](docs/screenshot.png)
@@ -29,7 +29,7 @@ This is a working sample for demonstration.
 | Block 1: Supabase Auth, Audit Logs, Customer DB Connections & Admin Dashboard | Implemented and unit-tested offline; requires [`migrations/002_saas_auth_and_connections.sql`](migrations/002_saas_auth_and_connections.sql) & Auth/Fernet env keys for live multi-user runs |
 | Presentation Demo (`role=demo` -> 23-table Supabase via `nl2sql_app`) | Implemented and verified (`nl2sql_app` role and RLS active) |
 | Block 2: Multilingual (EN/HI/MR/Hinglish), Multi-Query, Clarify, Bounded Retry & Aggregate Summaries | Implemented and unit-tested (`services/ai_intelligence.py`) |
-| Block 3 (Charts, Exports, Copy SQL, Query History UI) | Planned |
+| Block 3 (Charts, ActivityRibbon, CSV/Excel/PDF Exports, Query History, BYOK, Solo BYOK, RBAC & SQL Agent) | Implemented and unit-tested (`web/workspace.html`, `services/export_service.py`, `services/ai_key_service.py`, `services/sql_agent.py`) |
 | Groq SQL generation (`backend.py`) & local demo fallbacks | Implemented; selects Groq when `GROQ_API_KEY` is configured |
 
 The Supabase database has 23 related tables and 1,520,828 synthetic rows. Large transaction and history tables contain up to 100,000 rows each; smaller lookup tables remain compact. The dataset covers employee history and training, purchasing and vendor payments, customer support, sales and projects. `orders` and `order_items` normalize the sales data; use one representation at a time when calculating revenue to avoid double-counting. The measured Supabase database size is 220.8 MB.
@@ -43,14 +43,14 @@ python -m venv .venv
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 .venv\Scripts\activate
 pip install -r requirements.txt
-streamlit run app.py
+uvicorn web_app:app --host 127.0.0.1 --port 8000
 ```
 
 Before starting the app, review [Phase 1 database security setup](docs/PHASE_1_SECURITY.md). The app requires the restricted `nl2sql_app` role and `APP_DB_USER` / `APP_DB_PASSWORD` settings in the root `.env`; for Supabase pooler connections, the login name includes the project tenant suffix. It never falls back to maintenance/admin credentials.
 
 `create_db.py` and `scale_sample_data.py` are maintenance scripts that use the existing `user`, `password`, `host`, `port`, and `dbname` settings. Run them only when intentionally creating or expanding sample data. `scale_sample_data.py` monitors database size and can be rerun to resume; on Supabase Free, check the current quota before running it.
 
-The app opens at http://localhost:8501. Press Ctrl+C in the terminal to stop it.
+The web app opens at http://127.0.0.1:8000 (legacy Streamlit entrypoint: `streamlit run app.py` at http://localhost:8501). Press Ctrl+C in the terminal to stop it.
 
 On Mac or Linux, replace the activate line with `source .venv/bin/activate` and skip the `Set-ExecutionPolicy` line.
 
@@ -71,12 +71,12 @@ Keep these settings in the root `.env` locally (or Streamlit `st.secrets` on Str
 | `services/demo_db.py` | Isolated 3-table SQLite Public Demo sandbox (`data/public_demo.db`) |
 | `services/dataset_service.py` | Tenant-isolated CSV, multi-sheet Excel (`.xlsx`), and SQLite (`.db`/`.sqlite`) uploads (`data/user_datasets/`) |
 | `services/export_service.py` | Formula-safe CSV & Excel (`.xlsx`) workbook export + `bar`/`line` chart recommendation |
-| `services/supabase_client.py`, `services/auth_service.py` | Supabase Auth (Email, Google/Apple OAuth, JWT verify/refresh), `auth_audit_logs` & `query_logs` |
+| `services/supabase_client.py`, `services/auth_service.py` | Supabase Auth (Email, Google OAuth, JWT verify/refresh), `auth_audit_logs` & `query_logs` |
 | `services/connection_service.py`, `services/admin_service.py` | Encrypted customer Postgres connections, schema discovery, tenant pools, Admin RBAC backend |
 | `services/sql_generation.py`, `services/sql_validation.py`, `services/query_execution.py`, `services/query_service.py` | Schema-injectable Groq/demo generation, `sqlglot` AST allowlisting, multi-line `format_sql_for_display`, read-only execution |
 | `create_db.py` | Creates tables and seeds sample rows using maintenance credentials |
 | `db.py` | Creates separate restricted-app and maintenance SQLAlchemy engines |
-| `migrations/001_readonly_app_role.sql`, `migrations/002_saas_auth_and_connections.sql` | Reviewed manually; `nl2sql_app` role/RLS (`001`) and SaaS Auth/Connections/Logs schema (`002`) |
+| `migrations/001_readonly_app_role.sql` – `011_solo_api_keys.sql` | `nl2sql_app` role/RLS (`001`), SaaS auth (`002`), RBAC (`003`), append-only audit (`004`), BYOK/billing (`005`–`009`), pending onboarding (`010`), and Solo BYOK keys (`011`) |
 | `docs/PHASE_1_SECURITY.md` | Manual database role and credential setup instructions |
 | `services/ai_intelligence.py` | Language detection (EN/HI/MR/Hinglish), aggregate-only summaries, retry classifier |
 | `tests/` | Separated offline unit tests (`67` tests) and live Supabase integration tests (`10` tests) |

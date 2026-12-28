@@ -199,6 +199,16 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
+## 2026-12-24 — Security Hardening, Solo BYOK & Workspace UI Polish (`main`)
+- **Status:** Implemented & Unit-Tested (`tests.test_web_app`, `tests.test_billing_enforcement`); Migrations `010` & `011` Unapplied (SQL ready for Supabase SQL Editor)
+- **What was done:**
+  - **Security & Redirect Hardening (`web_app.py`, `services/ai_providers.py`, `services/dataset_service.py`):** Added per-request CSP nonces without `unsafe-inline` scripts, DNS-pinned HTTPS connections, and validated HTTPS redirects (max 3 hops, private/reserved IP blocking, header stripping) for Google Sheets CSV imports while keeping AI provider requests at 0 redirects.
+  - **Pending Tenant Onboarding (`migrations/010_pending_tenant_onboarding.sql`, `services/tenant_service.py`, `web_app.py`, `web/login.html`, `web/workspace.html`):** Preserved create/join company onboarding across email verification with PostgREST claim leases, recovery banners, and stale-claim cleanup.
+  - **Solo BYOK Support (`migrations/011_solo_api_keys.sql`, `services/ai_key_service.py`, `services/billing_service.py`, `services/ai_gateway.py`, `web_app.py`, `web/workspace.html`):** Enabled Solo users to validate, store, and query with their own encrypted BYOK API key (`public.user_api_keys`) in **Workspace & AI** without requiring a company workspace, while keeping `403` enforcement for non-admin company members.
+  - **Workspace & Login UI Upgrades (`web/login.html`, `web/workspace.html`):** Removed Apple OAuth button and broken `Include Chart` PDF checkbox; improved AI Analysis axis/metric selection (`scoreMetricCol`, strict date detection, zero-based bar axis); replaced the AI Analysis line chart with an interactive emerald **ActivityRibbon** scrubber; added a hold-to-reveal **KeyReveal** wrapper (5s auto-hide) for the BYOK input; and upgraded `#cust-run-btn` to a WebGL2 **SpecularButton** with CSS border fallback.
+
+---
+
 ## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.
