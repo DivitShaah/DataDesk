@@ -42,15 +42,41 @@ def require_verified_admin(
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> AuthenticatedUser:
     """Re-verify JWT and authoritative server-side role == 'admin'."""
-    if not (access_token or "").strip() and not (refresh_token or "").strip():
+    clean_access = (access_token or "").strip()
+    clean_refresh = (refresh_token or "").strip()
+    if not clean_access and not clean_refresh:
         raise AdminAuthenticationError("Valid administrator session is required.")
     try:
+        if not clean_access and clean_refresh:
+            anon = anon_client_factory()
+            refreshed = anon.auth.refresh_session(clean_refresh)
+            session_obj = (
+                refreshed.get("session")
+                if isinstance(refreshed, dict)
+                else getattr(refreshed, "session", None)
+            )
+            new_access = (
+                session_obj.get("access_token")
+                if isinstance(session_obj, dict)
+                else getattr(session_obj, "access_token", "")
+            )
+            new_refresh = (
+                session_obj.get("refresh_token")
+                if isinstance(session_obj, dict)
+                else getattr(session_obj, "refresh_token", "")
+            )
+            if not (new_access or "").strip():
+                raise AdminAuthenticationError("Valid administrator session is required.")
+            clean_access = str(new_access).strip()
+            clean_refresh = str(new_refresh or clean_refresh).strip()
         actor = verify_session(
-            access_token,
-            refresh_token=refresh_token,
+            clean_access,
+            refresh_token=clean_refresh,
             anon_client_factory=anon_client_factory,
             service_client_factory=service_client_factory,
         )
+    except AdminAuthenticationError:
+        raise
     except Exception as exc:
         raise AdminAuthenticationError("Valid administrator session is required.") from exc
 
@@ -233,15 +259,14 @@ def admin_set_user_role(
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
     """Assign a server-side role ('user', 'demo', 'admin') to an account."""
-    if new_role not in VALID_ROLES:
-        raise ValueError(f"Role must be one of: {', '.join(sorted(VALID_ROLES))}.")
-
     actor = require_verified_admin(
         actor_access_token,
         refresh_token=refresh_token,
         anon_client_factory=anon_client_factory,
         service_client_factory=service_client_factory,
     )
+    if new_role not in VALID_ROLES:
+        raise ValueError(f"Role must be one of: {', '.join(sorted(VALID_ROLES))}.")
     if actor.user_id == target_user_id and new_role != "admin":
         raise ValueError("Administrators cannot remove their own admin role.")
 

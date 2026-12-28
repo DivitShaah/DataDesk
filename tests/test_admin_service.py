@@ -357,6 +357,69 @@ class AdminServiceTests(unittest.TestCase):
                 )
             self.assertNotIsInstance(ctx.exception, AdminAuthenticationError)
 
+    def test_require_verified_admin_refreshes_when_access_token_missing(self):
+        from unittest.mock import MagicMock
+
+        from services.admin_service import AdminAuthenticationError, require_verified_admin
+
+        fake_anon = MagicMock()
+        fake_anon.auth.refresh_session.return_value = SimpleNamespace(
+            session=SimpleNamespace(
+                access_token="fresh-admin-tok",
+                refresh_token="fresh-ref-tok",
+            )
+        )
+        with patch("services.admin_service.verify_session", return_value=self.admin_user) as mock_vs:
+            actor = require_verified_admin(
+                "",
+                refresh_token="old-ref-tok",
+                anon_client_factory=lambda: fake_anon,
+                service_client_factory=lambda: self.svc,
+            )
+        self.assertEqual(actor.user_id, "admin-1")
+        fake_anon.auth.refresh_session.assert_called_once_with("old-ref-tok")
+        self.assertEqual(mock_vs.call_args.args[0], "fresh-admin-tok")
+        self.assertEqual(mock_vs.call_args.kwargs.get("refresh_token"), "fresh-ref-tok")
+
+        fake_anon.auth.refresh_session.return_value = SimpleNamespace(session=None)
+        with self.assertRaises(AdminAuthenticationError):
+            require_verified_admin(
+                "   ",
+                refresh_token="bad-ref-tok",
+                anon_client_factory=lambda: fake_anon,
+                service_client_factory=lambda: self.svc,
+            )
+
+    def test_admin_set_user_role_checks_auth_before_validating_role(self):
+        from services.admin_service import AdminAuthenticationError
+
+        with self.assertRaises(AdminAuthenticationError):
+            admin_set_user_role(
+                "",
+                "user-1",
+                "not-a-valid-role",
+                service_client_factory=lambda: self.svc,
+            )
+
+        with patch("services.admin_service.verify_session", return_value=self.normal_user):
+            with self.assertRaises(AdminAuthorizationError) as ctx:
+                admin_set_user_role(
+                    "user-tok",
+                    "user-1",
+                    "not-a-valid-role",
+                    service_client_factory=lambda: self.svc,
+                )
+            self.assertNotIsInstance(ctx.exception, AdminAuthenticationError)
+
+        with patch("services.admin_service.verify_session", return_value=self.admin_user):
+            with self.assertRaisesRegex(ValueError, "Role must be one of"):
+                admin_set_user_role(
+                    "admin-tok",
+                    "user-1",
+                    "not-a-valid-role",
+                    service_client_factory=lambda: self.svc,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
