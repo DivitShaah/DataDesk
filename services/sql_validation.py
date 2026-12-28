@@ -205,6 +205,55 @@ class SQLValidationError(ValueError):
 DEFAULT_ALLOWED_FUNCTIONS = ALLOWED_FUNCTIONS
 
 
+def _iter_tables_with_cte_scope(
+    node: exp.Expression,
+    visible_ctes: frozenset[str] = frozenset(),
+):
+    """Yield (table, visible_cte_names) respecting lexical WITH scoping."""
+    with_node = node.args.get("with_")
+    if isinstance(with_node, exp.With):
+        is_recursive = bool(with_node.args.get("recursive"))
+        ctes = list(with_node.expressions)
+        scope_ctes = set(visible_ctes)
+        if is_recursive:
+            all_cte_names = {
+                cte.alias_or_name.lower() for cte in ctes if cte.alias_or_name
+            }
+            for cte in ctes:
+                if cte.this is not None:
+                    yield from _iter_tables_with_cte_scope(
+                        cte.this, frozenset(scope_ctes | all_cte_names)
+                    )
+                if cte.alias_or_name:
+                    scope_ctes.add(cte.alias_or_name.lower())
+        else:
+            for cte in ctes:
+                # Non-recursive CTEs cannot reference themselves or later siblings.
+                if cte.this is not None:
+                    yield from _iter_tables_with_cte_scope(
+                        cte.this, frozenset(scope_ctes)
+                    )
+                if cte.alias_or_name:
+                    scope_ctes.add(cte.alias_or_name.lower())
+        body_ctes = frozenset(scope_ctes)
+    else:
+        body_ctes = visible_ctes
+
+    if isinstance(node, exp.Table):
+        yield node, body_ctes
+        return
+
+    for key, value in node.args.items():
+        if key == "with_":
+            continue
+        if isinstance(value, exp.Expression):
+            yield from _iter_tables_with_cte_scope(value, body_ctes)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, exp.Expression):
+                    yield from _iter_tables_with_cte_scope(item, body_ctes)
+
+
 def parse_read_only_select(
     sql: str,
     *,
@@ -288,12 +337,7 @@ def parse_read_only_select(
     if any(isinstance(node, _FORBIDDEN_EXPRESSIONS) for node in query.walk()):
         raise SQLValidationError("The query contains a prohibited SQL operation.")
 
-    cte_names = {
-        cte.alias_or_name.lower()
-        for cte in query.find_all(exp.CTE)
-        if cte.alias_or_name
-    }
-    for table in query.find_all(exp.Table):
+    for table, visible_ctes in _iter_tables_with_cte_scope(query):
         name = table.name.lower()
         schema = table.db.lower()
         catalog = table.catalog.lower()
@@ -310,7 +354,7 @@ def parse_read_only_select(
             ):
                 continue
             raise SQLValidationError("Only approved public tables may be queried.")
-        if not schema and name in cte_names:
+        if not schema and name in visible_ctes:
             continue
         qualified = f"{schema}.{name}" if schema else name
         if schema:

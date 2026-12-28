@@ -186,6 +186,34 @@ class SQLValidationTests(unittest.TestCase):
         self.assertTrue(is_read_only_select("SELECT TOP 5 ISNULL(amount, 0), LEN(status) FROM orders", allowed_tables=allowed, dialect="tsql"))
         self.assertFalse(is_read_only_select("SELECT PG_SLEEP(5) FROM orders", allowed_tables=allowed, dialect="postgres"))
 
+    def test_cte_lexical_scoping_blocks_outer_and_sibling_allowlist_bypass(self):
+        departments_only = frozenset({"departments"})
+        bypass_attempts = (
+            "SELECT * FROM employees WHERE id IN (WITH employees AS (SELECT 1 AS id) SELECT id FROM employees)",
+            "SELECT e.id FROM employees e JOIN (WITH employees AS (SELECT 1 AS id) SELECT id FROM employees) x ON e.id = x.id",
+            "WITH employees AS (SELECT id FROM employees) SELECT id FROM employees",
+            "WITH a AS (SELECT id FROM employees), employees AS (SELECT 1 AS id) SELECT id FROM employees",
+            "(WITH employees AS (SELECT 1 AS id) SELECT id FROM employees) UNION SELECT id FROM employees",
+            "WITH cte AS (SELECT id FROM departments) SELECT * FROM public.cte",
+        )
+        for sql in bypass_attempts:
+            with self.subTest(sql=sql):
+                self.assertFalse(
+                    is_read_only_select(sql, allowed_tables=departments_only)
+                )
+
+        valid_ctes = (
+            "WITH a AS (SELECT id FROM departments), b AS (SELECT id FROM a) SELECT id FROM b",
+            "WITH a AS (SELECT id FROM departments) SELECT id FROM a UNION SELECT id FROM a",
+            "WITH a AS (WITH b AS (SELECT id FROM departments) SELECT id FROM b) SELECT id FROM a",
+            "WITH RECURSIVE nums AS (SELECT id FROM departments UNION ALL SELECT id + 1 FROM nums WHERE id < 5) SELECT id FROM nums",
+        )
+        for sql in valid_ctes:
+            with self.subTest(sql=sql):
+                self.assertTrue(
+                    is_read_only_select(sql, allowed_tables=departments_only)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

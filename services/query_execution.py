@@ -1,5 +1,6 @@
 """Execute validated PostgreSQL queries with bounded read-only transactions."""
 import pandas as pd
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlglot import exp
 
@@ -50,6 +51,15 @@ def execute_read_only_query(
             .from_(query.subquery("_nl2sql_result"))
             .limit(max_rows)
         )
+    if params:
+        # Preserve :name syntax for sqlalchemy.text(); sqlglot emits %(name)s for Postgres.
+        limited_query = limited_query.transform(
+            lambda node: exp.Var(this=f":{node.this}")
+            if isinstance(node, exp.Placeholder)
+            and isinstance(node.this, str)
+            and node.this.isidentifier()
+            else node
+        )
     statement = limited_query.sql(dialect="postgres")
 
     with engine.connect() as connection:
@@ -59,5 +69,8 @@ def execute_read_only_query(
                 f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"
             )
             connection.exec_driver_sql("SET LOCAL search_path = pg_catalog, public")
-            result = connection.exec_driver_sql(statement, params or None)
+            if params:
+                result = connection.execute(text(statement), params)
+            else:
+                result = connection.exec_driver_sql(statement)
             return pd.DataFrame(result.fetchall(), columns=result.keys())
