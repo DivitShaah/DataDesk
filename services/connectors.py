@@ -972,7 +972,7 @@ def test_connector_connection(
     elif provider == "duckdb":
         import duckdb
 
-        conn = duckdb.connect(f"md:{dbname}?motherduck_token={urllib.parse.quote_plus(password)}")
+        conn = duckdb.connect(f"md:{urllib.parse.quote_plus(dbname)}?motherduck_token={urllib.parse.quote_plus(password)}")
         try:
             conn.execute("SELECT 1").fetchall()
         finally:
@@ -991,6 +991,11 @@ def test_connector_connection(
             client.close()
     else:
         raise ValueError(f"Unsupported connector provider: {provider}")
+
+
+def _escape_sql_literal(value: str) -> str:
+    """Escape backslashes and single quotes for SQL string literals."""
+    return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
 def discover_connector_schema(
@@ -1048,7 +1053,7 @@ def discover_connector_schema(
     elif provider == "clickhouse":
         _cols, rows = _clickhouse_query(
             host, port or 8443, dbname or "default", db_user or "default", password,
-            f"SELECT table, name, type FROM system.columns WHERE database = '{(dbname or 'default').replace(chr(39), '')}' ORDER BY table, position",
+            f"SELECT table, name, type FROM system.columns WHERE database = '{_escape_sql_literal(dbname or 'default')}' ORDER BY table, position",
         )
         for r in rows:
             schema.setdefault(str(r["table"]), []).append({"column": str(r["name"]), "type": str(r["type"])})
@@ -1079,7 +1084,7 @@ def discover_connector_schema(
         try:
             _, rows = _databricks_query(
                 host, http_path, password, cat, sch,
-                f"SELECT table_name, column_name, data_type FROM `{cat}`.information_schema.columns WHERE LOWER(table_schema) = LOWER('{sch.replace(chr(39), '')}') ORDER BY table_name, ordinal_position",
+                f"SELECT table_name, column_name, data_type FROM `{cat}`.information_schema.columns WHERE LOWER(table_schema) = LOWER('{_escape_sql_literal(sch)}') ORDER BY table_name, ordinal_position",
             )
             for r in rows:
                 schema.setdefault(str(r["table_name"]), []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
@@ -1126,7 +1131,7 @@ def discover_connector_schema(
     elif provider == "duckdb":
         import duckdb
 
-        conn = duckdb.connect(f"md:{dbname}?motherduck_token={urllib.parse.quote_plus(password)}")
+        conn = duckdb.connect(f"md:{urllib.parse.quote_plus(dbname)}?motherduck_token={urllib.parse.quote_plus(password)}")
         try:
             for tbl, col, dt in conn.execute(
                 "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' ORDER BY table_name, ordinal_position"
@@ -1262,7 +1267,7 @@ def execute_connector_readonly_query(
     if provider == "duckdb":
         import duckdb
 
-        conn = duckdb.connect(f"md:{dbname}?motherduck_token={urllib.parse.quote_plus(password)}", read_only=True)
+        conn = duckdb.connect(f"md:{urllib.parse.quote_plus(dbname)}?motherduck_token={urllib.parse.quote_plus(password)}", read_only=True)
         try:
             rel = conn.execute(wrapped_sql)
             cols = [d[0] for d in rel.description] if rel.description else []

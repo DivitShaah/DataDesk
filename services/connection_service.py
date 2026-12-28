@@ -373,14 +373,24 @@ def discover_public_schema(engine: Engine) -> dict[str, list[dict[str, str]]]:
 def format_schema_for_prompt(
     schema: dict[str, list[dict[str, str]]],
     selected_tables: list[str] | None = None,
+    provider: str | None = None,
+    dialect: str | None = None,
 ) -> str:
-    """Format permitted PostgreSQL tables and columns concisely for Groq."""
+    """Format permitted tables and columns concisely for the LLM prompt."""
     tables = (
         [t for t in selected_tables if t in schema]
         if selected_tables
         else list(schema.keys())
     )
-    lines = ["PostgreSQL public schema tables and columns available to query:"]
+    if provider and provider not in POSTGRES_WIRE_PROVIDERS:
+        meta = CONNECTOR_BY_ID.get(provider) or {}
+        label = str(meta.get("name") or dialect or provider)
+        header = f"{label} tables and columns available to query:"
+    elif dialect and dialect.lower() not in ("postgres", "postgresql"):
+        header = f"{dialect} tables and columns available to query:"
+    else:
+        header = "PostgreSQL public schema tables and columns available to query:"
+    lines = [header]
     for table_name in tables[:MAX_TABLES_IN_PROMPT]:
         cols = schema.get(table_name, [])[:MAX_COLUMNS_PER_TABLE_IN_PROMPT]
         col_desc = ", ".join(f"{col['column']} ({col['type']})" for col in cols)

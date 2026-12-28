@@ -607,6 +607,69 @@ class ConnectorsTests(unittest.TestCase):
             with self.assertRaisesRegex(ConnectorError, "did not complete"):
                 _bigquery_query("proj", "{}", "SELECT 1")
 
+    def test_discover_schema_escapes_backslashes_and_quotes(self) -> None:
+        from services.connectors import discover_connector_schema
+
+        ch_sqls: list[str] = []
+        with patch("services.connectors._clickhouse_query", side_effect=lambda *a: (ch_sqls.append(a[-1]), ([], []))[1]):
+            discover_connector_schema(
+                provider="clickhouse",
+                host="ch.example.com",
+                port=8443,
+                dbname="db\\evil'name",
+                db_user="ro",
+                password="pw",
+            )
+        self.assertEqual(len(ch_sqls), 1)
+        self.assertIn("WHERE database = 'db\\\\evil\\'name'", ch_sqls[0])
+
+        dbx_sqls: list[str] = []
+        with patch("services.connectors._databricks_query", side_effect=lambda *a: (dbx_sqls.append(a[-1]), ([], []))[1]):
+            discover_connector_schema(
+                provider="databricks",
+                host="dbc.cloud.databricks.com",
+                port=443,
+                dbname="main",
+                db_user="-",
+                password="tok",
+                extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "sch\\evil'name"},
+            )
+        self.assertEqual(len(dbx_sqls), 1)
+        self.assertIn("LOWER('sch\\\\evil\\'name')", dbx_sqls[0])
+
+    def test_duckdb_motherduck_uri_encodes_dbname(self) -> None:
+        from unittest.mock import MagicMock
+        from services.connectors import (
+            discover_connector_schema,
+            execute_connector_readonly_query,
+            test_connector_connection,
+        )
+
+        fake_conn = MagicMock()
+        fake_conn.execute.return_value.fetchall.return_value = []
+        fake_conn.execute.return_value.description = [("id",)]
+        with patch("duckdb.connect", return_value=fake_conn) as mock_connect:
+            test_connector_connection(provider="duckdb", dbname="my db?x=1&y=2", password="tok/1")
+            discover_connector_schema(provider="duckdb", dbname="my db?x=1&y=2", password="tok/1")
+            execute_connector_readonly_query(
+                provider="duckdb",
+                host="",
+                port=0,
+                dbname="my db?x=1&y=2",
+                db_user="",
+                password="tok/1",
+                sslmode="require",
+                extra={},
+                sql="SELECT id FROM orders",
+                allowed_tables=frozenset({"orders"}),
+            )
+
+        self.assertEqual(mock_connect.call_count, 3)
+        expected_uri = "md:my+db%3Fx%3D1%26y%3D2?motherduck_token=tok%2F1"
+        for call in mock_connect.call_args_list:
+            self.assertEqual(call.args[0], expected_uri)
+        self.assertTrue(mock_connect.call_args_list[2].kwargs.get("read_only"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -327,6 +327,24 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
         finally:
             dummy_engine.dispose()
 
+    def test_format_schema_for_prompt_uses_provider_or_dialect_label(self):
+        schema_dict = {
+            "orders": [{"column": "id", "type": "int"}],
+        }
+        default_text = format_schema_for_prompt(schema_dict)
+        self.assertTrue(default_text.startswith("PostgreSQL public schema tables and columns available to query:"))
+
+        pg_text = format_schema_for_prompt(schema_dict, provider="supabase")
+        self.assertTrue(pg_text.startswith("PostgreSQL public schema tables and columns available to query:"))
+
+        mysql_text = format_schema_for_prompt(schema_dict, provider="mysql")
+        self.assertTrue(mysql_text.startswith("MySQL tables and columns available to query:"))
+        self.assertNotIn("PostgreSQL", mysql_text)
+
+        dialect_text = format_schema_for_prompt(schema_dict, dialect="clickhouse")
+        self.assertTrue(dialect_text.startswith("clickhouse tables and columns available to query:"))
+        self.assertNotIn("PostgreSQL", dialect_text)
+
 
 if __name__ == "__main__":
     unittest.main()
