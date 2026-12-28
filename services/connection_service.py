@@ -223,9 +223,10 @@ def get_tenant_engine(
     encryption_key: str | None = None,
 ) -> Engine:
     """Return a cached SQLAlchemy engine strictly isolated by (user_id, connection_id, config_digest)."""
-    plaintext_password = decrypt_secret(
+    raw_secret = decrypt_secret(
         encrypted_password, encryption_key=encryption_key
     )
+    plaintext_password, _ = unpack_connector_secret(raw_secret)
     digest_source = (
         f"{user_id}|{connection_id}|{host}|{port}|{dbname}|{db_user}|{sslmode}|{encrypted_password}"
     )

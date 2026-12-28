@@ -1,7 +1,7 @@
 import socket
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
@@ -326,6 +326,40 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
             self.assertEqual(blocked["status"], "blocked")
         finally:
             dummy_engine.dispose()
+
+    def test_tenant_engine_unpacks_v2_secret_envelope(self):
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            summary = save_user_connection(
+                user_id="user-a",
+                user_email="a@example.com",
+                name="Conn With Extra",
+                provider="postgresql",
+                host="db.extra.example",
+                port=5432,
+                dbname="analytics",
+                db_user="ro_user",
+                password="plain-db-password",
+                extra={"schema_name": "sales"},
+                discover_schema=False,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+        with patch(
+            "services.connection_service.build_customer_postgres_engine",
+            return_value=MagicMock(),
+        ) as mock_build:
+            get_owned_connection_engine(
+                user_id="user-a",
+                connection_id=summary.id,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+        self.assertEqual(mock_build.call_args.kwargs["password"], "plain-db-password")
 
     def test_format_schema_for_prompt_uses_provider_or_dialect_label(self):
         schema_dict = {
