@@ -272,6 +272,28 @@ class UserDatasetServiceTests(unittest.TestCase):
                 with self.assertRaises(ProviderCallError):
                     _http_post_json("https://example.com/v1/chat", headers={"Authorization": "Bearer sk-x"}, payload={}, timeout_seconds=5.0)
 
+    def test_unsupported_extension_lists_all_allowed_extensions(self):
+        with self.assertRaises(ds_svc.DatasetServiceError) as ctx:
+            ds_svc.upload_user_dataset("user_ext", "notes.txt", b"hello")
+        msg = str(ctx.exception)
+        for ext in ds_svc.ALLOWED_EXTENSIONS:
+            self.assertIn(ext, msg)
+
+    def test_upload_and_url_import_sanitize_internal_exceptions(self):
+        with patch.object(ds_svc.pd, "read_csv", side_effect=RuntimeError("/secret/internal/path boom")):
+            with self.assertRaises(ds_svc.DatasetServiceError) as ctx_up:
+                ds_svc.upload_user_dataset("user_err", "data.csv", b"a,b\n1,2\n")
+        self.assertNotIn("/secret/internal/path", str(ctx_up.exception))
+        self.assertNotIn("boom", str(ctx_up.exception))
+        self.assertIn("data.csv", str(ctx_up.exception))
+
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            with patch("services.ai_providers.pinned_https_get_bytes", side_effect=OSError("/etc/ssl/private detail")):
+                with self.assertRaises(ds_svc.DatasetServiceError) as ctx_url:
+                    ds_svc.import_url_dataset("user_err", "https://example.com/data.csv")
+        self.assertNotIn("/etc/ssl/private", str(ctx_url.exception))
+        self.assertNotIn("detail", str(ctx_url.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

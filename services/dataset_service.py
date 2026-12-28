@@ -188,7 +188,8 @@ def upload_user_dataset(
     orig_name = Path(filename or "dataset").name
     ext = Path(orig_name).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise DatasetServiceError("Unsupported file type. Upload a .csv, .xlsx, .db, or .sqlite file.")
+        supported = ", ".join(sorted(ALLOWED_EXTENSIONS))
+        raise DatasetServiceError(f"Unsupported file type. Upload a supported file ({supported}).")
 
     user_dir = _safe_user_dir(user_id)
     dataset_id = uuid.uuid4().hex[:16]
@@ -310,7 +311,7 @@ def upload_user_dataset(
         raise
     except Exception as exc:
         db_path.unlink(missing_ok=True)
-        raise DatasetServiceError(f"Could not import {orig_name}: {exc}") from exc
+        raise DatasetServiceError(f"Could not import {orig_name}. Verify the file format and try again.") from exc
 
     record = {
         "id": dataset_id,
@@ -454,7 +455,7 @@ def import_url_dataset(
     except ProviderCallError as exc:
         raise DatasetServiceError(exc.safe_message) from exc
     except Exception as exc:
-        raise DatasetServiceError(f"Could not fetch URL: {exc}") from exc
+        raise DatasetServiceError("Could not fetch the remote URL. Verify the link is reachable and try again.") from exc
 
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise DatasetServiceError("Remote CSV exceeds the 15 MB import limit.")

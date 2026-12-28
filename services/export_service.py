@@ -11,8 +11,9 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 _ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_INVALID_SHEET_CHARS_RE = re.compile(r"[\\/*?:\[\]]")
 _TIME_COL_RE = re.compile(r"(date|month|year|week|day|time|quarter|period)", re.IGNORECASE)
 _ID_COL_RE = re.compile(r"(^id$|_id$)", re.IGNORECASE)
 
@@ -31,7 +32,8 @@ def sanitize_export_cell(value: Any) -> Any:
     if isinstance(value, (int, float, bool)):
         return value
     text = str(value)
-    if text and text[0] in _FORMULA_PREFIXES:
+    stripped = text.lstrip()
+    if text and (text[0] in _FORMULA_PREFIXES or (stripped and stripped[0] in _FORMULA_PREFIXES)):
         return "'" + text
     return text
 
@@ -61,7 +63,8 @@ def dataframe_to_excel_bytes(
     """Serialize query results to an in-memory .xlsx workbook with formula protection."""
     wb = Workbook()
     ws = wb.active
-    ws.title = _ILLEGAL_XML_RE.sub("", sheet_name)[:31] or "Results"
+    clean_sheet = _INVALID_SHEET_CHARS_RE.sub("_", _ILLEGAL_XML_RE.sub("", sheet_name or "")).strip("'")
+    ws.title = clean_sheet[:31].strip() or "Results"
 
     header_font = Font(bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="18181B", end_color="18181B", fill_type="solid")
@@ -105,10 +108,22 @@ def dataframe_to_excel_bytes(
     return out.getvalue()
 
 
+_PDF_UNICODE_MAP = str.maketrans({
+    "₹": "Rs.",
+    "€": "EUR",
+    "£": "GBP",
+    "¥": "JPY",
+    "—": "--",
+    "’": "'",
+    "“": '"',
+    "”": '"',
+})
+
+
 def _pdf_safe(value: Any) -> str:
     """Convert any cell/SQL value into a Latin-1 safe string for core PDF fonts."""
     text = "" if value is None else str(value)
-    return text.encode("latin-1", "replace").decode("latin-1")
+    return text.translate(_PDF_UNICODE_MAP).encode("latin-1", "replace").decode("latin-1")
 
 
 def dataframe_to_pdf_bytes(

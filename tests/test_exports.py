@@ -92,6 +92,40 @@ class ExportAndChartTests(unittest.TestCase):
             )
         self.assertIn("corrupt", str(ctx.exception).lower())
 
+    def test_sanitize_export_cell_handles_newlines_and_leading_whitespace(self):
+        self.assertEqual(sanitize_export_cell("\n=1+1"), "'\n=1+1")
+        self.assertEqual(sanitize_export_cell("\r=1+1"), "'\r=1+1")
+        self.assertEqual(sanitize_export_cell(" =1+1"), "' =1+1")
+        self.assertEqual(sanitize_export_cell("   +SUM(A1)"), "'   +SUM(A1)")
+        self.assertEqual(sanitize_export_cell("  -10"), "'  -10")
+        self.assertEqual(sanitize_export_cell("  @cmd"), "'  @cmd")
+        self.assertEqual(sanitize_export_cell("   "), "   ")
+
+    def test_dataframe_to_excel_bytes_sanitizes_sheet_name(self):
+        xlsx = dataframe_to_excel_bytes(
+            ["a"],
+            [{"a": 1}],
+            sheet_name="Q1/Sales: [West]*?\\ExtraLongSheetName12345",
+        )
+        wb = load_workbook(io.BytesIO(xlsx))
+        title = wb.sheetnames[0]
+        self.assertLessEqual(len(title), 31)
+        for ch in r'\/*?:[]':
+            self.assertNotIn(ch, title)
+
+    def test_pdf_safe_maps_common_currency_and_punctuation_unicode(self):
+        from services.export_service import _pdf_safe
+
+        out = _pdf_safe("₹100 €20 £30 ¥40 — ‘hi’ “bye”")
+        self.assertIn("Rs.100", out)
+        self.assertIn("EUR20", out)
+        self.assertIn("GBP30", out)
+        self.assertIn("JPY40", out)
+        self.assertIn("--", out)
+        self.assertIn("'", out)
+        self.assertIn('"bye"', out)
+        self.assertNotIn("?100", out)
+
 
 if __name__ == "__main__":
     unittest.main()
