@@ -400,6 +400,8 @@ def join_tenant_with_invite(
     )
     if existing_member:
         if str(inv.get("used_by") or "") == str(user_id):
+            if not bool(existing_member[0].get("is_active", True)):
+                raise TenantServiceError("Your membership in this company has been disabled.")
             mem_role_rows = (
                 client.table("tenant_roles")
                 .select("*")
@@ -450,6 +452,8 @@ def join_tenant_with_invite(
                 or []
             )
             if verify_mem:
+                if not bool(verify_mem[0].get("is_active", True)):
+                    raise TenantServiceError("Your membership in this company has been disabled.")
                 return _build_ctx(role)
             raise TenantServiceError("You are already a member of this company.") from exc
         # Keep invite bound to user_id so same user can safely retry without another worker's claim being reset.
@@ -994,7 +998,16 @@ def update_member_role(
         raise TenantServiceError("Role not found in this company.")
     if not role_rows[0].get("is_admin"):
         _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
-    client.table("tenant_memberships").update({"role_id": role_id}).eq("tenant_id", tenant_id).eq("user_id", target_user_id).execute()
+    updated = (
+        client.table("tenant_memberships")
+        .update({"role_id": role_id})
+        .eq("tenant_id", tenant_id)
+        .eq("user_id", target_user_id)
+        .execute()
+        .data
+    )
+    if not updated:
+        raise TenantServiceError("Member not found in this company.")
     _audit_rbac_event(
         event_type="member_role_updated",
         tenant_id=tenant_id,
@@ -1017,7 +1030,16 @@ def toggle_member_active(
     client = create_service_client()
     if not is_active:
         _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
-    client.table("tenant_memberships").update({"is_active": bool(is_active)}).eq("tenant_id", tenant_id).eq("user_id", target_user_id).execute()
+    updated = (
+        client.table("tenant_memberships")
+        .update({"is_active": bool(is_active)})
+        .eq("tenant_id", tenant_id)
+        .eq("user_id", target_user_id)
+        .execute()
+        .data
+    )
+    if not updated:
+        raise TenantServiceError("Member not found in this company.")
     _audit_rbac_event(
         event_type="member_status_updated",
         tenant_id=tenant_id,

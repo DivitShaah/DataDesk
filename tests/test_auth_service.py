@@ -1,8 +1,14 @@
 import unittest
 from types import SimpleNamespace
 
+from unittest.mock import patch
+
 from services.auth_service import (
     AuthenticationError,
+    _SESSION_CACHE,
+    _SESSION_USER_KEYS,
+    _session_cache_key,
+    evict_user_sessions,
     login,
     logout,
     record_query_log,
@@ -274,6 +280,83 @@ class AuthServiceTests(unittest.TestCase):
         )
         self.assertEqual(len(self.svc.tables["query_logs"]), 1)
         self.assertNotIn("rows", self.svc.tables["query_logs"][0])
+
+    def test_session_cache_keys_refreshed_token_and_evicts_by_user(self):
+        _SESSION_CACHE.clear()
+        _SESSION_USER_KEYS.clear()
+        self.addCleanup(_SESSION_CACHE.clear)
+        self.addCleanup(_SESSION_USER_KEYS.clear)
+
+        self.svc.tables["user_profiles"].extend(
+            [
+                {
+                    "id": "uid-1",
+                    "email": "user1@example.com",
+                    "full_name": "User One",
+                    "role": "user",
+                    "is_active": True,
+                },
+                {
+                    "id": "uid-2",
+                    "email": "user2@example.com",
+                    "full_name": "User Two",
+                    "role": "user",
+                    "is_active": True,
+                },
+            ]
+        )
+        user1 = SimpleNamespace(
+            id="uid-1",
+            email="user1@example.com",
+            user_metadata={"full_name": "User One"},
+            email_confirmed_at="2026-12-15T00:00:00Z",
+        )
+        user2 = SimpleNamespace(
+            id="uid-2",
+            email="user2@example.com",
+            user_metadata={"full_name": "User Two"},
+            email_confirmed_at="2026-12-15T00:00:00Z",
+        )
+        self.auth.users_by_token["new-access-1"] = user1
+        self.auth.users_by_token["user2-access"] = user2
+        self.auth.next_refresh_session = SimpleNamespace(
+            access_token="new-access-1",
+            refresh_token="refresh-456",
+        )
+
+        def _fake_get_setting(name: str):
+            return {
+                "SUPABASE_URL": "https://example.supabase.co",
+                "SUPABASE_ANON_KEY": "anon-key",
+                "SUPABASE_SERVICE_ROLE_KEY": "service-key",
+            }.get(name, "")
+
+        def _fake_create_client(_url: str, key: str):
+            return self.anon if key == "anon-key" else self.svc
+
+        with patch("services.supabase_client.get_setting", side_effect=_fake_get_setting), patch(
+            "supabase.create_client", side_effect=_fake_create_client
+        ):
+            verified = verify_session("expired-access-1", refresh_token="refresh-123")
+            self.assertEqual(verified.access_token, "new-access-1")
+            self.assertNotIn(_session_cache_key("expired-access-1"), _SESSION_CACHE)
+            self.assertIn(_session_cache_key("new-access-1"), _SESSION_CACHE)
+
+            # Second user cached independently
+            verify_session("user2-access")
+            self.assertIn(_session_cache_key("user2-access"), _SESSION_CACHE)
+
+            # Evicting uid-1 clears only uid-1 sessions
+            evict_user_sessions("uid-1")
+            self.assertNotIn(_session_cache_key("new-access-1"), _SESSION_CACHE)
+            self.assertNotIn("uid-1", _SESSION_USER_KEYS)
+            self.assertIn(_session_cache_key("user2-access"), _SESSION_CACHE)
+
+            # Logout clears remaining user2 entry cleanly
+            u2_verified = verify_session("user2-access")
+            logout(u2_verified)
+            self.assertNotIn(_session_cache_key("user2-access"), _SESSION_CACHE)
+            self.assertNotIn("uid-2", _SESSION_USER_KEYS)
 
 
 if __name__ == "__main__":

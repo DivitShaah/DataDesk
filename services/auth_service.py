@@ -25,6 +25,7 @@ VALID_ROLES = frozenset({"user", "demo", "admin"})
 logger = logging.getLogger(__name__)
 _SESSION_CACHE_TTL_SECONDS = 15.0
 _SESSION_CACHE: dict[str, tuple[float, AuthenticatedUser]] = {}
+_SESSION_USER_KEYS: dict[str, set[str]] = {}
 _SESSION_CACHE_LOCK = threading.Lock()
 
 
@@ -37,7 +38,25 @@ def _evict_session_cache(token: str) -> None:
         return
     key = _session_cache_key(token)
     with _SESSION_CACHE_LOCK:
-        _SESSION_CACHE.pop(key, None)
+        entry = _SESSION_CACHE.pop(key, None)
+        if entry is not None:
+            uid = entry[1].user_id
+            keys = _SESSION_USER_KEYS.get(uid)
+            if keys is not None:
+                keys.discard(key)
+                if not keys:
+                    _SESSION_USER_KEYS.pop(uid, None)
+
+
+def evict_user_sessions(user_id: str) -> None:
+    """Evict all cached sessions for a user (e.g., on admin disable or role change)."""
+    if not user_id:
+        return
+    with _SESSION_CACHE_LOCK:
+        keys = _SESSION_USER_KEYS.pop(str(user_id), None)
+        if keys:
+            for key in keys:
+                _SESSION_CACHE.pop(key, None)
 
 
 class AuthenticationError(Exception):
@@ -438,10 +457,25 @@ def verify_session(
         refresh_token=current_refresh,
     )
     if use_cache:
+        store_key = _session_cache_key(current_access)
         with _SESSION_CACHE_LOCK:
             if len(_SESSION_CACHE) > 512:
                 _SESSION_CACHE.clear()
-            _SESSION_CACHE[cache_key] = (time.monotonic() + _SESSION_CACHE_TTL_SECONDS, user_obj_out)
+                _SESSION_USER_KEYS.clear()
+            if store_key != cache_key:
+                # Drop any stale entry under the replaced/expired input token hash.
+                old_entry = _SESSION_CACHE.pop(cache_key, None)
+                if old_entry is not None:
+                    old_keys = _SESSION_USER_KEYS.get(old_entry[1].user_id)
+                    if old_keys is not None:
+                        old_keys.discard(cache_key)
+                        if not old_keys:
+                            _SESSION_USER_KEYS.pop(old_entry[1].user_id, None)
+            _SESSION_CACHE[store_key] = (
+                time.monotonic() + _SESSION_CACHE_TTL_SECONDS,
+                user_obj_out,
+            )
+            _SESSION_USER_KEYS.setdefault(user_obj_out.user_id, set()).add(store_key)
     return user_obj_out
 
 

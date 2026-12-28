@@ -8,6 +8,7 @@ from typing import Any
 from services.auth_service import (
     VALID_ROLES,
     AuthenticatedUser,
+    evict_user_sessions,
     verify_session,
     write_audit_log,
 )
@@ -17,6 +18,16 @@ from services.supabase_client import create_anon_client, create_service_client
 
 class AdminAuthorizationError(PermissionError):
     """Raised when a non-admin or unauthenticated actor requests admin operations."""
+
+
+class AdminServiceError(ValueError):
+    """Raised for invalid or missing target admin operations (maps to HTTP 400)."""
+
+
+def _exact_count(query: Any, fallback: int) -> int:
+    resp = query.execute()
+    count = getattr(resp, "count", None)
+    return int(count) if isinstance(count, int) else fallback
 
 
 def require_verified_admin(
@@ -56,7 +67,7 @@ def get_admin_overview(
 
     users_resp = (
         svc.table("user_profiles")
-        .select("id, email, full_name, role, is_active, created_at, last_login_at")
+        .select("id, email, full_name, role, is_active, created_at, last_login_at", count="exact")
         .order("created_at", desc=True)
         .limit(200)
         .execute()
@@ -66,7 +77,8 @@ def get_admin_overview(
     conns_resp = (
         svc.table("user_connections")
         .select(
-            "id, user_id, name, provider, host, port, sslmode, last_status, last_tested_at, created_at"
+            "id, user_id, name, provider, host, port, sslmode, last_status, last_tested_at, created_at",
+            count="exact",
         )
         .order("created_at", desc=True)
         .limit(200)
@@ -101,7 +113,8 @@ def get_admin_overview(
     queries_resp = (
         svc.table("query_logs")
         .select(
-            "id, user_id, workspace_type, status, row_count, error_code, question_preview, generated_sql, created_at"
+            "id, user_id, workspace_type, status, row_count, error_code, question_preview, generated_sql, created_at",
+            count="exact",
         )
         .order("created_at", desc=True)
         .limit(200)
@@ -109,16 +122,41 @@ def get_admin_overview(
     )
     query_logs = getattr(queries_resp, "data", None) or []
 
+    total_users_count = getattr(users_resp, "count", None)
+    connected_dbs_count = getattr(conns_resp, "count", None)
+    total_queries_count = getattr(queries_resp, "count", None)
+
     metrics = {
-        "total_users": len(users),
-        "active_users": sum(1 for u in users if u.get("is_active")),
-        "demo_accounts": sum(1 for u in users if u.get("role") == "demo"),
-        "admin_accounts": sum(1 for u in users if u.get("role") == "admin"),
-        "connected_databases": len(connections),
-        "healthy_databases": sum(1 for c in connections if c.get("last_status") == "ok"),
-        "total_queries_logged": len(query_logs),
-        "failed_or_blocked_queries": sum(
-            1 for q in query_logs if q.get("status") in ("sql_error", "api_error", "blocked")
+        "total_users": int(total_users_count) if isinstance(total_users_count, int) else len(users),
+        "active_users": _exact_count(
+            svc.table("user_profiles").select("id", count="exact", head=True).eq("is_active", True),
+            sum(1 for u in users if u.get("is_active")),
+        ),
+        "demo_accounts": _exact_count(
+            svc.table("user_profiles").select("id", count="exact", head=True).eq("role", "demo"),
+            sum(1 for u in users if u.get("role") == "demo"),
+        ),
+        "admin_accounts": _exact_count(
+            svc.table("user_profiles").select("id", count="exact", head=True).eq("role", "admin"),
+            sum(1 for u in users if u.get("role") == "admin"),
+        ),
+        "connected_databases": int(connected_dbs_count)
+        if isinstance(connected_dbs_count, int)
+        else len(connections),
+        "healthy_databases": _exact_count(
+            svc.table("user_connections")
+            .select("id", count="exact", head=True)
+            .eq("last_status", "ok"),
+            sum(1 for c in connections if c.get("last_status") == "ok"),
+        ),
+        "total_queries_logged": int(total_queries_count)
+        if isinstance(total_queries_count, int)
+        else len(query_logs),
+        "failed_or_blocked_queries": _exact_count(
+            svc.table("query_logs")
+            .select("id", count="exact", head=True)
+            .in_("status", ["sql_error", "api_error", "blocked"]),
+            sum(1 for q in query_logs if q.get("status") in ("sql_error", "api_error", "blocked")),
         ),
     }
 
@@ -150,9 +188,17 @@ def admin_set_user_active(
         raise ValueError("Administrators cannot deactivate their own active account.")
 
     svc = service_client_factory()
-    svc.table("user_profiles").update({"is_active": bool(is_active)}).eq(
-        "id", target_user_id
-    ).execute()
+    resp = (
+        svc.table("user_profiles")
+        .update({"is_active": bool(is_active)})
+        .eq("id", target_user_id)
+        .execute()
+    )
+    updated_rows = getattr(resp, "data", None) or []
+    if not updated_rows:
+        raise AdminServiceError("User not found.")
+
+    evict_user_sessions(target_user_id)
 
     write_audit_log(
         event_type="admin_status_updated",
@@ -186,9 +232,17 @@ def admin_set_user_role(
         raise ValueError("Administrators cannot remove their own admin role.")
 
     svc = service_client_factory()
-    svc.table("user_profiles").update({"role": new_role}).eq(
-        "id", target_user_id
-    ).execute()
+    resp = (
+        svc.table("user_profiles")
+        .update({"role": new_role})
+        .eq("id", target_user_id)
+        .execute()
+    )
+    updated_rows = getattr(resp, "data", None) or []
+    if not updated_rows:
+        raise AdminServiceError("User not found.")
+
+    evict_user_sessions(target_user_id)
 
     write_audit_log(
         event_type="admin_role_updated",

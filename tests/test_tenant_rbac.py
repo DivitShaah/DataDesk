@@ -892,6 +892,120 @@ class MultiTenantRbacTests(unittest.TestCase):
             )
             self.assertEqual(res.status_code, 401)
 
+    def test_join_tenant_with_invite_rejects_disabled_member(self):
+        from services.tenant_service import join_tenant_with_invite
+
+        class _Query:
+            def __init__(self, table_name):
+                self.table_name = table_name
+
+            def select(self, *_a):
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self.table_name == "tenant_invites":
+                    return type(
+                        "R",
+                        (),
+                        {
+                            "data": [
+                                {
+                                    "id": "inv-1",
+                                    "tenant_id": "t-acme",
+                                    "role_id": "r-sales",
+                                    "invite_code": "NL2-USED",
+                                    "used_at": "2026-12-01T00:00:00+00:00",
+                                    "used_by": "u-disabled",
+                                    "expires_at": "2099-01-01T00:00:00+00:00",
+                                    "email": "",
+                                }
+                            ]
+                        },
+                    )()
+                if self.table_name == "tenant_roles":
+                    return type("R", (), {"data": [{"id": "r-sales", "name": "Sales", "is_admin": False}]})()
+                if self.table_name == "tenant_memberships":
+                    return type(
+                        "R",
+                        (),
+                        {"data": [{"tenant_id": "t-acme", "user_id": "u-disabled", "role_id": "r-sales", "is_active": False}]},
+                    )()
+                return type("R", (), {"data": []})()
+
+        class _Client:
+            def table(self, name):
+                return _Query(name)
+
+        with patch("services.tenant_service.create_service_client", return_value=_Client()), patch(
+            "services.tenant_service.get_tenant_by_slug",
+            return_value={"id": "t-acme", "name": "Acme", "slug": "acme", "is_active": True},
+        ):
+            with self.assertRaisesRegex(TenantServiceError, "disabled"):
+                join_tenant_with_invite(
+                    user_id="u-disabled",
+                    email="disabled@acme.com",
+                    company_slug="acme",
+                    invite_code="NL2-USED",
+                )
+
+    def test_update_member_role_and_toggle_active_reject_missing_member(self):
+        from services.tenant_service import toggle_member_active, update_member_role
+
+        class _MissingMemberQuery:
+            def __init__(self, table_name):
+                self.table_name = table_name
+                self._op = None
+
+            def select(self, *_a):
+                self._op = "select"
+                return self
+
+            def update(self, *_a):
+                self._op = "update"
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self._op == "update":
+                    return type("R", (), {"data": []})()
+                if self.table_name == "tenant_roles":
+                    return type("R", (), {"data": [{"id": "r-sales", "is_admin": False}]})()
+                return type("R", (), {"data": []})()
+
+        class _MissingMemberClient:
+            def table(self, name):
+                return _MissingMemberQuery(name)
+
+        with patch("services.tenant_service.create_service_client", return_value=_MissingMemberClient()), patch(
+            "services.tenant_service._audit_rbac_event"
+        ) as mock_audit:
+            with self.assertRaisesRegex(TenantServiceError, "not found"):
+                update_member_role(
+                    tenant_id="t-acme",
+                    target_user_id="u-foreign",
+                    role_id="r-sales",
+                    actor_user_id="u-admin",
+                )
+            with self.assertRaisesRegex(TenantServiceError, "not found"):
+                toggle_member_active(
+                    tenant_id="t-acme",
+                    target_user_id="u-foreign",
+                    is_active=False,
+                    actor_user_id="u-admin",
+                )
+            mock_audit.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

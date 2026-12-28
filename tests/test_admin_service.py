@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from services.admin_service import (
     AdminAuthorizationError,
+    AdminServiceError,
     admin_set_user_active,
     admin_set_user_role,
     get_admin_overview,
@@ -17,9 +18,15 @@ class _FakeTableQuery:
         self._op = None
         self._payload = None
         self._filters: list[tuple[str, object]] = []
+        self._in_filters: list[tuple[str, set[object]]] = []
+        self._limit: int | None = None
+        self._count: str | None = None
+        self._head: bool = False
 
-    def select(self, *_args):
+    def select(self, *_args, count=None, head=False):
         self._op = "select"
+        self._count = count
+        self._head = bool(head)
         return self
 
     def insert(self, payload):
@@ -36,22 +43,43 @@ class _FakeTableQuery:
         self._filters.append((col, val))
         return self
 
+    def in_(self, col, vals):
+        self._in_filters.append((col, set(vals)))
+        return self
+
     def order(self, *_args, **_kwargs):
         return self
 
-    def limit(self, *_args):
+    def limit(self, n):
+        self._limit = int(n)
         return self
+
+    def _match(self):
+        return [
+            r
+            for r in self._rows
+            if all(r.get(k) == v for k, v in self._filters)
+            and all(r.get(k) in vals for k, vals in self._in_filters)
+        ]
 
     def execute(self):
         if self._op == "insert":
             self._rows.append(self._payload)
-            return SimpleNamespace(data=[self._payload])
+            return SimpleNamespace(data=[self._payload], count=1)
         if self._op == "update":
+            updated = []
             for r in self._rows:
                 if all(r.get(k) == v for k, v in self._filters):
                     r.update(self._payload)
-            return SimpleNamespace(data=self._rows)
-        return SimpleNamespace(data=list(self._rows))
+                    updated.append(r)
+            return SimpleNamespace(data=updated, count=len(updated))
+        matched = self._match()
+        exact_count = len(matched) if self._count == "exact" else None
+        if self._head:
+            return SimpleNamespace(data=[], count=exact_count)
+        if self._limit is not None:
+            matched = matched[: self._limit]
+        return SimpleNamespace(data=matched, count=exact_count)
 
 
 class _FakeAdminSvc:
@@ -207,6 +235,103 @@ class AdminServiceTests(unittest.TestCase):
         event_types = [e["event_type"] for e in self.svc.tables["auth_audit_logs"]]
         self.assertIn("admin_role_updated", event_types)
         self.assertIn("admin_status_updated", event_types)
+
+    def test_admin_updates_evict_sessions_and_reject_missing_user(self):
+        with patch("services.admin_service.verify_session", return_value=self.admin_user), patch(
+            "services.admin_service.evict_user_sessions"
+        ) as mock_evict:
+            initial_audits = len(self.svc.tables["auth_audit_logs"])
+            with self.assertRaises(AdminServiceError):
+                admin_set_user_active(
+                    "admin-tok",
+                    "missing-id",
+                    False,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaises(AdminServiceError):
+                admin_set_user_role(
+                    "admin-tok",
+                    "missing-id",
+                    "admin",
+                    service_client_factory=lambda: self.svc,
+                )
+            mock_evict.assert_not_called()
+            self.assertEqual(len(self.svc.tables["auth_audit_logs"]), initial_audits)
+
+            admin_set_user_role(
+                "admin-tok",
+                "user-1",
+                "demo",
+                service_client_factory=lambda: self.svc,
+            )
+            admin_set_user_active(
+                "admin-tok",
+                "user-1",
+                False,
+                service_client_factory=lambda: self.svc,
+            )
+            self.assertEqual(mock_evict.call_count, 2)
+            mock_evict.assert_any_call("user-1")
+
+    def test_admin_overview_uses_exact_counts_beyond_200_limit(self):
+        self.svc.tables["user_profiles"] = [
+            {
+                "id": f"u-{i}",
+                "email": f"u{i}@example.com",
+                "full_name": f"User {i}",
+                "role": "demo" if i < 15 else ("admin" if i < 20 else "user"),
+                "is_active": i < 210,
+                "created_at": "2026-12-15T00:00:00Z",
+                "last_login_at": None,
+            }
+            for i in range(250)
+        ]
+        self.svc.tables["user_connections"] = [
+            {
+                "id": f"c-{i}",
+                "user_id": "u-0",
+                "name": f"DB {i}",
+                "provider": "postgresql",
+                "host": "db.secret.com",
+                "port": 5432,
+                "sslmode": "require",
+                "last_status": "ok" if i < 180 else "error",
+                "last_tested_at": None,
+                "created_at": "2026-12-15T00:00:00Z",
+            }
+            for i in range(210)
+        ]
+        self.svc.tables["query_logs"] = [
+            {
+                "id": i,
+                "user_id": "u-0",
+                "workspace_type": "customer_postgres",
+                "status": "blocked" if i < 120 else "ok",
+                "row_count": 0,
+                "error_code": "",
+                "question_preview": "q",
+                "generated_sql": "SELECT 1",
+                "created_at": "2026-12-15T00:00:00Z",
+            }
+            for i in range(230)
+        ]
+        with patch("services.admin_service.verify_session", return_value=self.admin_user):
+            overview = get_admin_overview(
+                "admin-tok",
+                anon_client_factory=lambda: None,
+                service_client_factory=lambda: self.svc,
+            )
+        self.assertEqual(len(overview["users"]), 200)
+        self.assertEqual(len(overview["connections"]), 200)
+        self.assertEqual(len(overview["query_logs"]), 200)
+        self.assertEqual(overview["metrics"]["total_users"], 250)
+        self.assertEqual(overview["metrics"]["active_users"], 210)
+        self.assertEqual(overview["metrics"]["demo_accounts"], 15)
+        self.assertEqual(overview["metrics"]["admin_accounts"], 5)
+        self.assertEqual(overview["metrics"]["connected_databases"], 210)
+        self.assertEqual(overview["metrics"]["healthy_databases"], 180)
+        self.assertEqual(overview["metrics"]["total_queries_logged"], 230)
+        self.assertEqual(overview["metrics"]["failed_or_blocked_queries"], 120)
 
 
 if __name__ == "__main__":
