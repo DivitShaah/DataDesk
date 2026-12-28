@@ -252,7 +252,7 @@ class ConnectorsTests(unittest.TestCase):
             self.assertEqual(df_tu.iloc[0]["id"], 7)
 
         # Cloudflare D1
-        with patch("urllib.request.urlopen", return_value=_FakeHTTP({"result": [{"results": [{"id": 9}]}]})):
+        with patch("services.connectors._pinned_http_post_json", return_value={"result": [{"results": [{"id": 9}]}]}):
             df_d1 = execute_connector_readonly_query(
                 provider="cloudflare_d1", host="api.cloudflare.com", port=443, dbname="db-uuid",
                 db_user="-", password="tok", sslmode="require", extra={"account_id": "acct123"},
@@ -271,7 +271,7 @@ class ConnectorsTests(unittest.TestCase):
 
         # BigQuery (2-part dataset.table)
         with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
-             patch("urllib.request.urlopen", return_value=_FakeHTTP({"schema": {"fields": [{"name": "cnt"}]}, "rows": [{"f": [{"v": "10"}]}]})):
+             patch("services.connectors._pinned_http_post_json", return_value={"schema": {"fields": [{"name": "cnt"}]}, "rows": [{"f": [{"v": "10"}]}]}):
             df_bq = execute_connector_readonly_query(
                 provider="bigquery", host="bigquery.googleapis.com", port=443, dbname="my-proj",
                 db_user="-", password="{}", sslmode="require", extra={"schema_name": "analytics"},
@@ -586,7 +586,7 @@ class ConnectorsTests(unittest.TestCase):
                 _turso_query("libsql://db.turso.io", "tok", "SELECT * FROM missing")
 
         # Cloudflare D1 success: false / errors
-        with patch("urllib.request.urlopen", return_value=_FakeHTTP({"success": False, "errors": [{"message": "D1 auth failed"}]})):
+        with patch("services.connectors._pinned_http_post_json", return_value={"success": False, "errors": [{"message": "D1 auth failed"}]}):
             with self.assertRaisesRegex(ConnectorError, "D1 auth failed"):
                 _cloudflare_d1_query("acct", "db", "tok", "SELECT 1")
 
@@ -598,12 +598,12 @@ class ConnectorsTests(unittest.TestCase):
 
         # BigQuery errors and jobComplete: false
         with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
-             patch("urllib.request.urlopen", return_value=_FakeHTTP({"errors": [{"message": "Table not found"}]})):
+             patch("services.connectors._pinned_http_post_json", return_value={"errors": [{"message": "Table not found"}]}):
             with self.assertRaisesRegex(ConnectorError, "Table not found"):
                 _bigquery_query("proj", "{}", "SELECT 1")
 
         with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
-             patch("urllib.request.urlopen", return_value=_FakeHTTP({"jobComplete": False})):
+             patch("services.connectors._pinned_http_post_json", return_value={"jobComplete": False}):
             with self.assertRaisesRegex(ConnectorError, "did not complete"):
                 _bigquery_query("proj", "{}", "SELECT 1")
 
@@ -669,6 +669,83 @@ class ConnectorsTests(unittest.TestCase):
         for call in mock_connect.call_args_list:
             self.assertEqual(call.args[0], expected_uri)
         self.assertTrue(mock_connect.call_args_list[2].kwargs.get("read_only"))
+
+    def test_apply_max_rows_limit_enforces_cap_on_percent_with_ties_and_limit_by(self) -> None:
+        import sqlglot
+        from services.connectors import _apply_max_rows_limit
+
+        cases = [
+            ("tsql", "SELECT TOP 5 PERCENT id FROM orders", "SELECT TOP 100 id FROM orders"),
+            ("tsql", "SELECT TOP 5 WITH TIES id FROM orders ORDER BY id", "SELECT TOP 100 id FROM orders ORDER BY id"),
+            ("oracle", "SELECT id FROM orders ORDER BY id FETCH FIRST 5 PERCENT ROWS ONLY", "SELECT id FROM orders ORDER BY id FETCH FIRST 100 ROWS ONLY"),
+            ("oracle", "SELECT id FROM orders ORDER BY id FETCH FIRST 5 ROWS WITH TIES", "SELECT id FROM orders ORDER BY id FETCH FIRST 100 ROWS ONLY"),
+            ("clickhouse", "SELECT id, cat FROM orders LIMIT 5 BY cat", "SELECT id, cat FROM orders LIMIT 100"),
+        ]
+        for dialect, sql, expected in cases:
+            with self.subTest(dialect=dialect, sql=sql):
+                ast = sqlglot.parse_one(sql, read=dialect)
+                limited = _apply_max_rows_limit(ast, 100)
+                self.assertEqual(limited.sql(dialect=dialect), expected)
+
+    def test_cloudflare_d1_and_bigquery_use_pinned_http_post_json(self) -> None:
+        from services.connectors import ConnectorError, _bigquery_query, _cloudflare_d1_query
+
+        with patch("services.connectors._pinned_http_post_json", side_effect=ConnectorError("redirects blocked")) as mock_post, \
+             patch("urllib.request.urlopen") as mock_urlopen:
+            with self.assertRaisesRegex(ConnectorError, "redirects blocked"):
+                _cloudflare_d1_query("acct", "db", "tok", "SELECT 1")
+            mock_post.assert_called_once()
+            mock_urlopen.assert_not_called()
+
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
+             patch("services.connectors._pinned_http_post_json", side_effect=ConnectorError("redirects blocked")) as mock_post, \
+             patch("urllib.request.urlopen") as mock_urlopen:
+            with self.assertRaisesRegex(ConnectorError, "redirects blocked"):
+                _bigquery_query("proj", "{}", "SELECT 1")
+            mock_post.assert_called_once()
+            mock_urlopen.assert_not_called()
+
+    def test_bigquery_discover_schema_rejects_path_traversal_and_quotes_safely(self) -> None:
+        from services.connectors import ConnectorError, discover_connector_schema
+
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
+             patch("services.connectors._bigquery_rest_get") as mock_get:
+            for bad_proj in ("../evil", "proj/other", "proj\\other"):
+                with self.subTest(bad_proj=bad_proj):
+                    with self.assertRaisesRegex(ConnectorError, "Invalid BigQuery project ID"):
+                        discover_connector_schema(provider="bigquery", dbname=bad_proj, password="{}")
+            for bad_ds in ("../secret", "ds/sub", "ds\\sub"):
+                with self.subTest(bad_ds=bad_ds):
+                    with self.assertRaisesRegex(ConnectorError, "Invalid BigQuery dataset ID"):
+                        discover_connector_schema(
+                            provider="bigquery",
+                            dbname="my-proj",
+                            password="{}",
+                            extra={"schema_name": bad_ds},
+                        )
+            mock_get.assert_not_called()
+
+        # Unsafe dataset/table IDs returned by the API are also rejected.
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
+             patch("services.connectors._bigquery_rest_get", return_value={"datasets": [{"datasetReference": {"datasetId": "../bad"}}]}):
+            with self.assertRaisesRegex(ConnectorError, "Invalid BigQuery dataset ID"):
+                discover_connector_schema(provider="bigquery", dbname="my-proj", password="{}")
+
+        called_urls: list[str] = []
+
+        def _fake_get(_tok: str, url: str) -> dict:
+            called_urls.append(url)
+            if "/datasets/" not in url:
+                return {"datasets": [{"datasetReference": {"datasetId": "my ds"}}]}
+            if url.endswith("/tables?maxResults=50"):
+                return {"tables": [{"tableReference": {"tableId": "t 1"}}]}
+            return {"schema": {"fields": [{"name": "id", "type": "INTEGER"}]}}
+
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
+             patch("services.connectors._bigquery_rest_get", side_effect=_fake_get):
+            schema = discover_connector_schema(provider="bigquery", dbname="my-proj", password="{}")
+        self.assertIn("my ds.t 1", schema)
+        self.assertTrue(any("/datasets/my%20ds/tables/t%201" in u for u in called_urls))
 
 
 if __name__ == "__main__":

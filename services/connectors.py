@@ -769,14 +769,12 @@ def _cloudflare_d1_query(account_id: str, db_id: str, api_token: str, sql: str) 
     if not clean_acct or not clean_db:
         raise ValueError("Cloudflare Account ID and Database ID are required.")
     url = f"https://api.cloudflare.com/client/v4/accounts/{clean_acct}/d1/database/{clean_db}/query"
-    req = urllib.request.Request(
+    payload = _pinned_http_post_json(
         url,
-        data=json.dumps({"sql": sql}).encode("utf-8"),
-        method="POST",
+        body=json.dumps({"sql": sql}).encode("utf-8"),
         headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
+        timeout=12,
     )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
     if payload.get("success") is False or payload.get("errors"):
         errors = payload.get("errors") or []
         first_err = errors[0] if errors and isinstance(errors[0], dict) else {}
@@ -864,14 +862,12 @@ def _bigquery_query(project_id: str, sa_json_str: str, sql: str) -> tuple[list[s
     clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", project_id or "")
     url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/queries"
     body = json.dumps({"query": sql, "useLegacySql": False, "timeoutMs": 15000}).encode("utf-8")
-    req = urllib.request.Request(
+    payload = _pinned_http_post_json(
         url,
-        data=body,
-        method="POST",
+        body=body,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        timeout=20,
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
     if payload.get("errors"):
         errors = payload.get("errors") or []
         first_err = errors[0] if errors and isinstance(errors[0], dict) else {}
@@ -1109,9 +1105,14 @@ def discover_connector_schema(
 
     elif provider == "bigquery":
         token = _bigquery_access_token(password)
-        clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", dbname or "")
+        raw_proj = str(dbname or "")
+        if ".." in raw_proj or "/" in raw_proj or "\\" in raw_proj:
+            raise ConnectorError("Invalid BigQuery project ID.")
+        clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", raw_proj)
         ds_filter = str(extra.get("schema_name") or "").strip()
         if ds_filter:
+            if ".." in ds_filter or "/" in ds_filter or "\\" in ds_filter:
+                raise ConnectorError("Invalid BigQuery dataset ID.")
             ds_names = [ds_filter]
         else:
             ds_payload = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets?maxResults=25")
@@ -1119,12 +1120,18 @@ def discover_connector_schema(
         for dname in ds_names:
             if not dname:
                 continue
-            tbls_payload = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets/{urllib.parse.quote(dname)}/tables?maxResults=50")
+            if ".." in dname or "/" in dname or "\\" in dname:
+                raise ConnectorError("Invalid BigQuery dataset ID.")
+            quoted_dname = urllib.parse.quote(dname, safe="")
+            tbls_payload = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets/{quoted_dname}/tables?maxResults=50")
             for t in tbls_payload.get("tables", []):
                 tid = str((t.get("tableReference") or {}).get("tableId") or "")
                 if not tid:
                     continue
-                tmeta = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets/{urllib.parse.quote(dname)}/tables/{urllib.parse.quote(tid)}")
+                if ".." in tid or "/" in tid or "\\" in tid:
+                    raise ConnectorError("Invalid BigQuery table ID.")
+                quoted_tid = urllib.parse.quote(tid, safe="")
+                tmeta = _bigquery_rest_get(token, f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/datasets/{quoted_dname}/tables/{quoted_tid}")
                 fields = (tmeta.get("schema") or {}).get("fields", [])
                 schema[f"{dname}.{tid}"] = [{"column": str(f.get("name") or ""), "type": str(f.get("type") or "STRING")} for f in fields]
 
@@ -1174,14 +1181,21 @@ def _apply_max_rows_limit(ast: Any, max_rows: int) -> Any:
         return ast
     existing = getattr(ast, "args", {}).get("limit") if hasattr(ast, "args") else None
     if existing is not None:
-        # sqlglot uses Limit.expression for LIMIT/TOP and Fetch.count for FETCH FIRST.
-        limit_node = existing.args.get("expression") or existing.args.get("count")
-        if limit_node is not None and getattr(limit_node, "is_number", False):
-            try:
-                if int(limit_node.this) <= cap:
-                    return ast
-            except (TypeError, ValueError):
-                pass
+        # Enforce cap if PERCENT, WITH TIES, or ClickHouse LIMIT n BY col is used.
+        limit_opts = existing.args.get("limit_options")
+        has_modifiers = bool(
+            (limit_opts and (limit_opts.args.get("percent") or limit_opts.args.get("with_ties")))
+            or existing.args.get("expressions")
+        )
+        if not has_modifiers:
+            # sqlglot uses Limit.expression for LIMIT/TOP and Fetch.count for FETCH FIRST.
+            limit_node = existing.args.get("expression") or existing.args.get("count")
+            if limit_node is not None and getattr(limit_node, "is_number", False):
+                try:
+                    if int(limit_node.this) <= cap:
+                        return ast
+                except (TypeError, ValueError):
+                    pass
     return ast.limit(cap)
 
 

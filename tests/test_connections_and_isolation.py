@@ -379,6 +379,45 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
         self.assertTrue(dialect_text.startswith("clickhouse tables and columns available to query:"))
         self.assertNotIn("PostgreSQL", dialect_text)
 
+    def test_two_admins_same_tenant_update_existing_name_instead_of_duplicating(self):
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            first = save_user_connection(
+                user_id="admin-a",
+                user_email="admin-a@example.com",
+                name="Shared Analytics",
+                provider="postgresql",
+                host="db.tenant.example",
+                port=5432,
+                dbname="analytics",
+                db_user="ro_user",
+                password="pw-1",
+                discover_schema=False,
+                tenant_id="tenant-t",
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+            second = save_user_connection(
+                user_id="admin-b",
+                user_email="admin-b@example.com",
+                name="Shared Analytics",
+                provider="postgresql",
+                host="db.tenant.example",
+                port=5432,
+                dbname="analytics",
+                db_user="ro_user",
+                password="pw-2",
+                discover_schema=False,
+                tenant_id="tenant-t",
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+        self.assertEqual(first.id, second.id)
+        self.assertEqual(len(self.svc.connections), 1)
+        self.assertEqual(self.svc.audits[-1]["event_type"], "connection_updated")
+
 
 if __name__ == "__main__":
     unittest.main()

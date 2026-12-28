@@ -543,14 +543,9 @@ def save_user_connection(
     client = service_client_factory()
     existing_rows: list[dict[str, Any]] = []
     try:
-        existing_res = (
-            client.table("user_connections")
-            .select("id,tenant_id")
-            .eq("user_id", user_id)
-            .eq("name", validated["name"])
-            .limit(1)
-            .execute()
-        )
+        dup_query = client.table("user_connections").select("id,tenant_id")
+        dup_query = dup_query.eq("tenant_id", tenant_id) if tenant_id else dup_query.eq("user_id", user_id)
+        existing_res = dup_query.eq("name", validated["name"]).limit(1).execute()
         existing_rows = getattr(existing_res, "data", None) or []
     except AttributeError:
         existing_rows = []
@@ -563,13 +558,9 @@ def save_user_connection(
             )
         conn_id = str(existing["id"])
         try:
-            response = (
-                client.table("user_connections")
-                .update(payload)
-                .eq("id", conn_id)
-                .eq("user_id", user_id)
-                .execute()
-            )
+            update_query = client.table("user_connections").update(payload).eq("id", conn_id)
+            update_query = update_query.eq("tenant_id", tenant_id) if tenant_id else update_query.eq("user_id", user_id)
+            response = update_query.execute()
         except Exception as exc:
             logger.warning("Failed updating connection %s (%s): %s", conn_id, validated["provider"], exc.__class__.__name__)
             _raise_safe_db_save_error(exc, name=validated["name"], provider=validated["provider"])
