@@ -212,6 +212,66 @@ class ConnectorsTests(unittest.TestCase):
         for mode in ALLOWED_SSLMODES:
             self.assertIn(f"'{mode}'", sql_text)
 
+    def test_save_user_connection_validates_payload_for_all_remote_connectors(self) -> None:
+        from services.connectors import CONNECTOR_CATALOG
+        from services.connection_service import ALLOWED_SSLMODES, save_user_connection
+        from cryptography.fernet import Fernet
+
+        fernet_key = Fernet.generate_key().decode("ascii")
+        sql_text = Path("migrations/012_expand_user_connections_providers.sql").read_text(encoding="utf-8")
+
+        class _FakeTable:
+            def __init__(self) -> None:
+                self.inserted: dict | None = None
+
+            def insert(self, payload: dict):
+                self.inserted = payload
+                return self
+
+            def execute(self):
+                row = dict(self.inserted or {})
+                row["id"] = "conn-1"
+                return type("Resp", (), {"data": [row]})()
+
+        class _FakeSvc:
+            def __init__(self) -> None:
+                self.tbl = _FakeTable()
+
+            def table(self, name: str):
+                assert name == "user_connections"
+                return self.tbl
+
+        with patch("services.connection_service.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
+             patch("services.connection_service.write_audit_log"):
+            for item in CONNECTOR_CATALOG:
+                if item.get("kind") != "remote":
+                    continue
+                pid = item["id"]
+                fake_svc = _FakeSvc()
+                summary = save_user_connection(
+                    user_id="user-1",
+                    user_email="u@example.com",
+                    name=f"Test {pid}",
+                    provider=pid,
+                    host="db.example.com",
+                    port=item.get("default_port") or 5432,
+                    dbname="appdb",
+                    db_user="" if pid in ("bigquery", "databricks", "duckdb", "turso", "cloudflare_d1") else "readonly",
+                    password="secret-token-or-pw",
+                    sslmode="require",
+                    extra={"account_id": "acc1"} if pid == "cloudflare_d1" else {},
+                    discover_schema=False,
+                    encryption_key=fernet_key,
+                    service_client_factory=lambda s=fake_svc: s,
+                )
+                self.assertEqual(summary.provider, pid)
+                payload = fake_svc.tbl.inserted
+                self.assertIsNotNone(payload)
+                self.assertIn(f"'{payload['provider']}'", sql_text)
+                self.assertIn(payload["sslmode"], ALLOWED_SSLMODES)
+                self.assertTrue(1 <= int(payload["port"]) <= 65535)
+                self.assertTrue(payload["host"] and payload["dbname"] and payload["db_user"] and payload["encrypted_password"])
+
 
 if __name__ == "__main__":
     unittest.main()
