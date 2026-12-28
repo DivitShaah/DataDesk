@@ -1823,16 +1823,79 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           setTimeout(function(){ copyBtn.textContent = "Copy Insights"; }, 1200);
         });
       }
+      function _serializeExportSvg(svgEl){
+        var clone = svgEl.cloneNode(true);
+        var cs = window.getComputedStyle ? window.getComputedStyle(svgEl) : null;
+        var acInk = ((cs && cs.getPropertyValue("--ac-ink")) || "").trim() || "#34d399";
+        var acXRaw = ((cs && cs.getPropertyValue("--ac-x")) || "").trim() || "100%";
+        var curColor = ((cs && cs.color) || "").trim() || "#fafafa";
+        var vb = svgEl.viewBox && svgEl.viewBox.baseVal;
+        var rect = svgEl.getBoundingClientRect ? svgEl.getBoundingClientRect() : null;
+        var isRibbon = svgEl.classList.contains("activity-ribbon__curve");
+        var outW = (isRibbon && rect && rect.width > 0) ? Math.round(rect.width) : (vb && vb.width ? vb.width : 640);
+        var outH = (isRibbon && rect && rect.height > 0) ? Math.round(rect.height) : (vb && vb.height ? vb.height : 240);
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttribute("width", String(outW));
+        clone.setAttribute("height", String(outH));
+        clone.style.background = "#09090d";
+        // Inline CSS vars and currentColor because standalone SVG viewers drop ancestor styles.
+        clone.querySelectorAll("[stroke], [fill], [stop-color]").forEach(function(el){
+          ["stroke", "fill", "stop-color"].forEach(function(attr){
+            var val = el.getAttribute(attr);
+            if(!val) return;
+            var next = val.replace(/var\(--ac-ink\)/g, acInk).replace(/currentColor/g, curColor);
+            if(next !== val) el.setAttribute(attr, next);
+          });
+        });
+        var clipGroup = clone.querySelector(".activity-ribbon__clip");
+        if(clipGroup){
+          clipGroup.style.clipPath = "";
+          if(!clipGroup.getAttribute("style")) clipGroup.removeAttribute("style");
+          var xPct = parseFloat(acXRaw);
+          if(isNaN(xPct)) xPct = 100;
+          xPct = Math.max(0, Math.min(100, xPct));
+          if(xPct < 100){
+            var vbW = (vb && vb.width) ? vb.width : 1000;
+            var vbH = (vb && vb.height) ? vb.height : 100;
+            var clipId = "ai-export-clip-" + Date.now();
+            var defs = clone.querySelector("defs");
+            if(!defs){
+              defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+              clone.insertBefore(defs, clone.firstChild);
+            }
+            var cp = document.createElementNS("http://www.w3.org/2000/svg", "clipPath");
+            cp.setAttribute("id", clipId);
+            var cpRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            cpRect.setAttribute("x", "-10");
+            cpRect.setAttribute("y", "-10");
+            cpRect.setAttribute("width", String((vbW * xPct / 100) + 10));
+            cpRect.setAttribute("height", String(vbH + 20));
+            cp.appendChild(cpRect);
+            defs.appendChild(cp);
+            clipGroup.setAttribute("clip-path", "url(#" + clipId + ")");
+          }
+        }
+        var bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        bgRect.setAttribute("x", String(vb ? vb.x : 0));
+        bgRect.setAttribute("y", String(vb ? vb.y : 0));
+        bgRect.setAttribute("width", "100%");
+        bgRect.setAttribute("height", "100%");
+        bgRect.setAttribute("fill", "#09090d");
+        clone.insertBefore(bgRect, clone.firstChild);
+        return { xml: new XMLSerializer().serializeToString(clone), width: outW, height: outH };
+      }
       var dlPngBtn = containerEl.querySelector(".ai-dl-png");
       if(dlPngBtn){
         dlPngBtn.addEventListener("click", function(){
           var svgEl = containerEl.querySelector(".ai-export-svg");
           if(!svgEl){ alert("Switch to Bar, Line, Donut, or Scatter to export PNG."); return; }
-          var vb = svgEl.viewBox.baseVal;
-          var wPx = (vb && vb.width ? vb.width : 640) * 2;
-          var hPx = (vb && vb.height ? vb.height : 240) * 2;
-          var xml = new XMLSerializer().serializeToString(svgEl);
+          var exp = _serializeExportSvg(svgEl);
+          var wPx = exp.width * 2;
+          var hPx = exp.height * 2;
           var img = new Image();
+          img.onerror = function(){
+            alert("Could not render chart image for PNG export. Try Download SVG instead.");
+          };
           img.onload = function(){
             var canvas = document.createElement("canvas");
             canvas.width = wPx; canvas.height = hPx;
@@ -1845,7 +1908,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             a.download = "nl2sql_ai_visual_" + stateVis.type + ".png";
             document.body.appendChild(a); a.click(); document.body.removeChild(a);
           };
-          img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+          img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(exp.xml);
         });
       }
       var dlBtn = containerEl.querySelector(".ai-dl-svg");
@@ -1853,8 +1916,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         dlBtn.addEventListener("click", function(){
           var svgEl = containerEl.querySelector(".ai-export-svg");
           if(!svgEl){ alert("Switch to Bar, Line, Donut, or Scatter to export SVG."); return; }
-          var xml = new XMLSerializer().serializeToString(svgEl);
-          var blob = new Blob([xml], {type: "image/svg+xml;charset=utf-8"});
+          var exp = _serializeExportSvg(svgEl);
+          var blob = new Blob([exp.xml], {type: "image/svg+xml;charset=utf-8"});
           var a = document.createElement("a");
           a.href = URL.createObjectURL(blob);
           a.download = "nl2sql_ai_visual_" + stateVis.type + ".svg";
@@ -3171,11 +3234,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   }
   function _setAiModeTab(mode){
     var isByok = (mode === "byok");
+    var isSolo = !(state.user && state.user.tenant);
     var pTab = document.getElementById("ai-mode-tab-platform");
     var bTab = document.getElementById("ai-mode-tab-byok");
     var pPane = document.getElementById("ai-platform-pane");
     var bPane = document.getElementById("ai-byok-pane");
-    if(pPane) pPane.classList.toggle("hidden", isByok);
+    if(pPane) pPane.classList.toggle("hidden", isByok || isSolo);
     if(bPane) bPane.classList.toggle("hidden", !isByok);
     if(pTab) pTab.classList.toggle("active", !isByok);
     if(bTab) bTab.classList.toggle("active", isByok);
