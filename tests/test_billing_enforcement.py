@@ -1237,6 +1237,117 @@ class Milestone2BillingTests(unittest.TestCase):
         self.assertEqual(svc.store["solo_usage"][0]["free_quota_used"], 0)
         self.assertNotIn(("solo", "u-solo-conc"), _DEFERRED_TRIAL_INFLIGHT)
 
+    def test_commit_deferred_trial_unit_preserves_pending_on_reserve_error(self):
+        from services.ai_gateway import (
+            commit_deferred_trial_unit,
+            get_ai_request_context,
+        )
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-retry",
+                "billing_mode": "free_trial",
+                "free_quota_total": 5,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        tok = set_ai_request_context(
+            tenant_id="t-retry", user_id="u-1", workspace_scope="tenant", defer_trial_unit=True
+        )
+        try:
+            ctx = get_ai_request_context()
+            ctx["_deferred_trial_pending"] = {
+                "scope": "tenant",
+                "tenant_id": "t-retry",
+                "user_id": "u-1",
+                "provider": "groq",
+                "model": "llama-3.3-70b-versatile",
+                "question_id": "q-retry-1",
+            }
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_gateway.reserve_tenant_usage",
+                side_effect=BillingBlockedError("billing_unavailable", "temp", status_code=503),
+            ):
+                with self.assertRaises(BillingBlockedError):
+                    commit_deferred_trial_unit()
+            # Pending charge must remain set so a retry succeeds.
+            self.assertIsNotNone(ctx["_deferred_trial_pending"])
+            self.assertFalse(ctx["trial_unit_consumed"])
+
+            with patch("services.billing_service.create_service_client", return_value=svc):
+                self.assertTrue(commit_deferred_trial_unit())
+            self.assertIsNone(ctx["_deferred_trial_pending"])
+            self.assertTrue(ctx["trial_unit_consumed"])
+            self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 1)
+        finally:
+            reset_ai_request_context(tok)
+
+    def test_monthly_spend_limit_includes_reserved_and_uncertain_rows(self):
+        from services.billing_service import (
+            _fetch_monthly_settled_spend_minor,
+            check_monthly_spend_limit_and_alerts,
+        )
+
+        svc = _FakeBillingServiceClient()
+        svc.store["usage_events"].extend(
+            [
+                {
+                    "id": "ev-m-1",
+                    "tenant_id": "t-lim",
+                    "key_source": "platform",
+                    "status": "settled",
+                    "cost_minor": 40,
+                    "reserved_minor": 50,
+                    "created_at": "2099-01-01T00:00:00+00:00",
+                },
+                {
+                    "id": "ev-m-2",
+                    "tenant_id": "t-lim",
+                    "key_source": "platform",
+                    "status": "reserved",
+                    "cost_minor": 0,
+                    "reserved_minor": 35,
+                    "created_at": "2099-01-01T00:00:00+00:00",
+                },
+                {
+                    "id": "ev-m-3",
+                    "tenant_id": "t-lim",
+                    "key_source": "platform",
+                    "status": "uncertain",
+                    "cost_minor": 0,
+                    "reserved_minor": 25,
+                    "created_at": "2099-01-01T00:00:00+00:00",
+                },
+            ]
+        )
+        spent = _fetch_monthly_settled_spend_minor("t-lim", service_client_factory=lambda: svc)
+        self.assertEqual(spent, 100)
+        with self.assertRaises(BillingBlockedError) as ctx:
+            check_monthly_spend_limit_and_alerts(
+                "t-lim",
+                {"monthly_spend_limit_minor": 100},
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(ctx.exception.code, "monthly_spend_limit")
+
+    def test_check_platform_caps_malformed_limit_fails_closed(self):
+        from services.billing_service import check_platform_caps
+
+        svc = _FakeBillingServiceClient()
+        with self.assertRaises(BillingBlockedError) as ctx:
+            check_platform_caps(
+                tenant_id="t-1",
+                limits={"global_daily_cap_minor": "not-a-number"},
+                workspace_scope="tenant",
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(ctx.exception.code, "billing_unavailable")
+        self.assertEqual(ctx.exception.status_code, 503)
+
 
 if __name__ == "__main__":
     unittest.main()

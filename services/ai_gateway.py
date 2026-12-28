@@ -131,7 +131,6 @@ def commit_deferred_trial_unit() -> bool:
     pending = req_ctx.get("_deferred_trial_pending")
     if not pending:
         return False
-    req_ctx["_deferred_trial_pending"] = None
     qid = str(pending.get("question_id") or req_ctx.get("question_id") or uuid.uuid4())
     trial_req_id = f"trial:{qid}"
     limits = get_platform_limits()
@@ -151,6 +150,8 @@ def commit_deferred_trial_unit() -> bool:
                 question_id=qid,
                 step="generate",
             )
+            # Clear only after reserve succeeds so transient errors keep the charge retryable.
+            req_ctx["_deferred_trial_pending"] = None
             settle_tenant_usage(
                 request_id=trial_req_id,
                 input_tokens=0,
@@ -173,6 +174,7 @@ def commit_deferred_trial_unit() -> bool:
                 estimated_tokens=0,
                 reserved_minor=0,
             )
+            req_ctx["_deferred_trial_pending"] = None
             settle_solo_usage(
                 request_id=trial_req_id,
                 input_tokens=0,
@@ -684,7 +686,7 @@ def invoke_ai_chat(
 
     platform_pricing: dict[str, Any] = {}
     platform_est_minor = 0
-    if workspace_scope in ("public_demo", "solo"):
+    if workspace_scope in ("public_demo", "solo", "platform"):
         try:
             check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
             platform_model = groq_model or DEFAULT_GROQ_MODEL

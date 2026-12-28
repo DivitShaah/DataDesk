@@ -109,6 +109,57 @@ def redact_secrets(text: str) -> str:
     return sanitized
 
 
+def _sanitize_exception(exc: BaseException, seen: set[int]) -> tuple[BaseException, bool]:
+    """Recursively redact secrets from an exception, its __notes__, __cause__, and __context__."""
+    exc_id = id(exc)
+    if exc_id in seen:
+        return exc, False
+    seen.add(exc_id)
+
+    raw_exc = str(exc)
+    msg = redact_secrets(raw_exc)
+    scrubbed_args = tuple(redact_secrets(a) if isinstance(a, str) else a for a in exc.args)
+    self_changed = msg != raw_exc or scrubbed_args != exc.args
+
+    notes = getattr(exc, "__notes__", None)
+    new_notes = None
+    notes_changed = False
+    if isinstance(notes, list):
+        new_notes = [redact_secrets(n) if isinstance(n, str) else n for n in notes]
+        notes_changed = new_notes != notes
+
+    cause = exc.__cause__
+    new_cause = cause
+    cause_changed = False
+    if cause is not None:
+        new_cause, cause_changed = _sanitize_exception(cause, seen)
+
+    context = exc.__context__
+    new_context = context
+    context_changed = False
+    if context is not None:
+        if context is cause:
+            new_context = new_cause
+            context_changed = cause_changed
+        else:
+            new_context, context_changed = _sanitize_exception(context, seen)
+
+    if not (self_changed or notes_changed or cause_changed or context_changed):
+        return exc, False
+
+    try:
+        redacted_exc = exc.__class__(msg)
+    except Exception:
+        redacted_exc = RuntimeError(f"{exc.__class__.__name__}: {msg}")
+    redacted_exc.__traceback__ = exc.__traceback__
+    redacted_exc.__cause__ = new_cause
+    redacted_exc.__context__ = new_context
+    redacted_exc.__suppress_context__ = exc.__suppress_context__
+    if new_notes is not None:
+        redacted_exc.__notes__ = new_notes
+    return redacted_exc, True
+
+
 class ApiKeyRedactionFilter(logging.Filter):
     """Logging filter that strips API keys and master keys from all log records."""
 
@@ -120,17 +171,8 @@ class ApiKeyRedactionFilter(logging.Filter):
                 record.msg = scrubbed
                 record.args = ()
             if record.exc_info and record.exc_info[1] is not None:
-                exc = record.exc_info[1]
-                raw_exc = str(exc)
-                msg = redact_secrets(raw_exc)
-                scrubbed_args = tuple(
-                    redact_secrets(a) if isinstance(a, str) else a for a in exc.args
-                )
-                if msg != raw_exc or scrubbed_args != exc.args:
-                    try:
-                        redacted_exc = exc.__class__(msg)
-                    except Exception:
-                        redacted_exc = RuntimeError(f"{exc.__class__.__name__}: {msg}")
+                redacted_exc, changed = _sanitize_exception(record.exc_info[1], set())
+                if changed:
                     record.exc_info = (redacted_exc.__class__, redacted_exc, record.exc_info[2])
                     record.exc_text = None
             if record.exc_text:

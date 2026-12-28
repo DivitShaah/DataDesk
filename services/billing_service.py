@@ -320,11 +320,11 @@ def check_platform_caps(
         )
 
     today_start = _utc_today_start_iso()
-    global_cap = max(int(limits.get("global_daily_cap_minor") or 0), 0)
-    uncertain_cap = max(int(limits.get("uncertain_daily_cap_per_tenant") or 10), 1)
-    demo_cap = max(int(limits.get("public_demo_daily_cap") or 200), 0)
 
     try:
+        global_cap = max(int(limits.get("global_daily_cap_minor") or 0), 0)
+        uncertain_cap = max(int(limits.get("uncertain_daily_cap_per_tenant") or 10), 1)
+        demo_cap = max(int(limits.get("public_demo_daily_cap") or 200), 0)
         svc = (service_client_factory or create_service_client)()
         if global_cap > 0:
             rows = _fetch_all_rows(
@@ -395,14 +395,20 @@ def _fetch_monthly_settled_spend_minor(
     svc = (service_client_factory or create_service_client)()
     rows = _fetch_all_rows(
         lambda: svc.table("usage_events")
-        .select("cost_minor")
+        .select("cost_minor,reserved_minor,status")
         .eq("tenant_id", tenant_id)
         .in_("key_source", ["platform", "platform_fallback"])
-        .eq("status", "settled")
+        .in_("status", ["settled", "reserved", "uncertain"])
         .gte("created_at", month_start)
         .order("id")
     )
-    return sum(int(r.get("cost_minor") or 0) for r in rows)
+    total = 0
+    for r in rows:
+        if r.get("status") == "settled":
+            total += int(r.get("cost_minor") or 0)
+        else:
+            total += int(r.get("reserved_minor") or 0)
+    return total
 
 
 def check_monthly_spend_limit_and_alerts(

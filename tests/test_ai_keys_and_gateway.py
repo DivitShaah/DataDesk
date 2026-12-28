@@ -255,6 +255,36 @@ class AIKeyCryptoAndRedactionTests(unittest.TestCase):
         self.assertIn("[REDACTED_API_KEY]", rec.exc_text)
 
 
+    def test_log_redaction_scrubs_chained_cause_context_and_notes(self):
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(ApiKeyRedactionFilter())
+        test_logger = logging.getLogger("test.redaction.chained")
+        test_logger.handlers = [handler]
+        test_logger.setLevel(logging.INFO)
+        test_logger.propagate = False
+
+        cause_key = "sk-live-cause-secret-123456"
+        ctx_key = "gsk_context_secret_1234567890"
+        note_key = "AIzaNoteSecretKeyValue12345678"
+        try:
+            try:
+                raise ValueError(f"context leak {ctx_key}")
+            except ValueError:
+                err = RuntimeError("outer failure")
+                err.add_note(f"note leak {note_key}")
+                raise err from KeyError(f"cause leak {cause_key}")
+        except RuntimeError:
+            test_logger.exception("Chained failure")
+
+        logged = stream.getvalue()
+        self.assertNotIn(cause_key, logged)
+        self.assertNotIn(ctx_key, logged)
+        self.assertNotIn(note_key, logged)
+        self.assertGreaterEqual(logged.count("[REDACTED_API_KEY]"), 2)
+        self.assertIn("outer failure", logged)
+
+
 class ProviderAdapterAndGatewayTests(unittest.TestCase):
     def test_universal_provider_registry_and_custom_https_guard(self):
         ids = {p["provider"] for p in list_supported_providers()}
@@ -357,13 +387,16 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
                 self.assertTrue(has_llm_api_key())
 
     def test_gateway_uses_groq_by_default_and_gates_gemini(self):
+        from tests.test_billing_enforcement import _FakeBillingServiceClient
+
+        svc = _FakeBillingServiceClient()
         with patch.dict(
             os.environ,
             {"GROQ_API_KEY": "gsk_test_12345678", "GEMINI_API_KEY": "AIzaTest1234567890123"},
             clear=False,
         ):
             self.assertFalse(is_gemini_fallback_enabled())
-            with patch(
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
                 "services.ai_gateway.GroqAdapter.chat_completion",
                 return_value=ProviderResponse("{}", 10, 5, "llama-3.3-70b-versatile", "groq"),
             ) as mock_groq, patch(
@@ -375,6 +408,9 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
                 mock_gemini.assert_not_called()
 
     def test_gateway_gemini_fallback_only_when_explicitly_enabled(self):
+        from tests.test_billing_enforcement import _FakeBillingServiceClient
+
+        svc = _FakeBillingServiceClient()
         with patch.dict(
             os.environ,
             {
@@ -385,7 +421,7 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
             clear=False,
         ):
             self.assertTrue(is_gemini_fallback_enabled())
-            with patch(
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
                 "services.ai_gateway.GroqAdapter.chat_completion",
                 side_effect=ProviderCallError("rate_limit", "rate limit"),
             ), patch(
@@ -395,6 +431,37 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
                 out = invoke_ai_chat("sys", "user")
                 self.assertEqual(out, '{"ok":true}')
                 mock_gemini.assert_called_once()
+
+    def test_gateway_default_platform_scope_enforces_kill_switch_and_strict_pricing(self):
+        from services.billing_service import BillingBlockedError
+        from tests.test_billing_enforcement import _FakeBillingServiceClient
+
+        svc = _FakeBillingServiceClient()
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "gsk_test_12345678", "PLATFORM_AI_KILL_SWITCH": "1"},
+            clear=False,
+        ), patch("services.billing_service.create_service_client", return_value=svc), patch(
+            "services.ai_gateway.GroqAdapter.chat_completion"
+        ) as mock_groq:
+            with self.assertRaises(BillingBlockedError) as ctx:
+                invoke_ai_chat("sys", "user")
+            self.assertEqual(ctx.exception.code, "kill_switch")
+            mock_groq.assert_not_called()
+
+        # Without model_pricing configured, strict=True blocks default platform scope.
+        svc.store["model_pricing"] = []
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "gsk_test_12345678", "PLATFORM_AI_KILL_SWITCH": "0"},
+            clear=False,
+        ), patch("services.billing_service.create_service_client", return_value=svc), patch(
+            "services.ai_gateway.GroqAdapter.chat_completion"
+        ) as mock_groq:
+            with self.assertRaises(BillingBlockedError) as ctx:
+                invoke_ai_chat("sys", "user")
+            self.assertEqual(ctx.exception.code, "model_pricing_unavailable")
+            mock_groq.assert_not_called()
 
     def test_gemini_adapter_validates_model_override_against_url_injection(self):
         adapter = get_provider_adapter("gemini")
