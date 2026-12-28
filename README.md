@@ -18,9 +18,10 @@ A multi-tenant **AI Data & Natural-Language Query** SaaS platform built with Pyt
 
 ## Security Highlights
 
-- **SQLGlot AST Validation & Read-Only Execution**: Permits a single `SELECT` over allowlisted tables/functions inside a read-only, time-limited transaction with row caps.
-- **Encrypted Credentials & Keys**: Database passwords (`DB_CREDENTIAL_KEY`) and BYOK API keys (`AI_KEY_MASTER_KEY`) use Fernet authenticated encryption at rest, never leave the server, and are scrubbed from logs (`ApiKeyRedactionFilter`).
-- **SSRF & Web Hardening**: DNS-pinned HTTPS connections with validated per-hop redirects (max 3 hops for dataset imports, 0 for AI providers), private/reserved IP blocking, per-request CSP nonces without `unsafe-inline` scripts, and append-only `auth_audit_logs`.
+- **SQLGlot AST Validation & Read-Only Execution**: Permits a single `SELECT` over allowlisted tables/functions inside a read-only, time-limited transaction with parameterized row caps, lexical CTE scoping, and rejection of executable SQL comments (e.g., MySQL `/*!...*/`).
+- **Encrypted Credentials, Keys & Redaction**: Database passwords (`DB_CREDENTIAL_KEY`, v2 envelope format) and BYOK API keys (`AI_KEY_MASTER_KEY`) use Fernet authenticated encryption at rest, never leave the server, and are scrubbed from logs and chained exceptions (`ApiKeyRedactionFilter`).
+- **SSRF, TLS & Web Hardening**: DNS-pinned HTTPS connections with validated per-hop redirects (max 3 hops for dataset imports, 0 for AI providers), private/reserved IP blocking, enforced TLS verification (MySQL/MSSQL/PostgreSQL), rotated `HttpOnly` session cookies, CSRF origin validation, rate limiting, per-request CSP nonces, and fail-closed multi-tenant RBAC with append-only `auth_audit_logs`.
+- **Fail-Closed Billing & Quota Controls**: Atomic quota reservation/settlement prevents concurrent trial overshoot, honors pending spend and platform caps/pricing, and bills fallback providers accurately.
 
 ---
 
@@ -52,7 +53,7 @@ Open `http://127.0.0.1:8000` (on macOS/Linux, activate with `source .venv/bin/ac
 | `services/billing_service.py`, `services/sql_agent.py` | Free-trial/credit metering, rate limits, and opt-in SQL planning & verification agent |
 | `services/sql_generation.py`, `services/sql_validation.py`, `services/query_execution.py`, `services/query_service.py` | Schema-aware SQL generation, SQLGlot AST allowlisting, read-only execution |
 | `services/connection_service.py`, `services/dataset_service.py`, `services/export_service.py` | Encrypted DB connections, CSV/XLSX/SQLite/URL dataset imports, CSV/Excel/PDF exports |
-| `migrations/001_*.sql` – `012_*.sql` | Database schema, `nl2sql_app` role/RLS, RBAC, append-only audits, billing/BYOK, onboarding, Solo BYOK (`011`), and 16-connector support (`012`) |
+| `migrations/001_*.sql` – `014_*.sql` | Database schema, `nl2sql_app` role/RLS, RBAC, append-only audits, billing/BYOK, onboarding, Solo BYOK (`011`), 16-connector support (`012`), tightened tenant RLS `WITH CHECK` (`013`), and audit FK/grants hygiene (`014`) |
 | `tests/` | Offline unit/security suites and live PostgreSQL integration tests |
 
 ---

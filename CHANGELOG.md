@@ -209,6 +209,39 @@ All notable project milestones from Day 1 of the internship project through the 
 
 ---
 
+## 2026-12-28 — Multi-Agent Security & Reliability Audit Hardening (`main`)
+- **Status:** Implemented & Unit-Tested across `tests/`; Migrations `013` & `014` prepared (unapplied, awaiting explicit DB approval)
+- **What was done:**
+  - **SQL Validation, AST & Query Execution (`935e547`, `94722c1`, `65d33e8`, `f922a19`, `ae1686f`, `12a552c`):**
+    - Rejected MySQL/MariaDB executable comments (`/*!...*/`) in `services/sql_validation.py`.
+    - Fixed lexical CTE scoping, preserved quoted CTE case, enforced parameterized `LIMIT` handling, and hardened named parameter binding in `services/sql_validation.py` and `services/query_execution.py`.
+    - Added dialect-specific system prompt notes (`backend.py`), retry URI/password redaction (`services/ai_intelligence.py`), strict boolean handling, solo BYOK routing, and multi-query SQL agent telemetry (`services/sql_agent.py`, `services/query_service.py`).
+  - **Billing, AI Gateway & Quota Protection (`ea62fe5`, `2fe0ea7`, `6976a08`, `2f6b5c7`, `81d7a9b`):**
+    - Fixed solo deferred-trial fail-open and concurrent quota overshoot, preserved deferred charges, removed invalid `settle_trial` step, and enforced fail-closed platform limits/caps/pricing with pending spend included (`services/ai_gateway.py`, `services/billing_service.py`).
+    - Billed actual Gemini fallback provider/model, validated Gemini models, tracked `token_budget`, and fixed pagination.
+    - Hardened `services/ai_key_crypto.py` to redact chained exceptions and multi-arg `exc_info` payloads.
+  - **Connectors, SSRF & TLS Verification (`ca903e3`, `4a6a39c`, `b136242`, `9641a34`, `3cd59eb`):**
+    - Fixed `get_tenant_engine()` to unpack v2 connector secret envelopes (`services/connection_service.py`).
+    - Fixed MongoDB pipeline validation, tenant refresh scoping, and MySQL/MSSQL TLS certificate verification (`services/connectors.py`).
+    - Hardened connector SSRF checks, `LIMIT` handling, error translation, escaping, DuckDB URI encoding, and connection scoping/tenant audit logs.
+  - **Auth, Multi-Tenant RBAC & Admin Guards (`77c4983`, `4bc7e98`, `5fcc9b3`, `d0614e5`, `e18101b`):**
+    - Failed closed in `resolve_user_tenant_context()` when all memberships are disabled or inactive, and cleared stale company cookies.
+    - Refreshed missing `access_token` and verified auth before role validation in `services/admin_service.py`; validated strict `is_active` booleans.
+    - Fixed medium/low auth, admin, and tenant RBAC scoping bugs across `services/auth_service.py`, `services/admin_service.py`, and `services/tenant_service.py`.
+  - **Web App, Sessions, CSRF, Rate Limiting & Logging (`e72fc07`, `5edc511`, `c730388`, `e18101b`):**
+    - Persisted rotated auth session cookies via middleware (`web_app.py`).
+    - Hardened `SlidingWindowRateLimiter`, CSRF `Origin` checks, signup recovery flow, and agent config validation (`services/security.py`, `web_app.py`).
+    - Added multi-query SQL logging and strict JSON body validation on tenant/admin endpoints.
+  - **Datasets, Exports & UI Fixes (`dd42301`, `109b800`, `7c7c76a`, `e1ddcd7`):**
+    - Hardened upload/metadata handling in `services/dataset_service.py` and formula/formatting safeguards in `services/export_service.py`.
+    - Fixed Solo AI platform pane visibility, `ActivityRibbon` SVG/PNG exports, and low-severity UI issues in `web/login.html`, `web/workspace.html`, and `web/index.html`.
+  - **Database Migrations (`d1e7057`, `e18101b` — Prepared, Not Applied):**
+    - `migrations/013_tighten_rls_policies.sql`: Tightened RLS `WITH CHECK` policies on `public.user_connections` and `public.query_logs` to allow only `tenant_id IS NULL` (solo) or an active membership in `public.tenant_memberships`.
+    - `migrations/014_audit_fk_and_grants_hygiene.sql`: Explicitly revoked `PUBLIC` and `anon` privileges on `003` multi-tenant RBAC tables and updated `prevent_audit_log_mutation()` to allow `ON DELETE SET NULL` FK cascades on `auth_audit_logs(user_id, tenant_id)` while preserving append-only immutability for all other operations.
+    - Dropped grant escalation in `migrations/004_rollback.sql`.
+
+---
+
 ## Deferred Items
 
 - **Deferred (Separate DB Approval Required):** `migrations/002_performance_indexes.sql` — missing FK index on `vendor_invoices(vendor_id)` and targeted indexes on high-frequency filter columns. Not executed.
