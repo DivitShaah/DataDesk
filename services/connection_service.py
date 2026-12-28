@@ -50,6 +50,29 @@ class ConnectionServiceError(Exception):
     """Safe user-facing connection error (never contains credentials)."""
 
 
+def _raise_safe_db_save_error(exc: Exception, *, name: str, provider: str) -> None:
+    """Translate PostgREST/DB errors into clear, safe user-facing messages."""
+    code = str(getattr(exc, "code", "") or "")
+    msg = str(getattr(exc, "message", "") or str(exc) or "")
+    lower = msg.lower()
+    if code == "23505" or "duplicate key" in lower:
+        raise ConnectionServiceError(
+            f"A connection named '{name}' already exists. Choose a different Connection Name."
+        ) from exc
+    if code == "23514" or "check constraint" in lower:
+        raise ConnectionServiceError(
+            f"Provider '{provider}' or SSL mode is not permitted by the database schema."
+        ) from exc
+    if code in ("42P01", "PGRST205") or "does not exist" in lower:
+        raise ConnectionServiceError(
+            "Saved connections table is not initialized in Supabase."
+        ) from exc
+    suffix = f" (code: {code})" if code else f" ({exc.__class__.__name__})"
+    raise ConnectionServiceError(
+        f"Could not save '{name}' ({provider}) due to a database error{suffix}."
+    ) from exc
+
+
 @dataclass(frozen=True)
 class ConnectionSummary:
     """Public metadata for a user's saved database connection (never holds passwords)."""
@@ -528,13 +551,17 @@ def save_user_connection(
                 f"A connection named '{validated['name']}' already exists in another workspace. Choose a different Connection Name."
             )
         conn_id = str(existing["id"])
-        response = (
-            client.table("user_connections")
-            .update(payload)
-            .eq("id", conn_id)
-            .eq("user_id", user_id)
-            .execute()
-        )
+        try:
+            response = (
+                client.table("user_connections")
+                .update(payload)
+                .eq("id", conn_id)
+                .eq("user_id", user_id)
+                .execute()
+            )
+        except Exception as exc:
+            logger.warning("Failed updating connection %s (%s): %s", conn_id, validated["provider"], exc.__class__.__name__)
+            _raise_safe_db_save_error(exc, name=validated["name"], provider=validated["provider"])
         rows = getattr(response, "data", None) or []
         if not rows:
             raise ConnectionServiceError("Could not update database connection.")
@@ -550,7 +577,11 @@ def save_user_connection(
         )
         return _row_to_summary(rows[0])
 
-    response = client.table("user_connections").insert(payload).execute()
+    try:
+        response = client.table("user_connections").insert(payload).execute()
+    except Exception as exc:
+        logger.warning("Failed inserting connection (%s): %s", validated["provider"], exc.__class__.__name__)
+        _raise_safe_db_save_error(exc, name=validated["name"], provider=validated["provider"])
     rows = getattr(response, "data", None) or []
     if not rows:
         raise ConnectionServiceError("Could not save database connection.")

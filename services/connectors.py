@@ -691,6 +691,11 @@ def _databricks_query(host: str, http_path: str, token: str, catalog: str, schem
     )
     with urllib.request.urlopen(req, timeout=25) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
+    st_obj = payload.get("status") or {}
+    st_state = str(st_obj.get("state") or "").upper()
+    if st_state in ("FAILED", "CANCELED", "CLOSED"):
+        err_msg = str(((st_obj.get("error") or {}).get("message")) or f"Databricks statement {st_state.lower()}.")
+        raise ValueError(err_msg[:220])
     manifest = payload.get("manifest") or {}
     cols = [str(c.get("name") or "") for c in (manifest.get("schema") or {}).get("columns", [])]
     data_array = (payload.get("result") or {}).get("data_array") or []
@@ -941,14 +946,34 @@ def discover_connector_schema(
             schema[tname] = [{"column": str(c.get("name") or ""), "type": str(c.get("type") or "TEXT")} for c in col_rows]
 
     elif provider == "databricks":
-        cat = str(dbname or "hive_metastore")
-        sch = str(extra.get("schema_name") or "default")
-        _, rows = _databricks_query(
-            host, str(extra.get("http_path") or ""), password, cat, sch,
-            f"SELECT table_name, column_name, data_type FROM {cat}.information_schema.columns WHERE table_schema = '{sch.replace(chr(39), '')}' ORDER BY table_name, ordinal_position",
-        )
-        for r in rows:
-            schema.setdefault(str(r["table_name"]), []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+        cat = str(dbname or "hive_metastore").replace("`", "").strip()
+        sch = str(extra.get("schema_name") or "default").replace("`", "").strip()
+        http_path = str(extra.get("http_path") or "")
+        try:
+            _, rows = _databricks_query(
+                host, http_path, password, cat, sch,
+                f"SELECT table_name, column_name, data_type FROM `{cat}`.information_schema.columns WHERE LOWER(table_schema) = LOWER('{sch.replace(chr(39), '')}') ORDER BY table_name, ordinal_position",
+            )
+            for r in rows:
+                schema.setdefault(str(r["table_name"]), []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+        except Exception:
+            _, tbl_rows = _databricks_query(
+                host, http_path, password, cat, sch,
+                f"SHOW TABLES IN `{cat}`.`{sch}`",
+            )
+            for tr in tbl_rows[:40]:
+                tname = str(tr.get("tableName") or tr.get("table_name") or "").replace("`", "").strip()
+                if not tname or tr.get("isTemporary"):
+                    continue
+                _, col_rows = _databricks_query(
+                    host, http_path, password, cat, sch,
+                    f"DESCRIBE TABLE `{cat}`.`{sch}`.`{tname}`",
+                )
+                for cr in col_rows:
+                    cname = str(cr.get("col_name") or cr.get("column_name") or "").strip()
+                    if not cname or cname.startswith("#"):
+                        break
+                    schema.setdefault(tname, []).append({"column": cname, "type": str(cr.get("data_type") or "STRING")})
 
     elif provider == "bigquery":
         token = _bigquery_access_token(password)

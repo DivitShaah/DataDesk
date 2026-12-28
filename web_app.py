@@ -1031,9 +1031,9 @@ async def api_connections_create(request: Request) -> JSONResponse:
         )
     except ConnectionServiceError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    except Exception:
+    except Exception as exc:
         logger.exception("Unexpected error saving database connection")
-        return JSONResponse({"error": "Could not save database connection."}, status_code=400)
+        return JSONResponse({"error": f"Could not save database connection ({exc.__class__.__name__})."}, status_code=400)
 
 
 async def api_connections_update_tables(request: Request) -> JSONResponse:

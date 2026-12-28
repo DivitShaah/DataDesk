@@ -345,6 +345,56 @@ class ConnectorsTests(unittest.TestCase):
         self.assertIsNotNone(fake_tbl.updated_payload)
         self.assertEqual(mock_audit.call_args.kwargs["event_type"], "connection_updated")
 
+    def test_databricks_failed_state_and_save_db_error_translation(self) -> None:
+        from cryptography.fernet import Fernet
+        from services.connection_service import ConnectionServiceError, save_user_connection
+        from services.connectors import _databricks_query
+
+        class _FailDBX:
+            def read(self) -> bytes:
+                return json.dumps({"status": {"state": "FAILED", "error": {"message": "SCHEMA_NOT_FOUND"}}}).encode("utf-8")
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        with patch("services.connectors._ssrf_check_host"), \
+             patch("urllib.request.urlopen", return_value=_FailDBX()):
+            with self.assertRaises(ValueError) as ctx:
+                _databricks_query("dbc.cloud.databricks.com", "/sql/1.0/warehouses/wh1", "tok", "dev", "bad", "SELECT 1")
+            self.assertIn("SCHEMA_NOT_FOUND", str(ctx.exception))
+
+        class _FakeAPIError(Exception):
+            def __init__(self, code: str, message: str) -> None:
+                super().__init__(message)
+                self.code = code
+                self.message = message
+
+        class _ErrTbl:
+            def insert(self, _p):
+                return self
+            def execute(self):
+                raise _FakeAPIError("23514", "violates check constraint")
+
+        fake_svc = type("Svc", (), {"table": lambda _s, _n: _ErrTbl()})()
+        with patch("services.connection_service.validate_remote_host_ssrf", return_value=["1.1.1.1"]):
+            with self.assertRaises(ConnectionServiceError) as cerr:
+                save_user_connection(
+                    user_id="user-1",
+                    user_email="u@example.com",
+                    name="Bad DB",
+                    provider="neon",
+                    host="db.example.com",
+                    port=5432,
+                    dbname="neondb",
+                    db_user="readonly",
+                    password="pw",
+                    discover_schema=False,
+                    encryption_key=Fernet.generate_key().decode("ascii"),
+                    service_client_factory=lambda: fake_svc,
+                )
+            self.assertIn("not permitted", str(cerr.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
