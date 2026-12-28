@@ -458,6 +458,19 @@ def join_tenant_with_invite(
     return _build_ctx(role)
 
 
+def _is_missing_relation_error(exc: Exception) -> bool:
+    code = str(getattr(exc, "code", "") or "").upper()
+    if code in ("PGRST205", "42P01"):
+        return True
+    low = str(exc).lower()
+    return (
+        "pgrst205" in low
+        or "42p01" in low
+        or ("relation" in low and "does not exist" in low)
+        or "could not find the table" in low
+    )
+
+
 def resolve_user_tenant_context(
     user_id: str,
     *,
@@ -476,9 +489,16 @@ def resolve_user_tenant_context(
             .data
             or []
         )
-    except Exception:
-        # Migration 003 not applied yet; allow graceful fallback for legacy single-tenant users.
-        return None
+    except Exception as exc:
+        if _is_missing_relation_error(exc):
+            # Migration 003 not applied yet; allow graceful fallback for legacy single-tenant users.
+            return None
+        logger.warning(
+            "Failed resolving tenant membership for user_id=%s: %s",
+            user_id,
+            exc.__class__.__name__,
+        )
+        raise TenantServiceError("Could not verify workspace membership. Please try again.") from exc
 
     if not memberships:
         if requested_company_slug:

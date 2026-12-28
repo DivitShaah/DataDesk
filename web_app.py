@@ -353,6 +353,8 @@ def _set_session_cookies(
             samesite="lax",
             path="/",
         )
+    else:
+        response.delete_cookie("nl2sql_company_slug", path="/")
     return response
 
 
@@ -775,7 +777,7 @@ async def api_auth_session(request: Request) -> JSONResponse:
             email=user.email,
             email_verified=user.email_verified,
         )
-        tenant_ctx = _resolve_tenant_ctx(user, request)
+        tenant_ctx = resolve_user_tenant_context(user.user_id)
         out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
         if onboarding_res.get("status") == "recovery_required":
             out["onboarding_recovery_required"] = True
@@ -822,7 +824,7 @@ async def api_auth_oauth_exchange(request: Request) -> JSONResponse:
             email=user.email,
             email_verified=user.email_verified,
         )
-        tenant_ctx = _resolve_tenant_ctx(user, request)
+        tenant_ctx = resolve_user_tenant_context(user.user_id)
         out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
         if onboarding_res.get("status") == "recovery_required":
             out["onboarding_recovery_required"] = True
@@ -2101,8 +2103,10 @@ async def api_admin_user_active(request: Request) -> JSONResponse:
     access_token, _ = _extract_bearer_tokens(request)
     target_id = request.path_params["user_id"]
     body = await request.json()
+    if not isinstance(body, dict) or "is_active" not in body or not isinstance(body["is_active"], bool):
+        return JSONResponse({"error": "is_active must be an explicit boolean."}, status_code=400)
     try:
-        admin_set_user_active(access_token, target_id, bool(body.get("is_active")))
+        admin_set_user_active(access_token, target_id, body["is_active"])
         return JSONResponse({"status": "ok"})
     except AdminAuthorizationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)

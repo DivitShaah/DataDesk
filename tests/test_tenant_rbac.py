@@ -816,6 +816,82 @@ class MultiTenantRbacTests(unittest.TestCase):
                 self.assertEqual(_run(web_app.api_tenant_member_role(req)).status_code, 400)
                 self.assertEqual(m_mr.call_args.kwargs.get("tenant_id"), "tenant-a")
 
+    def test_resolve_user_tenant_context_fails_closed_on_transient_error(self):
+        from services.tenant_service import resolve_user_tenant_context
+
+        class _ErrQuery:
+            def __init__(self, exc):
+                self._exc = exc
+
+            def select(self, *_a):
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def execute(self):
+                raise self._exc
+
+        class _ErrClient:
+            def __init__(self, exc):
+                self._exc = exc
+
+            def table(self, _name):
+                return _ErrQuery(self._exc)
+
+        # Transient DB/network error must fail closed with TenantServiceError
+        with patch(
+            "services.tenant_service.create_service_client",
+            return_value=_ErrClient(RuntimeError("connection timeout")),
+        ):
+            with self.assertRaises(TenantServiceError):
+                resolve_user_tenant_context("u-1")
+
+        # Missing migration 003 table errors still fall back to None
+        class _CodedErr(Exception):
+            def __init__(self, msg, code):
+                super().__init__(msg)
+                self.code = code
+
+        for missing_exc in (
+            RuntimeError("PGRST205: Could not find the table 'public.tenant_memberships'"),
+            RuntimeError('relation "public.tenant_memberships" does not exist'),
+            _CodedErr("table missing", "42P01"),
+            _CodedErr("schema cache miss", "PGRST205"),
+        ):
+            with patch(
+                "services.tenant_service.create_service_client",
+                return_value=_ErrClient(missing_exc),
+            ):
+                self.assertIsNone(resolve_user_tenant_context("u-1"))
+
+        # Export check fails closed (401) rather than bypassing can_export=False
+        viewer = AuthenticatedUser(
+            user_id="u-view",
+            email="viewer@acme.com",
+            full_name="Viewer",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-v",
+            refresh_token="ref-v",
+        )
+        with patch("web_app._require_verified_user", return_value=viewer), patch(
+            "services.tenant_service.create_service_client",
+            return_value=_ErrClient(RuntimeError("supabase unreachable")),
+        ):
+            res = _run(
+                web_app.api_export_excel(
+                    _make_request(
+                        "POST",
+                        "/api/export/excel",
+                        cookies={"nl2sql_access_token": "tok-v"},
+                        json_body={"columns": ["id"], "rows": [{"id": 1}]},
+                    )
+                )
+            )
+            self.assertEqual(res.status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

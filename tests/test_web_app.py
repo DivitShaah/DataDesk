@@ -506,6 +506,135 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual(_run(web_app.api_tenant_ai_key_set(_make_request("POST", "/api/tenant/ai-key", json_body={"provider": "openai", "api_key": "sk-x"}))).status_code, 403)
             self.assertEqual(_run(web_app.api_tenant_ai_key_delete(_make_request("DELETE", "/api/tenant/ai-key"))).status_code, 403)
 
+    def test_stale_company_slug_cookie_cleared_on_solo_login_and_ignored_on_session_oauth(self):
+        from services.tenant_service import TenantContext
+
+        solo_user = AuthenticatedUser(
+            user_id="solo-2",
+            email="solo2@example.com",
+            full_name="Solo Two",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-s2",
+            refresh_token="ref-s2",
+        )
+        beta_user = AuthenticatedUser(
+            user_id="beta-1",
+            email="beta@example.com",
+            full_name="Beta User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-b1",
+            refresh_token="ref-b1",
+        )
+        beta_ctx = TenantContext(
+            tenant_id="t-beta",
+            tenant_name="Beta Corp",
+            tenant_slug="beta-corp",
+            role_id="r-sales",
+            role_name="Sales",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=True,
+        )
+
+        # Solo login clears stale nl2sql_company_slug cookie
+        with patch("web_app.login", return_value=solo_user), \
+             patch("web_app.complete_pending_tenant_onboarding", return_value={"status": "none"}), \
+             patch("web_app.resolve_user_tenant_context", return_value=None):
+            res = _run(
+                web_app.api_auth_login(
+                    _make_request(
+                        "POST",
+                        "/api/auth/login",
+                        headers={"cookie": "nl2sql_company_slug=stale-corp"},
+                        json_body={"email": "solo2@example.com", "password": "secret"},
+                    )
+                )
+            )
+            self.assertEqual(res.status_code, 200)
+            cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
+            self.assertTrue(
+                any(c.startswith("nl2sql_company_slug=") and "max-age=0" in c.lower() for c in cookies),
+                f"Expected stale nl2sql_company_slug deletion cookie, got: {cookies}",
+            )
+
+        # /api/auth/session ignores stale nl2sql_company_slug cookie for Solo user and clears it
+        with patch("web_app.verify_session", return_value=solo_user), \
+             patch("web_app.complete_pending_tenant_onboarding", return_value={"status": "none"}), \
+             patch("web_app.resolve_user_tenant_context", return_value=None) as mock_resolve:
+            res = _run(
+                web_app.api_auth_session(
+                    _make_request(
+                        "POST",
+                        "/api/auth/session",
+                        headers={"cookie": "nl2sql_company_slug=stale-corp"},
+                        json_body={"access_token": "tok-s2", "refresh_token": "ref-s2"},
+                    )
+                )
+            )
+            self.assertEqual(res.status_code, 200)
+            mock_resolve.assert_called_once_with("solo-2")
+            cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
+            self.assertTrue(
+                any(c.startswith("nl2sql_company_slug=") and "max-age=0" in c.lower() for c in cookies),
+                f"Expected stale nl2sql_company_slug deletion cookie, got: {cookies}",
+            )
+
+        # /api/auth/oauth/exchange ignores stale cookie and sets the new user's own tenant slug
+        with patch("web_app.exchange_oauth_code", return_value=beta_user), \
+             patch("web_app.complete_pending_tenant_onboarding", return_value={"status": "none"}), \
+             patch("web_app.resolve_user_tenant_context", return_value=beta_ctx) as mock_resolve:
+            res = _run(
+                web_app.api_auth_oauth_exchange(
+                    _make_request(
+                        "POST",
+                        "/api/auth/oauth/exchange",
+                        headers={"cookie": "nl2sql_company_slug=stale-corp; nl2sql_pkce_verifier=abc"},
+                        json_body={"code": "oauth-code"},
+                    )
+                )
+            )
+            self.assertEqual(res.status_code, 200)
+            mock_resolve.assert_called_once_with("beta-1")
+            cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
+            self.assertTrue(any("nl2sql_company_slug=beta-corp" in c for c in cookies))
+
+    def test_admin_user_active_requires_explicit_boolean(self):
+        with patch("web_app.admin_set_user_active") as mock_set:
+            for bad_body in ({}, {"is_active": None}, {"is_active": "false"}, {"is_active": 0}, {"is_active": 1}):
+                res = _run(
+                    web_app.api_admin_user_active(
+                        _make_request(
+                            "POST",
+                            "/api/admin/users/u-1/active",
+                            headers={"Authorization": "Bearer adm-tok"},
+                            path_params={"user_id": "u-1"},
+                            json_body=bad_body,
+                        )
+                    )
+                )
+                self.assertEqual(res.status_code, 400, f"Expected 400 for body={bad_body!r}")
+            mock_set.assert_not_called()
+
+            for valid_val in (False, True):
+                res = _run(
+                    web_app.api_admin_user_active(
+                        _make_request(
+                            "POST",
+                            "/api/admin/users/u-1/active",
+                            headers={"Authorization": "Bearer adm-tok"},
+                            path_params={"user_id": "u-1"},
+                            json_body={"is_active": valid_val},
+                        )
+                    )
+                )
+                self.assertEqual(res.status_code, 200)
+                mock_set.assert_called_with("adm-tok", "u-1", valid_val)
+
 
 if __name__ == "__main__":
     unittest.main()
