@@ -200,6 +200,18 @@ class ConnectorsTests(unittest.TestCase):
             self.assertEqual(gs_rec["source_type"], "csv")
             self.assertIn("export?format=csv", mock_gs.call_args[0][0])
 
+    def test_migration_012_allows_neon_and_all_remote_connector_providers(self) -> None:
+        from services.connectors import CONNECTOR_CATALOG
+        from services.connection_service import ALLOWED_SSLMODES
+
+        sql_text = Path("migrations/012_expand_user_connections_providers.sql").read_text(encoding="utf-8")
+        for item in CONNECTOR_CATALOG:
+            if item.get("kind") == "remote":
+                self.assertIn(f"'{item['id']}'", sql_text)
+        self.assertIn("'neon'", sql_text)
+        for mode in ALLOWED_SSLMODES:
+            self.assertIn(f"'{mode}'", sql_text)
+
 
 if __name__ == "__main__":
     unittest.main()
