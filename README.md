@@ -1,6 +1,6 @@
 # DataDesk
 
-A multi-tenant **Natural Language to SQL (NL2SQL)** SaaS platform built with Python (**Starlette + Uvicorn**), **SQLGlot**, **Supabase**, and **Groq / BYOK AI providers**. Ask questions in plain English, Hindi, Marathi, or Hinglish and get validated read-only SQL, plain-language explanations, interactive charts, and exports.
+A multi-tenant **AI Data & Natural-Language Query** SaaS platform built with Python (**Starlette + Uvicorn**), **SQLGlot**, **Supabase**, and **Groq / BYOK AI providers**. Ask questions in plain English, Hindi, Marathi, or Hinglish across **19 databases, warehouses, NoSQL (MongoDB), and file connectors** and get validated read-only queries, plain-language explanations, interactive charts, and exports.
 
 ![DataDesk](docs/screenshot.png)
 
@@ -55,7 +55,7 @@ Review [Phase 1 database security setup](docs/PHASE_1_SECURITY.md) before config
 | `services/billing_service.py`, `services/sql_agent.py` | Free-trial/credit metering, rate limits, and opt-in SQL planning & verification agent |
 | `services/sql_generation.py`, `services/sql_validation.py`, `services/query_execution.py`, `services/query_service.py` | Schema-aware SQL generation, SQLGlot AST allowlisting, read-only execution |
 | `services/connection_service.py`, `services/dataset_service.py`, `services/export_service.py` | Encrypted DB connections, CSV/XLSX/SQLite/URL dataset imports, CSV/Excel/PDF exports |
-| `migrations/001_*.sql` – `011_*.sql` | Database schema, `nl2sql_app` role/RLS, RBAC, append-only audits, billing/BYOK, onboarding, and Solo BYOK (`011`) |
+| `migrations/001_*.sql` – `012_*.sql` | Database schema, `nl2sql_app` role/RLS, RBAC, append-only audits, billing/BYOK, onboarding, Solo BYOK (`011`), and 16-connector support (`012`) |
 | `tests/` | Offline unit/security suites and live PostgreSQL integration tests |
 
 ---

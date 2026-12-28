@@ -5,7 +5,7 @@ An overview of the engineering, AI, database, security, frontend, and DevOps ski
 ---
 
 ## 1. AI & LLM Engineering
-- **NL2SQL Prompt Engineering:** Schema-aware system prompting (`temperature=0`, structured JSON output) with multilingual support (**English, Hindi, Marathi, Hinglish**).
+- **Natural-Language Query Prompt Engineering:** Schema-aware system prompting (`temperature=0`, structured JSON output) with multilingual support (**English, Hindi, Marathi, Hinglish**) across SQL dialects and MongoDB MQL.
 - **Centralized AI Gateway (`services/ai_gateway.py`):** Single control plane routing platform defaults (**Groq** `llama-3.3-70b-versatile`, optional **Gemini** `gemini-2.5-flash` fallback), **12 BYOK providers** (OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Groq, OpenRouter, Mistral, Together, Fireworks, xAI, Perplexity, and Custom HTTPS endpoints), and local rule-based demo fallbacks.
 - **SQL Planning & Verification Agent (`services/sql_agent.py`):** Opt-in agentic workflow with complexity gating, RBAC-scoped tools (`list_allowed_tables`, `describe_table`, `analyze_sql_structure`, read-only `EXPLAIN`), bounded repair loops (`<= 2`), and token budgets.
 - **Privacy-Preserving Summarization (`services/ai_intelligence.py`):** Multi-question splitting, clarifying questions, and aggregate-only summaries (no raw database rows sent to external LLMs).
