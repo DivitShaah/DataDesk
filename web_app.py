@@ -366,11 +366,26 @@ def _clear_session_cookies(response: JSONResponse) -> JSONResponse:
     return response
 
 
+def _response_sets_auth_cookies(response: Response) -> bool:
+    for key, value in response.raw_headers:
+        if key.lower() == b"set-cookie" and (
+            value.startswith(b"nl2sql_access_token=")
+            or value.startswith(b"nl2sql_refresh_token=")
+        ):
+            return True
+    return False
+
+
 def _require_verified_user(request: Request) -> AuthenticatedUser:
     access_token, refresh_token = _extract_bearer_tokens(request)
     if not access_token:
         raise AuthenticationError("Authentication required. Please sign in.")
-    return verify_session(access_token, refresh_token=refresh_token)
+    user = verify_session(access_token, refresh_token=refresh_token)
+    if (user.access_token and user.access_token != access_token) or (
+        user.refresh_token and user.refresh_token != refresh_token
+    ):
+        request.state._refreshed_auth_user = user
+    return user
 
 
 def _resolve_tenant_ctx(user: AuthenticatedUser, request: Request) -> TenantContext | None:
@@ -2407,6 +2422,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 chunks.append(chunk)
             request._body = b"".join(chunks)
         response = await call_next(request)
+        refreshed_user = getattr(request.state, "_refreshed_auth_user", None)
+        # Skip if the route already set or cleared auth cookies (e.g. /api/auth/me, logout, tenant switch).
+        if refreshed_user is not None and not _response_sets_auth_cookies(response):
+            existing_slug = (request.cookies.get("nl2sql_company_slug") or "").strip() or None
+            _set_session_cookies(response, refreshed_user, request, company_slug=existing_slug)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

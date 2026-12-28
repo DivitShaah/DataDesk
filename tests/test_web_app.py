@@ -1087,6 +1087,84 @@ class WebAppTests(unittest.TestCase):
                         res = _run(handler(_raw_req(path, raw)))
                         self.assertEqual(res.status_code, 400)
 
+    def test_refreshed_session_sets_cookies_on_non_me_endpoint(self):
+        rotated_user = AuthenticatedUser(
+            user_id="u-rot",
+            email="rot@example.com",
+            full_name="Rotated User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="new-tok",
+            refresh_token="new-ref",
+        )
+        same_user = AuthenticatedUser(
+            user_id="u-rot",
+            email="rot@example.com",
+            full_name="Rotated User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="old-tok",
+            refresh_token="old-ref",
+        )
+        mw = web_app.SecurityHeadersMiddleware(web_app.app)
+        cookie_headers = {
+            "cookie": "nl2sql_access_token=old-tok; nl2sql_refresh_token=old-ref; nl2sql_company_slug=acme"
+        }
+
+        with (
+            patch("web_app.verify_session", return_value=rotated_user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+            patch("web_app.is_supabase_admin_configured", return_value=False),
+        ):
+            res = _run(
+                mw.dispatch(
+                    _make_request("GET", "/api/workspace/history", headers=cookie_headers),
+                    web_app.api_workspace_history,
+                )
+            )
+        self.assertEqual(res.status_code, 200)
+        cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
+        self.assertTrue(any(c.startswith("nl2sql_access_token=new-tok;") for c in cookies), cookies)
+        self.assertTrue(any(c.startswith("nl2sql_refresh_token=new-ref;") for c in cookies), cookies)
+        self.assertTrue(any(c.startswith("nl2sql_company_slug=acme;") for c in cookies), cookies)
+
+        with (
+            patch("web_app.verify_session", return_value=same_user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+            patch("web_app.is_supabase_admin_configured", return_value=False),
+        ):
+            res_same = _run(
+                mw.dispatch(
+                    _make_request("GET", "/api/workspace/history", headers=cookie_headers),
+                    web_app.api_workspace_history,
+                )
+            )
+        self.assertEqual(res_same.status_code, 200)
+        same_cookies = [v.decode("latin-1") for k, v in res_same.raw_headers if k == b"set-cookie"]
+        self.assertEqual(same_cookies, [])
+
+        logout_headers = {
+            **cookie_headers,
+            "host": "localhost",
+            "origin": "http://localhost",
+        }
+        with (
+            patch("web_app.verify_session", return_value=rotated_user),
+            patch("web_app.logout"),
+        ):
+            res_logout = _run(
+                mw.dispatch(
+                    _make_request("POST", "/api/auth/logout", headers=logout_headers),
+                    web_app.api_auth_logout,
+                )
+            )
+        self.assertEqual(res_logout.status_code, 200)
+        logout_cookies = [v.decode("latin-1") for k, v in res_logout.raw_headers if k == b"set-cookie"]
+        self.assertFalse(any("new-tok" in c for c in logout_cookies), logout_cookies)
+        self.assertTrue(any(c.startswith('nl2sql_access_token="";') or c.startswith("nl2sql_access_token=;") for c in logout_cookies), logout_cookies)
+
 
 if __name__ == "__main__":
     unittest.main()
