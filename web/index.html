@@ -608,10 +608,15 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   async function downloadPdf(columns, rows, sqlText, filename){
     var res = await fetch("/api/export/pdf", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
       body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_report"})
     });
-    if(!res.ok) return;
+    if(!res.ok){
+      var err = await res.json().catch(function(){return {};});
+      alert(err.error || ("PDF export failed (" + res.status + ")."));
+      return;
+    }
     var blob = await res.blob();
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -624,30 +629,19 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   async function downloadExcel(columns, rows, sqlText, filename){
     var res = await fetch("/api/export/excel", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
       body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_result"})
     });
-    if(!res.ok) return;
+    if(!res.ok){
+      var err = await res.json().catch(function(){return {};});
+      alert(err.error || ("Excel export failed (" + res.status + ")."));
+      return;
+    }
     var blob = await res.blob();
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = (filename || "nl2sql_result") + ".xlsx";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  }
-
-  async function downloadPdf(columns, rows, sqlText, filename){
-    var res = await fetch("/api/export/pdf", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_report"})
-    });
-    if(!res.ok) return;
-    var blob = await res.blob();
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = (filename || "nl2sql_report") + ".pdf";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

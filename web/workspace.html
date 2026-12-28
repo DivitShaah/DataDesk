@@ -870,10 +870,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   async function downloadExcel(columns, rows, sqlText, filename){
     var res = await fetch("/api/export/excel", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
       body: JSON.stringify({columns: columns || [], rows: rows || [], sql: sqlText || "", filename: filename || "nl2sql_result"})
     });
-    if(!res.ok) return;
+    if(!res.ok){
+      var err = await res.json().catch(function(){return {};});
+      alert(err.error || ("Excel export failed (" + res.status + ")."));
+      return;
+    }
     var blob = await res.blob();
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = (filename || "nl2sql_result") + ".xlsx";
@@ -907,7 +912,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   async function downloadPdf(columns, rows, sqlText, filename, queryLabel, chartPngDataUrl){
     var res = await fetch("/api/export/pdf", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
       body: JSON.stringify({
         columns: columns || [],
         rows: rows || [],
@@ -917,7 +923,11 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         filename: filename || "nl2sql_report"
       })
     });
-    if(!res.ok) return;
+    if(!res.ok){
+      var err = await res.json().catch(function(){return {};});
+      alert(err.error || ("PDF export failed (" + res.status + ")."));
+      return;
+    }
     var blob = await res.blob();
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = (filename || "nl2sql_report") + ".pdf";
@@ -1461,8 +1471,13 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       { id: "scatter", label: "Scatter", disabled: info.numCols.length < 2 }
     ];
     var typeNames = { bar: "Bar Chart", line: "Line / Area Chart", donut: "Donut Chart", kpi: "KPI Cards", scatter: "Scatter Plot" };
+    var ribbonResizeObserver = null;
 
     function paint(){
+      if(ribbonResizeObserver){
+        ribbonResizeObserver.disconnect();
+        ribbonResizeObserver = null;
+      }
       var isDateCol = info.dateCols.indexOf(stateVis.labelCol) >= 0;
       var series = prepareSeriesData(rows || [], stateVis.labelCol, stateVis.metricCol, stateVis.aggMode, stateVis.sortMode, isDateCol);
       var insights = buildAiInsights(series.items, stateVis.labelCol, stateVis.metricCol, stateVis.aggMode, isDateCol);
@@ -1579,8 +1594,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             layoutLabels(progress);
           }
           if(typeof ResizeObserver !== "undefined" && plot){
-            var ro = new ResizeObserver(setupTicks);
-            [plot, stampEl].concat(ticks).forEach(function(t){ if(t) ro.observe(t); });
+            ribbonResizeObserver = new ResizeObserver(setupTicks);
+            [plot, stampEl].concat(ticks).forEach(function(t){ if(t) ribbonResizeObserver.observe(t); });
           }
           setupTicks();
 
@@ -3462,14 +3477,18 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     apiKeyEl.value = "";
     _hideAiKeyReveal();
     if(r.ok){
-      if(state.user && state.user.tenant){
+      var hasTenant = Boolean(state.user && state.user.tenant);
+      if(hasTenant){
         // Automatically switch company billing mode to own_key on successful BYOK save.
         await api("/api/tenant/billing", {
           method: "PUT",
           body: JSON.stringify({ billing_mode: "own_key" })
         });
       }
-      fb.innerHTML = '<div class="ok-box">Validated, encrypted ('+esc(r.data.masked_key || "")+'), and switched to Own Key mode.</div>';
+      var saveMsg = hasTenant
+        ? 'Validated, encrypted ('+esc(r.data.masked_key || "")+'), and switched to Own Key mode.'
+        : 'Validated and encrypted ('+esc(r.data.masked_key || "")+'). Your personal API key is now active.';
+      fb.innerHTML = '<div class="ok-box">'+saveMsg+'</div>';
       loadTenantAiKeyPanel();
       loadAiStatusLine();
     } else {
@@ -3481,7 +3500,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var fb = document.getElementById("ai-key-fb");
     var r = await api("/api/tenant/ai-key", { method: "DELETE" });
     if(r.ok){
-      fb.innerHTML = '<div class="ok-box">Company API key revoked. Reverted to platform default.</div>';
+      var revokeMsg = (state.user && state.user.tenant)
+        ? "Company API key revoked. Reverted to platform default."
+        : "API key revoked. Reverted to platform default.";
+      fb.innerHTML = '<div class="ok-box">'+revokeMsg+'</div>';
       loadTenantAiKeyPanel();
       loadAiStatusLine();
     } else {

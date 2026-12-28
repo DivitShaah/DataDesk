@@ -293,33 +293,6 @@ button,input{font-family:inherit;color:inherit}
 
 <script>
 (function(){
-  (function(){
-    var v1 = document.querySelector('.hero-photo video');
-    if(!v1) return;
-    var v2 = v1.cloneNode(true);
-    v2.removeAttribute('autoplay');
-    v2.style.opacity = '0';
-    v1.style.transition = 'opacity 1.15s ease-in-out';
-    v2.style.transition = 'opacity 1.15s ease-in-out';
-    v1.parentNode.insertBefore(v2, v1.nextSibling);
-    [v1, v2].forEach(function(v){ v.muted=true; v.defaultMuted=true; v.playsInline=true; v.loop=false; });
-    var cur = v1, nxt = v2, fading = false, targetOp = getComputedStyle(v1).opacity || '1';
-    var kick = function(v){ try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
-    kick(cur);
-    cur.addEventListener('canplay', function(){ kick(cur); }, {once:true});
-    document.addEventListener('touchstart', function(){ kick(cur); }, {once:true, passive:true});
-    function onTick(){
-      if(fading || !cur.duration || isNaN(cur.duration)) return;
-      if(cur.currentTime >= cur.duration - 1.2){
-        fading = true; nxt.currentTime = 0; kick(nxt);
-        nxt.style.opacity = targetOp; cur.style.opacity = '0';
-        setTimeout(function(){ cur.pause(); cur.currentTime = 0; var t = cur; cur = nxt; nxt = t; fading = false; }, 1150);
-      }
-    }
-    v1.addEventListener('timeupdate', onTick); v2.addEventListener('timeupdate', onTick);
-    v1.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
-    v2.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
-  })();
   function esc(v){
     return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   }
@@ -339,6 +312,9 @@ button,input{font-family:inherit;color:inherit}
   var authCode = params.get("code");
   if(authCode){
     if(overlay) overlay.classList.remove("hidden");
+    params.delete("code");
+    var cleanQuery = params.toString();
+    history.replaceState(null, "", window.location.pathname + (cleanQuery ? "?" + cleanQuery : "") + window.location.hash);
     fetch("/api/auth/oauth/exchange", {
       method: "POST",
       credentials: "same-origin",
@@ -521,6 +497,7 @@ button,input{font-family:inherit;color:inherit}
       if(!res.ok){
         fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign up failed.")+'</div>';
       } else if(data.user){
+        sessionStorage.removeItem("nl2sql_onboarding_warning");
         setTokens(data.user.access_token, data.user.refresh_token || "", data.user);
         window.location.href = "/workspace";
       } else if(data.onboarding_pending_recovery){
