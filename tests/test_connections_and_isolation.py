@@ -68,11 +68,15 @@ class _FakeConnTable:
                     updated.append(dict(r))
             return SimpleNamespace(data=updated)
         if self._op == "delete":
-            remaining = [
-                r for r in self._rows if not all(r.get(k) == v for k, v in self._filters)
-            ]
+            deleted = []
+            remaining = []
+            for r in self._rows:
+                if all(r.get(k) == v for k, v in self._filters):
+                    deleted.append(dict(r))
+                else:
+                    remaining.append(r)
             self._rows[:] = remaining
-            return SimpleNamespace(data=[])
+            return SimpleNamespace(data=deleted)
         matched = [
             r for r in self._rows if all(r.get(k) == v for k, v in self._filters)
         ]
@@ -417,6 +421,46 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
         self.assertEqual(first.id, second.id)
         self.assertEqual(len(self.svc.connections), 1)
         self.assertEqual(self.svc.audits[-1]["event_type"], "connection_updated")
+
+    def test_delete_user_connection_raises_when_missing_or_unowned_without_dispose_or_audit(self):
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            summary_a = save_user_connection(
+                user_id="user-a",
+                user_email="a@example.com",
+                name="Conn A",
+                provider="postgresql",
+                host="db.a.example",
+                port=5432,
+                dbname="postgres",
+                db_user="ro_a",
+                password="pw-a",
+                discover_schema=False,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+        with patch("services.connection_service.dispose_tenant_engines") as mock_dispose:
+            with self.assertRaisesRegex(ConnectionServiceError, "not found or access denied"):
+                delete_user_connection(
+                    user_id="user-b",
+                    user_email="b@example.com",
+                    connection_id=summary_a.id,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaisesRegex(ConnectionServiceError, "not found or access denied"):
+                delete_user_connection(
+                    user_id="user-a",
+                    user_email="a@example.com",
+                    connection_id="nonexistent-id",
+                    service_client_factory=lambda: self.svc,
+                )
+            mock_dispose.assert_not_called()
+
+        self.assertEqual(len(self.svc.connections), 1)
+        self.assertFalse(any(a["event_type"] == "connection_deleted" for a in self.svc.audits))
 
 
 if __name__ == "__main__":

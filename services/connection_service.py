@@ -807,7 +807,10 @@ def delete_user_connection(
     client = service_client_factory()
     query = client.table("user_connections").delete().eq("id", connection_id)
     query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
-    query.execute()
+    response = query.execute()
+    rows = getattr(response, "data", None) or []
+    if not rows:
+        raise ConnectionServiceError("Database connection not found or access denied.")
     dispose_tenant_engines(tenant_id or user_id, connection_id)
     write_audit_log(
         event_type="connection_deleted",

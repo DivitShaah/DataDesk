@@ -747,6 +747,90 @@ class ConnectorsTests(unittest.TestCase):
         self.assertIn("my ds.t 1", schema)
         self.assertTrue(any("/datasets/my%20ds/tables/t%201" in u for u in called_urls))
 
+    def test_pinned_http_post_json_wraps_json_decode_and_http_exception(self) -> None:
+        import http.client
+        from unittest.mock import MagicMock
+        from services.connectors import ConnectorError, _pinned_http_post_json
+
+        fake_conn = MagicMock()
+        fake_resp = MagicMock()
+        fake_resp.status = 200
+        fake_resp.read.return_value = b"not-json"
+        fake_conn.getresponse.return_value = fake_resp
+
+        with patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]), \
+             patch("services.ai_providers._PinnedHTTPSConnection", return_value=fake_conn):
+            with self.assertRaisesRegex(ConnectorError, "invalid JSON"):
+                _pinned_http_post_json("https://example.com/q", body=b"{}", headers={})
+
+        bad_conn = MagicMock()
+        bad_conn.getresponse.side_effect = http.client.BadStatusLine("bad")
+        with patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]), \
+             patch("services.ai_providers._PinnedHTTPSConnection", return_value=bad_conn):
+            with self.assertRaisesRegex(ConnectorError, "Could not reach connector endpoint"):
+                _pinned_http_post_json("https://example.com/q", body=b"{}", headers={})
+
+    def test_cloudflare_d1_handles_null_result_entry(self) -> None:
+        from services.connectors import _cloudflare_d1_query
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"success": True, "result": [None]}):
+            cols, rows = _cloudflare_d1_query("acct_1", "db_1", "tok", "SELECT 1")
+        self.assertEqual((cols, rows), ([], []))
+
+    def test_clickhouse_query_preserves_ipv6_brackets(self) -> None:
+        from services.connectors import _clickhouse_query
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"meta": [], "data": []}) as mock_post:
+            _clickhouse_query("2001:db8::1", 8443, "default", "ro", "pw", "SELECT 1")
+            self.assertTrue(mock_post.call_args[0][0].startswith("https://[2001:db8::1]:8443/"))
+
+            _clickhouse_query("[2001:db8::1]", 8123, "default", "ro", "pw", "SELECT 1")
+            self.assertTrue(mock_post.call_args[0][0].startswith("http://[2001:db8::1]:8123/"))
+
+    def test_mongo_client_checks_ssrf_for_mongodb_net_hosts(self) -> None:
+        import sys
+        from unittest.mock import MagicMock
+        from services.connectors import _mongo_client
+        from services.security import SSRFValidationError
+
+        fake_pymongo = MagicMock()
+        with patch.dict(sys.modules, {"pymongo": fake_pymongo}), \
+             patch("services.connectors._ssrf_check_host", side_effect=SSRFValidationError("blocked")) as mock_ssrf:
+            with self.assertRaises(SSRFValidationError):
+                _mongo_client("cluster0.abcde.mongodb.net", 27017, "u", "p")
+            mock_ssrf.assert_called_once_with("cluster0.abcde.mongodb.net")
+            fake_pymongo.MongoClient.assert_not_called()
+
+    def test_mongodb_rejects_invalid_spec_limit_and_pipeline_stage_types(self) -> None:
+        from services.connectors import ConnectorError
+
+        bad_inputs = [
+            "{not-json",
+            "[]",
+            "null",
+            "123",
+            json.dumps({"collection": "orders", "filter": {}, "limit": "10"}),
+            json.dumps({"collection": "orders", "filter": {}, "limit": True}),
+            json.dumps({"collection": "orders", "filter": {}, "limit": 1.5}),
+            json.dumps({"collection": "orders", "pipeline": ["$match"]}),
+            json.dumps({"collection": "orders", "pipeline": [None]}),
+            json.dumps({"collection": "orders", "pipeline": [{"$match": {}}, 42]}),
+        ]
+        with patch("services.connectors._mongo_client") as mock_client:
+            for raw_q in bad_inputs:
+                with self.subTest(raw_q=raw_q):
+                    with self.assertRaises(ConnectorError):
+                        execute_mongodb_readonly(
+                            host="1.1.1.1",
+                            port=27017,
+                            dbname="db",
+                            db_user="u",
+                            password="p",
+                            query_json=raw_q,
+                            allowed_collections=frozenset({"orders"}),
+                        )
+            mock_client.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

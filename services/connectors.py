@@ -707,10 +707,13 @@ def _pinned_http_post_json(
             raw = resp.read()
             if status < 200 or status >= 300:
                 raise ConnectorError(f"Connector endpoint returned HTTP {status}.")
-            return json.loads(raw.decode("utf-8"))
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ConnectorError("Connector endpoint returned invalid JSON.") from exc
         except ConnectorError:
             raise
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
             last_err = exc
         finally:
             conn.close()
@@ -720,7 +723,13 @@ def _pinned_http_post_json(
 def _clickhouse_query(host: str, port: int, dbname: str, db_user: str, password: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
     scheme = "http" if int(port) in (80, 8123) else "https"
     qs = urllib.parse.urlencode({"database": dbname, "default_format": "JSON"})
-    url = f"{scheme}://{_extract_hostname(host)}:{int(port)}/?{qs}"
+    clean_host = _extract_hostname(host)
+    url_host = (
+        f"[{clean_host}]"
+        if ":" in clean_host and not (clean_host.startswith("[") and clean_host.endswith("]"))
+        else clean_host
+    )
+    url = f"{scheme}://{url_host}:{int(port)}/?{qs}"
     auth = base64.b64encode(f"{db_user}:{password}".encode("utf-8")).decode("ascii")
     payload = _pinned_http_post_json(
         url,
@@ -780,8 +789,13 @@ def _cloudflare_d1_query(account_id: str, db_id: str, api_token: str, sql: str) 
         first_err = errors[0] if errors and isinstance(errors[0], dict) else {}
         err_msg = str(first_err.get("message") or "Cloudflare D1 query failed.")
         raise ConnectorError(f"Cloudflare D1 query failed: {err_msg[:220]}")
-    first = (payload.get("result") or [{}])[0]
-    if isinstance(first, dict) and first.get("success") is False:
+    raw_results = payload.get("result")
+    first = (
+        raw_results[0]
+        if isinstance(raw_results, list) and raw_results and isinstance(raw_results[0], dict)
+        else {}
+    )
+    if first.get("success") is False:
         raise ConnectorError("Cloudflare D1 query did not succeed.")
     rows = list(first.get("results") or [])
     cols = list(rows[0].keys()) if rows else []
@@ -909,10 +923,10 @@ def _mongo_client(host: str, port: int, db_user: str, password: str):
     import pymongo
 
     clean_host = _extract_hostname(host)
+    resolved = _ssrf_check_host(clean_host)
     if clean_host.endswith(".mongodb.net"):
         uri = f"mongodb+srv://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{clean_host}/?retryWrites=true&w=majority"
     else:
-        resolved = _ssrf_check_host(clean_host)
         target = resolved[0] if resolved else clean_host
         uri = f"mongodb://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{target}:{int(port)}/"
     return pymongo.MongoClient(uri, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000)
@@ -1331,17 +1345,29 @@ def execute_mongodb_readonly(
     max_rows: int = 200,
 ) -> pd.DataFrame:
     """Execute a read-only MongoDB find or aggregation pipeline safely."""
-    spec = json.loads(query_json)
+    try:
+        spec = json.loads(query_json)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ConnectorError("MongoDB query must be valid JSON.") from exc
+    if not isinstance(spec, dict):
+        raise ConnectorError("MongoDB query must be a JSON object.")
     coll = str(spec.get("collection") or "")
     if coll not in allowed_collections:
         raise ValueError(f"Collection '{coll}' is not permitted.")
 
     cap = max(1, int(max_rows))
     raw_limit = spec.get("limit")
-    limit = cap if raw_limit is None else max(1, min(int(raw_limit), cap))
+    if raw_limit is None:
+        limit = cap
+    else:
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+            raise ConnectorError("MongoDB query 'limit' must be an integer.")
+        limit = max(1, min(raw_limit, cap))
 
     use_pipeline = "pipeline" in spec and isinstance(spec["pipeline"], list)
     if use_pipeline:
+        if not all(isinstance(stage, dict) for stage in spec["pipeline"]):
+            raise ConnectorError("MongoDB aggregation pipeline stages must be JSON objects.")
         _validate_mongo_expr(spec["pipeline"])
     else:
         filt = spec.get("filter") if isinstance(spec.get("filter"), dict) else {}
