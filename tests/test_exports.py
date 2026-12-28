@@ -113,18 +113,35 @@ class ExportAndChartTests(unittest.TestCase):
         for ch in r'\/*?:[]':
             self.assertNotIn(ch, title)
 
+        # Truncation at 31 chars must not leave leading/trailing apostrophes or spaces
+        tricky = "a" * 30 + "'extra"
+        xlsx2 = dataframe_to_excel_bytes(["a"], [{"a": 1}], sheet_name=tricky)
+        wb2 = load_workbook(io.BytesIO(xlsx2))
+        title2 = wb2.sheetnames[0]
+        self.assertFalse(title2.startswith("'"))
+        self.assertFalse(title2.endswith("'"))
+        self.assertEqual(title2, "a" * 30)
+
+        xlsx3 = dataframe_to_excel_bytes(["a"], [{"a": 1}], sheet_name=" ' ' " + "b" * 29 + " ' ' ")
+        wb3 = load_workbook(io.BytesIO(xlsx3))
+        title3 = wb3.sheetnames[0]
+        self.assertEqual(title3, "b" * 29)
+
     def test_pdf_safe_maps_common_currency_and_punctuation_unicode(self):
         from services.export_service import _pdf_safe
 
-        out = _pdf_safe("₹100 €20 £30 ¥40 — ‘hi’ “bye”")
+        out = _pdf_safe("₹100 €20 £30 ¥40 — 2020–2025 … • ‘hi’ “bye”")
         self.assertIn("Rs.100", out)
         self.assertIn("EUR20", out)
         self.assertIn("GBP30", out)
         self.assertIn("JPY40", out)
         self.assertIn("--", out)
-        self.assertIn("'", out)
+        self.assertIn("2020-2025", out)
+        self.assertIn("...", out)
+        self.assertIn("- 'hi'", out)
         self.assertIn('"bye"', out)
         self.assertNotIn("?100", out)
+        self.assertNotIn("?", out)
 
 
 if __name__ == "__main__":

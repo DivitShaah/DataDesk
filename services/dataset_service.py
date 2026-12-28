@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -43,10 +44,16 @@ class DatasetServiceError(RuntimeError):
 
 
 def _safe_user_dir(user_id: str) -> Path:
-    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", (user_id or "").strip())
+    raw = (user_id or "").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", raw)
     if not cleaned:
         raise DatasetServiceError("Invalid user identity.")
-    path = USER_DATASETS_DIR / cleaned
+    if cleaned != raw:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        dirname = f"{cleaned[:40]}_{digest}"
+    else:
+        dirname = cleaned
+    path = USER_DATASETS_DIR / dirname
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -129,11 +136,20 @@ def _validate_xlsx_zip(raw_bytes: bytes) -> None:
                     f"Excel workbook exceeds the {MAX_XLSX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB uncompressed limit."
                 )
             worksheet_count = sum(1 for info in infos if _XLSX_WORKSHEET_RE.match(info.filename))
+            max_wb_xml_bytes = 5 * 1024 * 1024
             if "xl/workbook.xml" in zf.namelist():
                 wb_info = zf.getinfo("xl/workbook.xml")
-                if wb_info.file_size <= 5 * 1024 * 1024:
-                    wb_xml = zf.read(wb_info)
-                    worksheet_count = max(worksheet_count, len(_XLSX_SHEET_TAG_RE.findall(wb_xml)))
+                if wb_info.file_size > max_wb_xml_bytes:
+                    raise DatasetServiceError(
+                        "Excel workbook metadata exceeds the 5 MB limit."
+                    )
+                with zf.open(wb_info) as wb_fh:
+                    wb_xml = wb_fh.read(max_wb_xml_bytes + 1)
+                if len(wb_xml) > max_wb_xml_bytes:
+                    raise DatasetServiceError(
+                        "Excel workbook metadata exceeds the 5 MB limit."
+                    )
+                worksheet_count = max(worksheet_count, len(_XLSX_SHEET_TAG_RE.findall(wb_xml)))
             if worksheet_count > MAX_XLSX_SHEETS:
                 raise DatasetServiceError(
                     f"Excel workbook exceeds the maximum allowed sheet count ({MAX_XLSX_SHEETS})."

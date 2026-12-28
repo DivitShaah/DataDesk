@@ -63,8 +63,8 @@ def dataframe_to_excel_bytes(
     """Serialize query results to an in-memory .xlsx workbook with formula protection."""
     wb = Workbook()
     ws = wb.active
-    clean_sheet = _INVALID_SHEET_CHARS_RE.sub("_", _ILLEGAL_XML_RE.sub("", sheet_name or "")).strip("'")
-    ws.title = clean_sheet[:31].strip() or "Results"
+    clean_sheet = _INVALID_SHEET_CHARS_RE.sub("_", _ILLEGAL_XML_RE.sub("", sheet_name or "")).strip(" \t\r\n'")
+    ws.title = clean_sheet[:31].strip(" \t\r\n'") or "Results"
 
     header_font = Font(bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="18181B", end_color="18181B", fill_type="solid")
@@ -114,6 +114,10 @@ _PDF_UNICODE_MAP = str.maketrans({
     "£": "GBP",
     "¥": "JPY",
     "—": "--",
+    "–": "-",
+    "…": "...",
+    "•": "-",
+    "‘": "'",
     "’": "'",
     "“": '"',
     "”": '"',

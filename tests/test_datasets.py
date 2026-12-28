@@ -294,6 +294,29 @@ class UserDatasetServiceTests(unittest.TestCase):
         self.assertNotIn("/etc/ssl/private", str(ctx_url.exception))
         self.assertNotIn("detail", str(ctx_url.exception))
 
+    def test_safe_user_dir_avoids_collisions_for_special_chars(self):
+        d_plain = ds_svc._safe_user_dir("usera")
+        d_dot = ds_svc._safe_user_dir("user.a")
+        d_slash = ds_svc._safe_user_dir("user/a")
+        d_colon = ds_svc._safe_user_dir("user:a")
+
+        self.assertEqual(d_plain.name, "usera")
+        self.assertEqual(len({d_plain, d_dot, d_slash, d_colon}), 4)
+        self.assertEqual(d_dot, ds_svc._safe_user_dir("user.a"))
+
+        with self.assertRaises(ds_svc.DatasetServiceError):
+            ds_svc._safe_user_dir("...")
+
+    def test_validate_xlsx_zip_rejects_oversized_workbook_xml(self):
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("xl/workbook.xml", b"<workbook>" + b" " * (5 * 1024 * 1024 + 16) + b"</workbook>")
+        with self.assertRaises(ds_svc.DatasetServiceError) as ctx:
+            ds_svc._validate_xlsx_zip(buf.getvalue())
+        self.assertIn("5 mb", str(ctx.exception).lower())
+
 
 if __name__ == "__main__":
     unittest.main()
