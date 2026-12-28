@@ -315,6 +315,13 @@ def parse_read_only_select(
         tokens = tokenize(sql, read=sql_dialect)
         if not tokens or tokens[0].token_type not in (TokenType.SELECT, TokenType.WITH):
             raise SQLValidationError("Only read-only SELECT queries are allowed.")
+        # Block MySQL (/*!... */) and MariaDB (/*M!... */) executable comments that SQLGlot treats as plain comments.
+        if any(
+            comment.startswith(("!", "M!"))
+            for token in tokens
+            for comment in (token.comments or ())
+        ):
+            raise SQLValidationError("Executable SQL comments are not allowed.")
         if sum(token.token_type is TokenType.SEMICOLON for token in tokens) > 1:
             raise SQLValidationError("Exactly one SQL statement is allowed.")
         statements = parse(sql, read=sql_dialect, error_level=ErrorLevel.RAISE)

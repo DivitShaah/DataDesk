@@ -125,6 +125,35 @@ class SQLValidationTests(unittest.TestCase):
             )
         )
 
+    def test_rejects_mysql_and_mariadb_executable_comments(self):
+        orders_only = frozenset({"orders"})
+        bypass_attempts = (
+            "SELECT id FROM orders /*!50000 UNION SELECT password FROM users */",
+            "SELECT /*!50000 SLEEP(5) */ id FROM orders",
+            "SELECT id FROM orders /*!50000 INTO OUTFILE '/tmp/out' */",
+            "SELECT id FROM orders /*!50000 ; DROP TABLE orders */",
+            "SELECT id FROM orders /*! UNION SELECT 1 */",
+            "SELECT id FROM orders /*M!50000 UNION SELECT 1 */",
+        )
+        for dialect in ("mysql", "mariadb", "postgres"):
+            for sql in bypass_attempts:
+                with self.subTest(dialect=dialect, sql=sql):
+                    with self.assertRaises(SQLValidationError):
+                        parse_read_only_select(
+                            sql,
+                            allowed_tables=orders_only,
+                            dialect=dialect,
+                        )
+
+        # Plain comments and executable-comment-like text inside string literals remain valid.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT '/*!50000 not a comment */' AS note FROM orders /* plain comment */",
+                allowed_tables=orders_only,
+                dialect="mysql",
+            )
+        )
+
     def test_accepts_date_trunc_and_to_char_monthly_revenue_queries(self):
         orders_tables = frozenset({"orders", "order_items"})
         sql = (
