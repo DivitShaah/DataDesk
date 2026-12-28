@@ -629,7 +629,9 @@ async def api_demo_query(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_DEMO_RATE_LIMITER, request, scope="demo")
     if limited is not None:
         return limited
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     question = str(body.get("question") or "")
 
     from services.ai_gateway import reset_ai_request_context, set_ai_request_context
@@ -960,7 +962,9 @@ async def api_presentation_query(request: Request) -> JSONResponse:
     if limited is not None:
         return limited
 
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     question = str(body.get("question") or "")
     from services.ai_gateway import reset_ai_request_context, set_ai_request_context
     from services.billing_service import BillingBlockedError
@@ -1269,7 +1273,9 @@ async def api_connections_query(request: Request) -> JSONResponse:
         return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     question = str(body.get("question") or "")
     requested_lang = str(body.get("target_language") or "")
 
@@ -1308,9 +1314,14 @@ async def api_connections_query(request: Request) -> JSONResponse:
             {"error": "Access denied: your department role does not have permission for this database."},
             status_code=403,
         )
-    schema_prompt = format_schema_for_prompt(summary.cached_schema, permitted)
     meta = CONNECTOR_BY_ID.get(summary.provider) or {}
     dialect = str(meta.get("dialect") or "postgres")
+    schema_prompt = format_schema_for_prompt(
+        summary.cached_schema,
+        permitted,
+        provider=summary.provider,
+        dialect=dialect,
+    )
 
     from services.ai_gateway import (
         commit_deferred_trial_unit,
@@ -1494,7 +1505,9 @@ async def api_datasets_upload(request: Request) -> JSONResponse:
     if not _can_manage_sources(tenant_ctx):
         return JSONResponse({"error": "Only Company Admins can upload datasets."}, status_code=403)
     owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     filename = str(body.get("filename") or "")
     dataset_name = str(body.get("name") or "")
     raw_b64 = str(body.get("content_base64") or "")
@@ -1522,7 +1535,9 @@ async def api_datasets_import_url(request: Request) -> JSONResponse:
     if not _can_manage_sources(tenant_ctx):
         return JSONResponse({"error": "Only Company Admins can import datasets."}, status_code=403)
     owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         record = import_url_dataset(
             owner_key,
@@ -1569,7 +1584,9 @@ async def api_datasets_query(request: Request) -> JSONResponse:
         return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
     owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
     dataset_id = request.path_params["dataset_id"]
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     question = str(body.get("question") or "")
     requested_lang = str(body.get("target_language") or "")
     try:
@@ -1782,6 +1799,9 @@ async def api_tenant_overview(request: Request) -> JSONResponse:
 
 
 async def api_tenant_role_create(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_role_create")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1808,6 +1828,9 @@ async def api_tenant_role_create(request: Request) -> JSONResponse:
 
 
 async def api_tenant_role_update(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_role_update")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1836,6 +1859,9 @@ async def api_tenant_role_update(request: Request) -> JSONResponse:
 
 
 async def api_tenant_role_delete(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_role_delete")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1855,6 +1881,9 @@ async def api_tenant_role_delete(request: Request) -> JSONResponse:
 
 
 async def api_tenant_permission_set(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_permission_set")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1974,11 +2003,14 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
     body, err = await _read_json_object(request)
     if err is not None:
         return err
+    raw_active = body.get("is_active")
+    if not isinstance(raw_active, bool):
+        return JSONResponse({"error": "is_active must be a boolean."}, status_code=400)
     try:
         toggle_member_active(
             tenant_id=ctx.tenant_id,
             target_user_id=request.path_params["user_id"],
-            is_active=bool(body.get("is_active", True)),
+            is_active=raw_active,
             actor_user_id=user.user_id,
             actor_email=user.email,
         )
@@ -2006,6 +2038,9 @@ async def api_tenant_agent_get(request: Request) -> JSONResponse:
 
 async def api_tenant_agent_update(request: Request) -> JSONResponse:
     """Admin-only update of tenant SQL Planning & Verification Agent settings."""
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_agent_update")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -2063,6 +2098,9 @@ async def api_tenant_billing_get(request: Request) -> JSONResponse:
 
 async def api_tenant_billing_update(request: Request) -> JSONResponse:
     """Admin-only update of billing_mode, monthly_spend_limit_minor, and fallback toggle."""
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_billing_update")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:

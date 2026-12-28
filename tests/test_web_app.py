@@ -1320,17 +1320,162 @@ class WebAppTests(unittest.TestCase):
             (web_app.api_tenant_ai_key_set, "/api/tenant/ai-key", {}),
             (web_app.api_admin_user_active, "/api/admin/users/u-2/active", {"user_id": "u-2"}),
             (web_app.api_admin_user_role, "/api/admin/users/u-2/role", {"user_id": "u-2"}),
+            (web_app.api_demo_query, "/api/demo/query", {}),
+            (web_app.api_presentation_query, "/api/workspace/presentation/query", {}),
+            (web_app.api_connections_query, "/api/connections/c-1/query", {"conn_id": "c-1"}),
+            (web_app.api_datasets_upload, "/api/datasets/upload", {}),
+            (web_app.api_datasets_import_url, "/api/datasets/import-url", {}),
+            (web_app.api_datasets_query, "/api/datasets/ds-1/query", {"dataset_id": "ds-1"}),
         ]
+        user_demo = AuthenticatedUser(
+            user_id="u-demo",
+            email="demo@example.com",
+            full_name="Demo User",
+            role="demo",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
         with (
             patch("web_app._rate_limit_response", return_value=None),
             patch("web_app._require_verified_user", return_value=user),
             patch("web_app._resolve_tenant_ctx", return_value=ctx),
         ):
             for handler, path, params in handlers:
-                for raw in (b"{bad-json", b'["not","an","object"]'):
-                    with self.subTest(path=path, raw=raw):
-                        res = _run(handler(_raw_req(path, raw, path_params=params)))
-                        self.assertEqual(res.status_code, 400)
+                active_user = user_demo if handler is web_app.api_presentation_query else user
+                with patch("web_app._require_verified_user", return_value=active_user):
+                    for raw in (b"{bad-json", b'["not","an","object"]'):
+                        with self.subTest(path=path, raw=raw):
+                            res = _run(handler(_raw_req(path, raw, path_params=params)))
+                            self.assertEqual(res.status_code, 400)
+
+    def test_low_web_fixes_35_37_38(self):
+        from services.connection_service import ConnectionSummary
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="u-adm",
+            email="adm@example.com",
+            full_name="Admin User",
+            role="admin",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        ctx = TenantContext(
+            tenant_id="t-adm",
+            tenant_name="Admin Corp",
+            tenant_slug="admin-corp",
+            role_id="r-admin",
+            role_name="Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+
+        # #35: api_connections_query forwards provider and dialect to format_schema_for_prompt
+        summary = ConnectionSummary(
+            id="c-mysql",
+            user_id="u-adm",
+            name="MySQL Prod",
+            provider="mysql",
+            host="db.example.com",
+            port=3306,
+            dbname="app",
+            db_user="ro",
+            sslmode="require",
+            selected_tables=["orders"],
+            cached_schema={"orders": [{"column": "id", "type": "int"}]},
+            last_status="ok",
+            last_tested_at=None,
+        )
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=ctx),
+            patch("web_app.get_owned_connection_context", return_value=(summary, None, {}, {})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+            patch("web_app.format_schema_for_prompt", return_value="schema") as mock_fmt,
+            patch("services.sql_agent.get_tenant_agent_settings", return_value={"enabled": False}),
+            patch("web_app.process_intelligent_question", return_value={"status": "empty", "results": [], "row_count": 0}),
+            patch("web_app.record_query_log"),
+            patch("web_app.write_audit_log"),
+        ):
+            res_conn = _run(
+                web_app.api_connections_query(
+                    _make_request(
+                        "POST",
+                        "/api/connections/c-mysql/query",
+                        path_params={"conn_id": "c-mysql"},
+                        json_body={"question": "show orders"},
+                    )
+                )
+            )
+        self.assertIn(res_conn.status_code, (200, 400, 502))
+        mock_fmt.assert_called_once_with(
+            summary.cached_schema,
+            ["orders"],
+            provider="mysql",
+            dialect="mysql",
+        )
+
+        # #37a: api_tenant_member_active rejects non-bool is_active values (e.g., "false", 1, missing)
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=ctx),
+            patch("web_app.toggle_member_active") as mock_toggle,
+        ):
+            for bad_body in ({"is_active": "false"}, {"is_active": 1}, {"is_active": None}, {}):
+                with self.subTest(bad_body=bad_body):
+                    res_bad = _run(
+                        web_app.api_tenant_member_active(
+                            _make_request(
+                                "POST",
+                                "/api/tenant/members/u-2/active",
+                                path_params={"user_id": "u-2"},
+                                json_body=bad_body,
+                            )
+                        )
+                    )
+                    self.assertEqual(res_bad.status_code, 400)
+            mock_toggle.assert_not_called()
+
+            res_ok = _run(
+                web_app.api_tenant_member_active(
+                    _make_request(
+                        "POST",
+                        "/api/tenant/members/u-2/active",
+                        path_params={"user_id": "u-2"},
+                        json_body={"is_active": False},
+                    )
+                )
+            )
+            self.assertEqual(res_ok.status_code, 200)
+            mock_toggle.assert_called_once()
+            self.assertIs(mock_toggle.call_args.kwargs["is_active"], False)
+
+        # #37b: 6 tenant admin mutation routes enforce _rate_limit_response(_MUTATION_RATE_LIMITER, ...)
+        rate_resp = web_app.JSONResponse({"error": "Too many requests."}, status_code=429)
+        limited_routes = [
+            (web_app.api_tenant_role_create, "POST", "/api/tenant/roles", {}),
+            (web_app.api_tenant_role_update, "PATCH", "/api/tenant/roles/r-1", {"role_id": "r-1"}),
+            (web_app.api_tenant_role_delete, "DELETE", "/api/tenant/roles/r-1", {"role_id": "r-1"}),
+            (web_app.api_tenant_permission_set, "POST", "/api/tenant/permissions", {}),
+            (web_app.api_tenant_agent_update, "PUT", "/api/tenant/agent", {}),
+            (web_app.api_tenant_billing_update, "PATCH", "/api/tenant/billing", {}),
+        ]
+        with patch("web_app._rate_limit_response", return_value=rate_resp) as mock_rl:
+            for handler, method, path, params in limited_routes:
+                with self.subTest(route=path, method=method):
+                    res_rl = _run(handler(_make_request(method, path, path_params=params)))
+                    self.assertEqual(res_rl.status_code, 429)
+        self.assertEqual(mock_rl.call_count, 6)
+        for call in mock_rl.call_args_list:
+            self.assertIs(call.args[0], web_app._MUTATION_RATE_LIMITER)
 
 
 if __name__ == "__main__":
