@@ -272,6 +272,79 @@ class ConnectorsTests(unittest.TestCase):
                 self.assertTrue(1 <= int(payload["port"]) <= 65535)
                 self.assertTrue(payload["host"] and payload["dbname"] and payload["db_user"] and payload["encrypted_password"])
 
+    def test_save_user_connection_updates_existing_name_in_same_workspace(self) -> None:
+        from cryptography.fernet import Fernet
+        from services.connection_service import save_user_connection
+
+        fernet_key = Fernet.generate_key().decode("ascii")
+        stored_row = {
+            "id": "conn-dbx-1",
+            "user_id": "user-1",
+            "tenant_id": None,
+            "name": "DBX Test",
+            "provider": "databricks",
+            "host": "dbc-test.cloud.databricks.com",
+            "port": 443,
+            "dbname": "dev",
+            "db_user": "-",
+            "sslmode": "require",
+            "selected_tables": [],
+            "cached_schema": {},
+            "last_status": "ok",
+        }
+
+        class _UpdatableTable:
+            def __init__(self) -> None:
+                self.op = ""
+                self.updated_payload: dict | None = None
+
+            def select(self, *_a):
+                self.op = "select"
+                return self
+
+            def update(self, payload: dict):
+                self.op = "update"
+                self.updated_payload = payload
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self.op == "select":
+                    return type("Resp", (), {"data": [{"id": stored_row["id"], "tenant_id": None}]})()
+                row = dict(stored_row)
+                row.update(self.updated_payload or {})
+                return type("Resp", (), {"data": [row]})()
+
+        fake_tbl = _UpdatableTable()
+        fake_svc = type("Svc", (), {"table": lambda _s, n: fake_tbl})()
+
+        with patch("services.connection_service.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
+             patch("services.connection_service.write_audit_log") as mock_audit:
+            summary = save_user_connection(
+                user_id="user-1",
+                user_email="u@example.com",
+                name="DBX Test",
+                provider="databricks",
+                host="dbc-test.cloud.databricks.com",
+                port=443,
+                dbname="dev",
+                db_user="",
+                password="dapi-token",
+                sslmode="require",
+                extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "stepright"},
+                discover_schema=False,
+                encryption_key=fernet_key,
+                service_client_factory=lambda: fake_svc,
+            )
+        self.assertEqual(summary.id, "conn-dbx-1")
+        self.assertIsNotNone(fake_tbl.updated_payload)
+        self.assertEqual(mock_audit.call_args.kwargs["event_type"], "connection_updated")
+
 
 if __name__ == "__main__":
     unittest.main()

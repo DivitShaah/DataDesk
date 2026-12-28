@@ -507,6 +507,49 @@ def save_user_connection(
         "last_tested_at": tested_at,
     }
     client = service_client_factory()
+    existing_rows: list[dict[str, Any]] = []
+    try:
+        existing_res = (
+            client.table("user_connections")
+            .select("id,tenant_id")
+            .eq("user_id", user_id)
+            .eq("name", validated["name"])
+            .limit(1)
+            .execute()
+        )
+        existing_rows = getattr(existing_res, "data", None) or []
+    except AttributeError:
+        existing_rows = []
+
+    if existing_rows:
+        existing = existing_rows[0]
+        if (existing.get("tenant_id") or None) != (tenant_id or None):
+            raise ConnectionServiceError(
+                f"A connection named '{validated['name']}' already exists in another workspace. Choose a different Connection Name."
+            )
+        conn_id = str(existing["id"])
+        response = (
+            client.table("user_connections")
+            .update(payload)
+            .eq("id", conn_id)
+            .eq("user_id", user_id)
+            .execute()
+        )
+        rows = getattr(response, "data", None) or []
+        if not rows:
+            raise ConnectionServiceError("Could not update database connection.")
+        dispose_tenant_engines(user_id, connection_id=conn_id)
+        write_audit_log(
+            event_type="connection_updated",
+            email=user_email,
+            user_id=user_id,
+            actor_role="user",
+            status="success",
+            detail=f"Updated connection '{validated['name']}' ({mask_host(validated['host'])})",
+            service_client_factory=service_client_factory,
+        )
+        return _row_to_summary(rows[0])
+
     response = client.table("user_connections").insert(payload).execute()
     rows = getattr(response, "data", None) or []
     if not rows:
