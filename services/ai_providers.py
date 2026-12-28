@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import ssl
 import time
@@ -679,6 +680,9 @@ class AnthropicAdapter(AIProviderAdapter):
         )
 
 
+_SAFE_GEMINI_MODEL_RE = re.compile(r"^(?:models/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
 class GeminiAdapter(AIProviderAdapter):
     """Google Gemini generateContent API adapter."""
 
@@ -702,6 +706,13 @@ class GeminiAdapter(AIProviderAdapter):
         base_url: str = "",
     ) -> ProviderResponse:
         chosen_model = (model or "").strip() or self.default_model
+        if ".." in chosen_model or not _SAFE_GEMINI_MODEL_RE.fullmatch(chosen_model):
+            raise ProviderCallError(
+                "bad_request",
+                "Invalid Gemini model name.",
+            )
+        if chosen_model.startswith("models/"):
+            chosen_model = chosen_model[len("models/") :]
         gen_cfg: dict[str, Any] = {
             "temperature": temperature,
             "maxOutputTokens": max_output_tokens,

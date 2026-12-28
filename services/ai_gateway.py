@@ -670,6 +670,12 @@ def invoke_ai_chat(
                 question_id=question_id,
                 step=step,
             )
+        if req_ctx is not None:
+            req_ctx["tokens_used"] = (
+                int(req_ctx.get("tokens_used") or 0)
+                + int(resp.input_tokens or 0)
+                + int(resp.output_tokens or 0)
+            )
         return resp.text
     except ProviderCallError as exc:
         if workspace_scope == "solo" and effective_user_id and solo_reserved:

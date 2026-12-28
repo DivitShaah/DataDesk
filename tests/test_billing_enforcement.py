@@ -41,6 +41,7 @@ class _FakeBillingQuery:
         self._payload = None
         self._filters: list[tuple[str, str, object]] = []
         self._limit: int | None = None
+        self._range: tuple[int, int] | None = None
 
     def select(self, *_args):
         self._op = "select"
@@ -82,6 +83,10 @@ class _FakeBillingQuery:
 
     def limit(self, n: int):
         self._limit = n
+        return self
+
+    def range(self, start: int, end: int):
+        self._range = (start, end)
         return self
 
     def _matches(self, row: dict) -> bool:
@@ -126,7 +131,10 @@ class _FakeBillingQuery:
             res.data = updated
             return res
         matched = [dict(r) for r in rows if self._matches(r)]
-        if self._limit is not None:
+        if self._range is not None:
+            start, end = self._range
+            matched = matched[start : end + 1]
+        elif self._limit is not None:
             matched = matched[: self._limit]
         res.data = matched
         return res
@@ -790,6 +798,121 @@ class Milestone2BillingTests(unittest.TestCase):
                 self.assertIn(trial_events[0]["step"], ("plan", "generate", "review", "repair"))
         finally:
             reset_ai_request_context(tok2)
+
+    def test_solo_and_public_demo_update_tokens_used_for_token_budget(self):
+        from services.ai_gateway import (
+            get_ai_request_context,
+            invoke_ai_chat,
+            reset_ai_request_context,
+            set_ai_request_context,
+        )
+
+        svc = _FakeBillingServiceClient()
+        svc.store["solo_usage"].append({"user_id": "u-tok", "free_quota_total": 25, "free_quota_used": 0})
+        fake_resp = ProviderResponse("SELECT 1", 60, 40, "llama-3.3-70b-versatile", "groq", "req-tok")
+
+        with patch("services.billing_service.create_service_client", return_value=svc), \
+             patch("services.ai_key_service.get_decrypted_user_ai_key", return_value=None), \
+             patch("services.ai_gateway._call_platform_provider", return_value=fake_resp):
+            # Solo platform call increments tokens_used and blocks next call past token_budget
+            tok_solo = set_ai_request_context(user_id="u-tok", workspace_scope="solo", token_budget=100)
+            try:
+                invoke_ai_chat("sys", "step1")
+                self.assertEqual(get_ai_request_context()["tokens_used"], 100)
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    invoke_ai_chat("sys", "step2")
+                self.assertEqual(ctx.exception.code, "agent_token_budget")
+            finally:
+                reset_ai_request_context(tok_solo)
+
+            # Public Demo platform call increments tokens_used and blocks next call past token_budget
+            tok_demo = set_ai_request_context(workspace_scope="public_demo", token_budget=100)
+            try:
+                invoke_ai_chat("sys", "step1")
+                self.assertEqual(get_ai_request_context()["tokens_used"], 100)
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    invoke_ai_chat("sys", "step2")
+                self.assertEqual(ctx.exception.code, "agent_token_budget")
+            finally:
+                reset_ai_request_context(tok_demo)
+
+    def test_billing_aggregations_paginate_past_1000_rows(self):
+        from services.billing_service import (
+            _fetch_monthly_settled_spend_minor,
+            check_platform_caps,
+        )
+
+        # Wrap fake client to enforce PostgREST's 1,000-row per-response ceiling.
+        svc = _FakeBillingServiceClient()
+
+        class _CappedQuery(_FakeBillingQuery):
+            def execute(self):
+                res = super().execute()
+                if self._op == "select" and len(res.data) > 1000:
+                    res.data = res.data[:1000]
+                return res
+
+        def _capped_table(name: str):
+            return _CappedQuery(svc.store, name)
+
+        svc.table = _capped_table
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-big",
+                "billing_mode": "credits",
+                "free_quota_total": 0,
+                "free_quota_used": 0,
+                "credits_balance_minor": 1205,
+                "monthly_spend_limit_minor": 1000,
+                "allow_platform_fallback": False,
+            }
+        )
+        for i in range(1205):
+            svc.store["usage_events"].append(
+                {
+                    "id": f"ev-{i}",
+                    "tenant_id": "t-big",
+                    "workspace_scope": "tenant",
+                    "key_source": "platform",
+                    "status": "settled",
+                    "input_tokens": 2,
+                    "output_tokens": 1,
+                    "cost_minor": 1,
+                    "reserved_minor": 1,
+                    "created_at": "2099-01-01T00:00:00+00:00",
+                }
+            )
+            svc.store["credit_ledger"].append(
+                {
+                    "id": f"cl-{i}",
+                    "tenant_id": "t-big",
+                    "entry_type": "topup",
+                    "amount_minor": 1,
+                    "balance_after_minor": i + 1,
+                }
+            )
+
+        spent = _fetch_monthly_settled_spend_minor("t-big", service_client_factory=lambda: svc)
+        self.assertEqual(spent, 1205)
+
+        summary = get_tenant_billing_summary("t-big", is_admin=True, service_client_factory=lambda: svc)
+        self.assertEqual(summary["total_queries"], 1205)
+        self.assertEqual(summary["total_cost_minor"], 1205)
+        self.assertEqual(summary["total_input_tokens"], 2410)
+        self.assertEqual(summary["total_output_tokens"], 1205)
+
+        rec = reconcile_tenant_credit_balance("t-big", is_admin=True, service_client_factory=lambda: svc)
+        self.assertTrue(rec["matched"])
+        self.assertEqual(rec["ledger_sum_minor"], 1205)
+
+        with self.assertRaises(BillingBlockedError) as ctx:
+            check_platform_caps(
+                tenant_id="t-big",
+                limits={"global_daily_cap_minor": "1200"},
+                workspace_scope="tenant",
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(ctx.exception.code, "global_daily_cap")
 
 
 if __name__ == "__main__":

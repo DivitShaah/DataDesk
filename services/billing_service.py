@@ -287,6 +287,23 @@ def enforce_prompt_and_output_limits(
     return min(max(int(max_output_tokens or cap_out), 1), cap_out)
 
 
+_POSTGREST_PAGE_SIZE = 1000
+
+
+def _fetch_all_rows(query_factory, *, page_size: int = _POSTGREST_PAGE_SIZE) -> list[dict[str, Any]]:
+    """Paginate a PostgREST select query past the default 1,000-row cap."""
+    rows: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        res = query_factory().range(offset, offset + page_size - 1).execute()
+        batch = list(res.data or [])
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+        offset += page_size
+    return rows
+
+
 def check_platform_caps(
     *,
     tenant_id: str | None,
@@ -310,16 +327,16 @@ def check_platform_caps(
     try:
         svc = (service_client_factory or create_service_client)()
         if global_cap > 0:
-            res = (
-                svc.table("usage_events")
+            rows = _fetch_all_rows(
+                lambda: svc.table("usage_events")
                 .select("cost_minor,reserved_minor,status")
                 .in_("key_source", ["platform", "platform_fallback"])
                 .in_("status", ["reserved", "settled", "uncertain"])
                 .gte("created_at", today_start)
-                .execute()
+                .order("id")
             )
             spent_today = 0
-            for r in res.data or []:
+            for r in rows:
                 if r.get("status") == "settled":
                     spent_today += int(r.get("cost_minor") or 0)
                 else:
@@ -332,15 +349,15 @@ def check_platform_caps(
                 )
 
         if tenant_id and workspace_scope == "tenant":
-            u_res = (
-                svc.table("usage_events")
+            u_rows = _fetch_all_rows(
+                lambda: svc.table("usage_events")
                 .select("id")
                 .eq("tenant_id", tenant_id)
                 .eq("status", "uncertain")
                 .gte("created_at", today_start)
-                .execute()
+                .order("id")
             )
-            if len(u_res.data or []) >= uncertain_cap:
+            if len(u_rows) >= uncertain_cap:
                 raise BillingBlockedError(
                     "uncertain_daily_cap",
                     "Too many timed-out AI requests today. Please try again later.",
@@ -348,15 +365,15 @@ def check_platform_caps(
                 )
 
         if workspace_scope == "public_demo" and demo_cap > 0:
-            d_res = (
-                svc.table("usage_events")
+            d_rows = _fetch_all_rows(
+                lambda: svc.table("usage_events")
                 .select("id")
                 .eq("workspace_scope", "public_demo")
                 .in_("status", ["reserved", "settled", "uncertain"])
                 .gte("created_at", today_start)
-                .execute()
+                .order("id")
             )
-            if len(d_res.data or []) >= demo_cap:
+            if len(d_rows) >= demo_cap:
                 raise BillingBlockedError(
                     "public_demo_daily_cap",
                     "Public Demo daily AI limit reached. Sign in to continue.",
@@ -376,16 +393,16 @@ def _fetch_monthly_settled_spend_minor(
 ) -> int:
     month_start = _utc_month_start_iso()
     svc = (service_client_factory or create_service_client)()
-    res = (
-        svc.table("usage_events")
+    rows = _fetch_all_rows(
+        lambda: svc.table("usage_events")
         .select("cost_minor")
         .eq("tenant_id", tenant_id)
         .in_("key_source", ["platform", "platform_fallback"])
         .eq("status", "settled")
         .gte("created_at", month_start)
-        .execute()
+        .order("id")
     )
-    return sum(int(r.get("cost_minor") or 0) for r in (res.data or []))
+    return sum(int(r.get("cost_minor") or 0) for r in rows)
 
 
 def check_monthly_spend_limit_and_alerts(
@@ -988,13 +1005,13 @@ def get_tenant_billing_summary(
     alerts: list[dict[str, Any]] = []
     try:
         svc = (service_client_factory or create_service_client)()
-        ev_res = (
-            svc.table("usage_events")
+        ev_rows = _fetch_all_rows(
+            lambda: svc.table("usage_events")
             .select("input_tokens,output_tokens,cost_minor,status,key_source")
             .eq("tenant_id", tenant_id)
-            .execute()
+            .order("id")
         )
-        for ev in ev_res.data or []:
+        for ev in ev_rows:
             st = ev.get("status")
             if st == "settled":
                 total_queries += 1
@@ -1136,8 +1153,13 @@ def reconcile_tenant_credit_balance(
     if not b_res.data:
         raise BillingValidationError("Tenant billing record not found.")
     cached = int(b_res.data[0].get("credits_balance_minor") or 0)
-    l_res = svc.table("credit_ledger").select("amount_minor").eq("tenant_id", tenant_id).execute()
-    ledger_sum = sum(int(r.get("amount_minor") or 0) for r in (l_res.data or []))
+    l_rows = _fetch_all_rows(
+        lambda: svc.table("credit_ledger")
+        .select("amount_minor")
+        .eq("tenant_id", tenant_id)
+        .order("id")
+    )
+    ledger_sum = sum(int(r.get("amount_minor") or 0) for r in l_rows)
     discrepancy = cached - ledger_sum
     return {
         "tenant_id": tenant_id,

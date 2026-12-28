@@ -355,6 +355,44 @@ class ProviderAdapterAndGatewayTests(unittest.TestCase):
                 self.assertEqual(out, '{"ok":true}')
                 mock_gemini.assert_called_once()
 
+    def test_gemini_adapter_validates_model_override_against_url_injection(self):
+        adapter = get_provider_adapter("gemini")
+        for bad_model in (
+            "../other-endpoint",
+            "models/gemini-2.5-flash/extra",
+            "gemini-2.5-flash..evil",
+            "gemini-2.5-flash?key=injected",
+            "gemini-2.5-flash#frag",
+            "gemini 2.5 flash",
+            "models/",
+        ):
+            with self.subTest(bad_model=bad_model):
+                with self.assertRaises(ProviderCallError) as ctx:
+                    adapter.chat_completion(
+                        "AIzaTestKey1234567890",
+                        "sys",
+                        "user",
+                        model=bad_model,
+                    )
+                self.assertEqual(ctx.exception.category, "bad_request")
+
+        fake_body = {
+            "candidates": [{"content": {"parts": [{"text": '{"ok":true}'}]}}],
+            "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3},
+        }
+        with patch("services.ai_providers._http_post_json", return_value=fake_body) as mock_post:
+            resp = adapter.chat_completion(
+                "AIzaTestKey1234567890",
+                "sys",
+                "user",
+                model="models/gemini-2.5-flash",
+            )
+            self.assertEqual(resp.model, "gemini-2.5-flash")
+            self.assertEqual(
+                mock_post.call_args.args[0],
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            )
+
     def test_no_groq_or_gemini_calls_outside_ai_gateway_and_providers(self):
         root = pathlib.Path(__file__).resolve().parent.parent
         allowed = {
