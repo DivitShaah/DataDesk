@@ -1018,6 +1018,225 @@ class Milestone2BillingTests(unittest.TestCase):
             self.assertEqual(u_ev["cost_minor"], 17)
             self.assertEqual(svc.store["tenant_billing"][0]["credits_balance_minor"], 80)
 
+    def test_solo_deferred_trial_fails_closed_on_solo_usage_db_error(self):
+        svc = _FakeBillingServiceClient()
+        real_table = svc.table
+
+        class _FailingSoloUsageQuery:
+            def select(self, *_args):
+                return self
+
+            def eq(self, *_args):
+                return self
+
+            def limit(self, *_args):
+                return self
+
+            def execute(self):
+                raise RuntimeError("db connection lost")
+
+        def _failing_table(name: str):
+            if name == "solo_usage":
+                return _FailingSoloUsageQuery()
+            return real_table(name)
+
+        svc.table = _failing_table
+
+        # Non-gating summary callers (fail_closed=False) still get a dict
+        summary = get_tenant_billing_summary(
+            None, user_id="u-solo-err", service_client_factory=lambda: svc
+        )
+        self.assertEqual(summary["scope"], "solo")
+        self.assertEqual(summary["free_quota_used"], 0)
+
+        # Explicit fail_closed=True raises BillingBlockedError(503)
+        with self.assertRaises(BillingBlockedError) as ctx:
+            get_tenant_billing_summary(
+                None,
+                user_id="u-solo-err",
+                fail_closed=True,
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(ctx.exception.code, "billing_unavailable")
+        self.assertEqual(ctx.exception.status_code, 503)
+
+        # Solo defer_trial_unit gateway path fails closed before calling the provider
+        provider_mock = MagicMock()
+        with patch("services.billing_service.create_service_client", return_value=svc), \
+             patch("services.ai_key_service.get_decrypted_user_ai_key", return_value=None), \
+             patch("services.ai_gateway._call_platform_provider", provider_mock):
+            tok = set_ai_request_context(
+                user_id="u-solo-err", workspace_scope="solo", defer_trial_unit=True
+            )
+            try:
+                with self.assertRaises(BillingBlockedError) as ctx2:
+                    invoke_ai_chat("sys", "usr")
+                self.assertEqual(ctx2.exception.code, "billing_unavailable")
+                self.assertEqual(ctx2.exception.status_code, 503)
+                provider_mock.assert_not_called()
+            finally:
+                reset_ai_request_context(tok)
+
+    def test_tenant_deferred_trial_blocks_concurrent_overshoot_and_releases_on_cleanup(self):
+        import threading
+        from services.ai_gateway import (
+            _DEFERRED_TRIAL_INFLIGHT,
+            commit_deferred_trial_unit,
+        )
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-conc",
+                "billing_mode": "free_trial",
+                "free_quota_total": 1,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        fake_resp = ProviderResponse("SELECT 1", 10, 5, "llama-3.3-70b-versatile", "groq", "req-t-conc")
+        entered = threading.Event()
+        release = threading.Event()
+        results: list[tuple[str, str]] = []
+        results_lock = threading.Lock()
+
+        def _slow_provider(**_kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            return fake_resp
+
+        def _worker(should_commit: bool):
+            tok = set_ai_request_context(
+                tenant_id="t-conc", user_id="u-1", workspace_scope="tenant", defer_trial_unit=True
+            )
+            try:
+                invoke_ai_chat("sys", "usr")
+                if should_commit:
+                    commit_deferred_trial_unit()
+                with results_lock:
+                    results.append(("ok", ""))
+            except BillingBlockedError as exc:
+                with results_lock:
+                    results.append(("blocked", exc.code))
+            finally:
+                reset_ai_request_context(tok)
+
+        with patch("services.billing_service.create_service_client", return_value=svc), \
+             patch("services.ai_key_service.get_decrypted_tenant_ai_key", return_value=None), \
+             patch("services.ai_gateway._call_platform_provider", side_effect=_slow_provider):
+            t1 = threading.Thread(target=_worker, args=(False,))
+            t1.start()
+            self.assertTrue(entered.wait(timeout=5))
+
+            # Second concurrent request sees 1 in-flight deferred slot and is blocked immediately
+            t2 = threading.Thread(target=_worker, args=(True,))
+            t2.start()
+            t2.join(timeout=5)
+
+            release.set()
+            t1.join(timeout=5)
+
+        self.assertIn(("ok", ""), results)
+        self.assertIn(("blocked", "free_quota_exhausted"), results)
+        # First request did not commit, so DB quota stays 0 and in-flight slot is released
+        self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 0)
+        self.assertNotIn(("tenant", "t-conc"), _DEFERRED_TRIAL_INFLIGHT)
+
+        # Follow-up multi-step request in one context does NOT self-block and commits 1 unit
+        with patch("services.billing_service.create_service_client", return_value=svc), \
+             patch("services.ai_key_service.get_decrypted_tenant_ai_key", return_value=None), \
+             patch("services.ai_gateway._call_platform_provider", return_value=fake_resp):
+            tok = set_ai_request_context(
+                tenant_id="t-conc", user_id="u-1", workspace_scope="tenant", defer_trial_unit=True
+            )
+            try:
+                invoke_ai_chat("sys", "step1")
+                invoke_ai_chat("sys", "step2")
+                self.assertTrue(commit_deferred_trial_unit())
+            finally:
+                reset_ai_request_context(tok)
+
+        self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 1)
+        self.assertNotIn(("tenant", "t-conc"), _DEFERRED_TRIAL_INFLIGHT)
+
+    def test_solo_deferred_trial_blocks_concurrent_overshoot_and_releases_on_error(self):
+        import threading
+        from services.ai_gateway import (
+            _DEFERRED_TRIAL_INFLIGHT,
+            commit_deferred_trial_unit,
+        )
+
+        svc = _FakeBillingServiceClient()
+        svc.store["solo_usage"].append(
+            {"user_id": "u-solo-conc", "free_quota_total": 1, "free_quota_used": 0}
+        )
+        fake_resp = ProviderResponse("SELECT 1", 10, 5, "llama-3.3-70b-versatile", "groq", "req-s-conc")
+        entered = threading.Event()
+        release = threading.Event()
+        results: list[tuple[str, str]] = []
+        results_lock = threading.Lock()
+
+        def _slow_provider(**_kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            return fake_resp
+
+        def _worker(should_commit: bool):
+            tok = set_ai_request_context(
+                user_id="u-solo-conc", workspace_scope="solo", defer_trial_unit=True
+            )
+            try:
+                invoke_ai_chat("sys", "usr")
+                if should_commit:
+                    commit_deferred_trial_unit()
+                with results_lock:
+                    results.append(("ok", ""))
+            except BillingBlockedError as exc:
+                with results_lock:
+                    results.append(("blocked", exc.code))
+            finally:
+                reset_ai_request_context(tok)
+
+        with patch("services.billing_service.create_service_client", return_value=svc), \
+             patch("services.ai_key_service.get_decrypted_user_ai_key", return_value=None), \
+             patch("services.ai_gateway._call_platform_provider", side_effect=_slow_provider):
+            t1 = threading.Thread(target=_worker, args=(True,))
+            t1.start()
+            self.assertTrue(entered.wait(timeout=5))
+
+            t2 = threading.Thread(target=_worker, args=(True,))
+            t2.start()
+            t2.join(timeout=5)
+
+            release.set()
+            t1.join(timeout=5)
+
+        self.assertIn(("ok", ""), results)
+        self.assertIn(("blocked", "solo_quota_exhausted"), results)
+        self.assertEqual(svc.store["solo_usage"][0]["free_quota_used"], 1)
+        self.assertNotIn(("solo", "u-solo-conc"), _DEFERRED_TRIAL_INFLIGHT)
+
+        # Provider failure on a fresh solo quota releases the in-flight slot
+        svc.store["solo_usage"][0]["free_quota_used"] = 0
+        with patch("services.billing_service.create_service_client", return_value=svc), \
+             patch("services.ai_key_service.get_decrypted_user_ai_key", return_value=None), \
+             patch(
+                 "services.ai_gateway._call_platform_provider",
+                 side_effect=ProviderCallError("server_error", "boom"),
+             ):
+            tok = set_ai_request_context(
+                user_id="u-solo-conc", workspace_scope="solo", defer_trial_unit=True
+            )
+            try:
+                with self.assertRaises(RuntimeError):
+                    invoke_ai_chat("sys", "usr")
+            finally:
+                reset_ai_request_context(tok)
+        self.assertEqual(svc.store["solo_usage"][0]["free_quota_used"], 0)
+        self.assertNotIn(("solo", "u-solo-conc"), _DEFERRED_TRIAL_INFLIGHT)
+
 
 if __name__ == "__main__":
     unittest.main()

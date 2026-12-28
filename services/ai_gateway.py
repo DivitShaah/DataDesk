@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import logging
 import os
+import threading
 import uuid
 from typing import Any
 
@@ -52,6 +53,46 @@ DEFAULT_MAX_OUTPUT_TOKENS = 1500
 _AI_REQUEST_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "_AI_REQUEST_CTX", default=None
 )
+_DEFERRED_TRIAL_LOCK = threading.Lock()
+_DEFERRED_TRIAL_INFLIGHT: dict[tuple[str, str], int] = {}
+
+
+def _acquire_deferred_trial_inflight(
+    req_ctx: dict[str, Any],
+    *,
+    scope: str,
+    entity_id: str,
+    remaining: int,
+    error_code: str,
+    error_message: str,
+) -> bool:
+    """Reserve one in-flight deferred-trial slot per (scope, id); True if newly acquired."""
+    key = (scope, entity_id)
+    if req_ctx.get("_deferred_trial_reserved_key") == key:
+        return False
+    with _DEFERRED_TRIAL_LOCK:
+        inflight = _DEFERRED_TRIAL_INFLIGHT.get(key, 0)
+        if remaining - inflight <= 0:
+            raise BillingBlockedError(error_code, error_message, status_code=402)
+        _DEFERRED_TRIAL_INFLIGHT[key] = inflight + 1
+        req_ctx["_deferred_trial_reserved_key"] = key
+    return True
+
+
+def _release_deferred_trial_inflight(req_ctx: dict[str, Any] | None) -> None:
+    """Release any in-flight deferred-trial slot held by req_ctx."""
+    if not req_ctx:
+        return
+    with _DEFERRED_TRIAL_LOCK:
+        key = req_ctx.get("_deferred_trial_reserved_key")
+        if not key:
+            return
+        req_ctx["_deferred_trial_reserved_key"] = None
+        cur = _DEFERRED_TRIAL_INFLIGHT.get(key, 0)
+        if cur <= 1:
+            _DEFERRED_TRIAL_INFLIGHT.pop(key, None)
+        else:
+            _DEFERRED_TRIAL_INFLIGHT[key] = cur - 1
 
 
 def set_ai_request_context(
@@ -77,6 +118,7 @@ def set_ai_request_context(
             "trial_unit_consumed": False,
             "defer_trial_unit": bool(defer_trial_unit),
             "_deferred_trial_pending": None,
+            "_deferred_trial_reserved_key": None,
         }
     )
 
@@ -94,52 +136,56 @@ def commit_deferred_trial_unit() -> bool:
     trial_req_id = f"trial:{qid}"
     limits = get_platform_limits()
     scope = pending.get("scope")
-    if scope == "tenant" and pending.get("tenant_id"):
-        reserve_tenant_usage(
-            request_id=trial_req_id,
-            tenant_id=str(pending["tenant_id"]),
-            user_id=pending.get("user_id"),
-            provider=str(pending.get("provider") or "groq"),
-            model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
-            key_source="platform",
-            estimated_tokens=0,
-            reserved_minor=0,
-            consume_trial_unit=True,
-            question_id=qid,
-            step="generate",
-        )
-        settle_tenant_usage(
-            request_id=trial_req_id,
-            input_tokens=0,
-            output_tokens=0,
-            cost_minor=0,
-            consume_trial_unit=True,
-        )
-        req_ctx["trial_unit_consumed"] = True
-        return True
-    if scope == "solo" and pending.get("user_id"):
-        reserve_solo_usage(
-            request_id=trial_req_id,
-            user_id=str(pending["user_id"]),
-            provider=str(pending.get("provider") or "groq"),
-            model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
-            limits=limits,
-            consume_trial_unit=True,
-            question_id=qid,
-            step="generate",
-            estimated_tokens=0,
-            reserved_minor=0,
-        )
-        settle_solo_usage(
-            request_id=trial_req_id,
-            input_tokens=0,
-            output_tokens=0,
-            consume_trial_unit=True,
-            cost_minor=0,
-        )
-        req_ctx["trial_unit_consumed"] = True
-        return True
-    return False
+    try:
+        if scope == "tenant" and pending.get("tenant_id"):
+            reserve_tenant_usage(
+                request_id=trial_req_id,
+                tenant_id=str(pending["tenant_id"]),
+                user_id=pending.get("user_id"),
+                provider=str(pending.get("provider") or "groq"),
+                model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
+                key_source="platform",
+                estimated_tokens=0,
+                reserved_minor=0,
+                consume_trial_unit=True,
+                question_id=qid,
+                step="generate",
+            )
+            settle_tenant_usage(
+                request_id=trial_req_id,
+                input_tokens=0,
+                output_tokens=0,
+                cost_minor=0,
+                consume_trial_unit=True,
+            )
+            req_ctx["trial_unit_consumed"] = True
+            return True
+        if scope == "solo" and pending.get("user_id"):
+            reserve_solo_usage(
+                request_id=trial_req_id,
+                user_id=str(pending["user_id"]),
+                provider=str(pending.get("provider") or "groq"),
+                model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
+                limits=limits,
+                consume_trial_unit=True,
+                question_id=qid,
+                step="generate",
+                estimated_tokens=0,
+                reserved_minor=0,
+            )
+            settle_solo_usage(
+                request_id=trial_req_id,
+                input_tokens=0,
+                output_tokens=0,
+                consume_trial_unit=True,
+                cost_minor=0,
+            )
+            req_ctx["trial_unit_consumed"] = True
+            return True
+        return False
+    finally:
+        # Release only after settle completes so concurrent callers see the updated DB count.
+        _release_deferred_trial_inflight(req_ctx)
 
 
 def get_ai_request_context() -> dict[str, Any] | None:
@@ -158,6 +204,7 @@ def set_ai_step(step: str) -> str:
 
 
 def reset_ai_request_context(token: contextvars.Token[dict[str, Any] | None]) -> None:
+    _release_deferred_trial_inflight(_AI_REQUEST_CTX.get())
     _AI_REQUEST_CTX.reset(token)
 
 
@@ -329,99 +376,108 @@ def _execute_metered_platform_for_tenant(
     )
     question_id = (req_ctx or {}).get("question_id") or None
     step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
+    acquired_deferred_slot = False
     if defer_trial:
-        if int(billing_row.get("free_quota_used") or 0) >= int(billing_row.get("free_quota_total") or 50):
-            raise BillingBlockedError(
-                "free_quota_exhausted",
-                "Your company's free trial quota is exhausted. Configure a BYOK key or add credits to continue.",
-                status_code=402,
-            )
+        remaining = int(billing_row.get("free_quota_total") or 50) - int(billing_row.get("free_quota_used") or 0)
+        acquired_deferred_slot = _acquire_deferred_trial_inflight(
+            req_ctx,
+            scope="tenant",
+            entity_id=tenant_id,
+            remaining=remaining,
+            error_code="free_quota_exhausted",
+            error_message="Your company's free trial quota is exhausted. Configure a BYOK key or add credits to continue.",
+        )
         consume_trial = False
     elif req_ctx is not None:
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
-
-    reserve_tenant_usage(
-        request_id=request_id,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        provider="groq",
-        model=model_name,
-        key_source=key_source,
-        estimated_tokens=est_tokens,
-        reserved_minor=est_minor,
-        consume_trial_unit=consume_trial,
-        question_id=question_id,
-        step=step,
-    )
 
     try:
-        resp = _call_platform_provider(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            temperature=temperature,
-            json_mode=json_mode,
-            groq_model=model_name,
-            max_output_tokens=max_output_tokens,
-            timeout_seconds=timeout_seconds,
+        reserve_tenant_usage(
             request_id=request_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            provider="groq",
+            model=model_name,
+            key_source=key_source,
+            estimated_tokens=est_tokens,
+            reserved_minor=est_minor,
+            consume_trial_unit=consume_trial,
+            question_id=question_id,
+            step=step,
         )
-    except ProviderCallError as exc:
-        release_tenant_usage(
+
+        try:
+            resp = _call_platform_provider(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=temperature,
+                json_mode=json_mode,
+                groq_model=model_name,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=timeout_seconds,
+                request_id=request_id,
+            )
+        except ProviderCallError as exc:
+            release_tenant_usage(
+                request_id=request_id,
+                final_status=classify_provider_failure(exc),
+            )
+            raise RuntimeError(exc.safe_message) from exc
+        except Exception:
+            release_tenant_usage(request_id=request_id, final_status="failed")
+            raise
+
+        actual_provider = (resp.provider or "").strip().lower() or "groq"
+        actual_model = (resp.model or "").strip() or model_name
+        settlement_pricing = _resolve_settlement_pricing_and_update_event(
             request_id=request_id,
-            final_status=classify_provider_failure(exc),
+            reserved_provider="groq",
+            reserved_model=model_name,
+            reserved_pricing=pricing,
+            actual_provider=actual_provider,
+            actual_model=actual_model,
         )
-        raise RuntimeError(exc.safe_message) from exc
-    except Exception:
-        release_tenant_usage(request_id=request_id, final_status="failed")
-        raise
-
-    actual_provider = (resp.provider or "").strip().lower() or "groq"
-    actual_model = (resp.model or "").strip() or model_name
-    settlement_pricing = _resolve_settlement_pricing_and_update_event(
-        request_id=request_id,
-        reserved_provider="groq",
-        reserved_model=model_name,
-        reserved_pricing=pricing,
-        actual_provider=actual_provider,
-        actual_model=actual_model,
-    )
-    actual_cost = resolve_actual_settlement_cost_minor(
-        response_text=resp.text,
-        input_tokens=resp.input_tokens,
-        output_tokens=resp.output_tokens,
-        pricing=settlement_pricing,
-        reserved_minor=est_minor,
-    )
-    consume_trial = True
-    if defer_trial:
-        consume_trial = False
-    elif req_ctx is not None:
-        consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
-    if req_ctx is not None:
-        req_ctx["tokens_used"] = int(req_ctx.get("tokens_used") or 0) + int(resp.input_tokens or 0) + int(resp.output_tokens or 0)
-
-    settled = settle_tenant_usage(
-        request_id=request_id,
-        input_tokens=resp.input_tokens,
-        output_tokens=resp.output_tokens,
-        cost_minor=actual_cost,
-        consume_trial_unit=consume_trial,
-    )
-    if req_ctx is not None:
+        actual_cost = resolve_actual_settlement_cost_minor(
+            response_text=resp.text,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+            pricing=settlement_pricing,
+            reserved_minor=est_minor,
+        )
+        consume_trial = True
         if defer_trial:
-            req_ctx["_deferred_trial_pending"] = {
-                "scope": "tenant",
-                "tenant_id": tenant_id,
-                "user_id": user_id,
-                "provider": actual_provider,
-                "model": actual_model,
-                "question_id": question_id,
-            }
-        else:
-            req_ctx["trial_unit_consumed"] = True
-    if settled and actual_cost > 0 and billing_row is not None:
-        evaluate_post_settlement_usage_alerts(tenant_id, billing_row)
-    return resp.text
+            consume_trial = False
+        elif req_ctx is not None:
+            consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
+        if req_ctx is not None:
+            req_ctx["tokens_used"] = int(req_ctx.get("tokens_used") or 0) + int(resp.input_tokens or 0) + int(resp.output_tokens or 0)
+
+        settled = settle_tenant_usage(
+            request_id=request_id,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+            cost_minor=actual_cost,
+            consume_trial_unit=consume_trial,
+        )
+        if req_ctx is not None:
+            if defer_trial:
+                req_ctx["_deferred_trial_pending"] = {
+                    "scope": "tenant",
+                    "tenant_id": tenant_id,
+                    "user_id": user_id,
+                    "provider": actual_provider,
+                    "model": actual_model,
+                    "question_id": question_id,
+                }
+            else:
+                req_ctx["trial_unit_consumed"] = True
+        if settled and actual_cost > 0 and billing_row is not None:
+            evaluate_post_settlement_usage_alerts(tenant_id, billing_row)
+        return resp.text
+    except Exception:
+        if acquired_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
+            _release_deferred_trial_inflight(req_ctx)
+        raise
 
 
 def invoke_ai_chat(
@@ -607,16 +663,21 @@ def invoke_ai_chat(
         and workspace_scope == "solo"
         and effective_user_id
     )
+    acquired_solo_deferred_slot = False
     if defer_solo_trial:
         from services.billing_service import get_tenant_billing_summary
 
-        solo_summary = get_tenant_billing_summary(None, user_id=effective_user_id)
-        if int(solo_summary.get("free_quota_remaining") or 0) <= 0:
-            raise BillingBlockedError(
-                "solo_quota_exhausted",
-                "Your free Solo queries are exhausted. Add your own API key (BYOK) in Workspace & AI or create a company.",
-                status_code=402,
-            )
+        solo_summary = get_tenant_billing_summary(
+            None, user_id=effective_user_id, fail_closed=True
+        )
+        acquired_solo_deferred_slot = _acquire_deferred_trial_inflight(
+            req_ctx,
+            scope="solo",
+            entity_id=effective_user_id,
+            remaining=int(solo_summary.get("free_quota_remaining") or 0),
+            error_code="solo_quota_exhausted",
+            error_message="Your free Solo queries are exhausted. Add your own API key (BYOK) in Workspace & AI or create a company.",
+        )
         solo_consume_trial = False
     else:
         solo_consume_trial = not bool((req_ctx or {}).get("trial_unit_consumed"))
@@ -624,39 +685,44 @@ def invoke_ai_chat(
     platform_pricing: dict[str, Any] = {}
     platform_est_minor = 0
     if workspace_scope in ("public_demo", "solo"):
-        check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
-        platform_model = groq_model or DEFAULT_GROQ_MODEL
-        platform_pricing = get_model_pricing("groq", platform_model, strict=True)
-        platform_est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + bounded_max_tokens, 1)
-        platform_est_minor = estimate_reservation_minor(
-            len(system_prompt) + len(user_prompt), bounded_max_tokens, platform_pricing, strict=True
-        )
-        if workspace_scope == "solo" and effective_user_id:
-            res_solo = reserve_solo_usage(
-                request_id=request_id,
-                user_id=effective_user_id,
-                provider="groq",
-                model=platform_model,
-                limits=limits,
-                consume_trial_unit=solo_consume_trial,
-                question_id=question_id,
-                step=step,
-                estimated_tokens=platform_est_tokens,
-                reserved_minor=platform_est_minor,
+        try:
+            check_platform_caps(tenant_id=None, limits=limits, workspace_scope=workspace_scope)
+            platform_model = groq_model or DEFAULT_GROQ_MODEL
+            platform_pricing = get_model_pricing("groq", platform_model, strict=True)
+            platform_est_tokens = max((len(system_prompt) + len(user_prompt)) // 4 + bounded_max_tokens, 1)
+            platform_est_minor = estimate_reservation_minor(
+                len(system_prompt) + len(user_prompt), bounded_max_tokens, platform_pricing, strict=True
             )
-            solo_reserved = not bool(res_solo.get("untracked"))
-        elif workspace_scope == "public_demo":
-            res_demo = reserve_public_demo_usage(
-                request_id=request_id,
-                provider="groq",
-                model=platform_model,
-                limits=limits,
-                question_id=question_id,
-                step=step,
-                estimated_tokens=platform_est_tokens,
-                reserved_minor=platform_est_minor,
-            )
-            demo_reserved = not bool(res_demo.get("untracked"))
+            if workspace_scope == "solo" and effective_user_id:
+                res_solo = reserve_solo_usage(
+                    request_id=request_id,
+                    user_id=effective_user_id,
+                    provider="groq",
+                    model=platform_model,
+                    limits=limits,
+                    consume_trial_unit=solo_consume_trial,
+                    question_id=question_id,
+                    step=step,
+                    estimated_tokens=platform_est_tokens,
+                    reserved_minor=platform_est_minor,
+                )
+                solo_reserved = not bool(res_solo.get("untracked"))
+            elif workspace_scope == "public_demo":
+                res_demo = reserve_public_demo_usage(
+                    request_id=request_id,
+                    provider="groq",
+                    model=platform_model,
+                    limits=limits,
+                    question_id=question_id,
+                    step=step,
+                    estimated_tokens=platform_est_tokens,
+                    reserved_minor=platform_est_minor,
+                )
+                demo_reserved = not bool(res_demo.get("untracked"))
+        except Exception:
+            if acquired_solo_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
+                _release_deferred_trial_inflight(req_ctx)
+            raise
 
     try:
         resp = _call_platform_provider(
@@ -773,10 +839,14 @@ def invoke_ai_chat(
                 question_id=question_id,
                 step=step,
             )
+        if acquired_solo_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
+            _release_deferred_trial_inflight(req_ctx)
         raise RuntimeError(exc.safe_message) from exc
     except Exception:
         if workspace_scope == "solo" and effective_user_id and solo_reserved:
             release_solo_usage(request_id=request_id, final_status="failed")
         elif workspace_scope == "public_demo" and demo_reserved:
             release_tenant_usage(request_id=request_id, final_status="failed")
+        if acquired_solo_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
+            _release_deferred_trial_inflight(req_ctx)
         raise
