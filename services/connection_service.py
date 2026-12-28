@@ -565,7 +565,7 @@ def save_user_connection(
         rows = getattr(response, "data", None) or []
         if not rows:
             raise ConnectionServiceError("Could not update database connection.")
-        dispose_tenant_engines(user_id, connection_id=conn_id)
+        dispose_tenant_engines(tenant_id or user_id, connection_id=conn_id)
         write_audit_log(
             event_type="connection_updated",
             email=user_email,
@@ -634,10 +634,11 @@ def refresh_connection_schema(
 
     row = rows[0]
     provider = str(row.get("provider") or "postgresql").lower()
+    scope_owner = tenant_id or user_id
     try:
         if provider in POSTGRES_WIRE_PROVIDERS:
             engine = get_tenant_engine(
-                user_id=user_id,
+                user_id=scope_owner,
                 connection_id=str(row["id"]),
                 host=str(row["host"]),
                 port=int(row["port"]),
@@ -666,7 +667,7 @@ def refresh_connection_schema(
         ]
         selected = existing_selected or list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
         now_iso = datetime.now(timezone.utc).isoformat()
-        updated = (
+        update_query = (
             client.table("user_connections")
             .update(
                 {
@@ -677,9 +678,9 @@ def refresh_connection_schema(
                 }
             )
             .eq("id", connection_id)
-            .eq("user_id", user_id)
-            .execute()
         )
+        update_query = update_query.eq("tenant_id", tenant_id) if tenant_id else update_query.eq("user_id", user_id)
+        updated = update_query.execute()
         updated_rows = getattr(updated, "data", None) or []
         write_audit_log(
             event_type="connection_tested",
@@ -693,9 +694,13 @@ def refresh_connection_schema(
         return _row_to_summary(updated_rows[0] if updated_rows else {**row, "cached_schema": schema_map, "selected_tables": selected, "last_status": "ok", "last_tested_at": now_iso})
     except Exception as exc:
         now_iso = datetime.now(timezone.utc).isoformat()
-        client.table("user_connections").update(
-            {"last_status": "error", "last_tested_at": now_iso}
-        ).eq("id", connection_id).eq("user_id", user_id).execute()
+        err_query = (
+            client.table("user_connections")
+            .update({"last_status": "error", "last_tested_at": now_iso})
+            .eq("id", connection_id)
+        )
+        err_query = err_query.eq("tenant_id", tenant_id) if tenant_id else err_query.eq("user_id", user_id)
+        err_query.execute()
         write_audit_log(
             event_type="connection_tested",
             email=user_email,

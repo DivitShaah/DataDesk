@@ -558,14 +558,37 @@ def _ssrf_check_host(host: str) -> list[str]:
     return validate_remote_host_ssrf(clean)
 
 
+def _default_cafile() -> str:
+    """Return a system or certifi CA bundle path for TLS certificate verification."""
+    import os
+
+    default_path = ssl.get_default_verify_paths().cafile
+    if default_path and os.path.isfile(default_path):
+        return default_path
+    try:
+        import certifi
+
+        ca_path = certifi.where()
+        if ca_path and os.path.isfile(ca_path):
+            return ca_path
+    except Exception:
+        pass
+    raise RuntimeError("No CA certificate bundle available for TLS verification.")
+
+
 def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: str, sslmode: str):
     import pymysql
 
-    resolved = _ssrf_check_host(host)
-    target_host = resolved[0] if resolved else host
-    ssl_arg = {"ssl": {}} if sslmode in ("require", "verify-ca", "verify-full") else None
+    clean_host = _extract_hostname(host)
+    _ssrf_check_host(clean_host)
+    mode = (sslmode or "require").strip().lower()
+    ssl_ctx: ssl.SSLContext | None = None
+    if mode in ("require", "verify-ca", "verify-full"):
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = mode != "verify-ca"
+        ssl_ctx.verify_mode = ssl.CERT_REQUIRED
     return pymysql.connect(
-        host=target_host,
+        host=clean_host,
         port=int(port),
         user=db_user,
         password=password,
@@ -573,25 +596,39 @@ def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: st
         connect_timeout=8,
         read_timeout=10,
         write_timeout=10,
-        ssl=ssl_arg["ssl"] if ssl_arg else None,
+        ssl=ssl_ctx,
         cursorclass=pymysql.cursors.Cursor,
     )
 
 
-def _mssql_connect(host: str, port: int, dbname: str, db_user: str, password: str):
+def _mssql_connect(
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    password: str,
+    sslmode: str = "require",
+):
     import pytds
 
-    resolved = _ssrf_check_host(host)
-    target_host = resolved[0] if resolved else host
+    clean_host = _extract_hostname(host)
+    _ssrf_check_host(clean_host)
+    mode = (sslmode or "require").strip().lower()
+    cafile: str | None = None
+    validate_host = False
+    if mode in ("require", "verify-ca", "verify-full"):
+        cafile = _default_cafile()
+        validate_host = mode != "verify-ca"
     return pytds.connect(
-        server=target_host,
+        server=clean_host,
         port=int(port),
         database=dbname,
         user=db_user,
         password=password,
         timeout=10,
         login_timeout=10,
-        cafile=None,
+        cafile=cafile,
+        validate_host=validate_host,
     )
 
 
@@ -817,7 +854,7 @@ def test_connector_connection(
         finally:
             conn.close()
     elif provider == "mssql":
-        conn = _mssql_connect(host, port or 1433, dbname, db_user, password)
+        conn = _mssql_connect(host, port or 1433, dbname, db_user, password, sslmode)
         try:
             cur = conn.cursor()
             cur.execute("SELECT 1")
@@ -896,7 +933,7 @@ def discover_connector_schema(
             conn.close()
 
     elif provider == "mssql":
-        conn = _mssql_connect(host, port or 1433, dbname, db_user, password)
+        conn = _mssql_connect(host, port or 1433, dbname, db_user, password, sslmode)
         try:
             cur = conn.cursor()
             cur.execute(
@@ -1075,7 +1112,7 @@ def execute_connector_readonly_query(
             conn.close()
 
     if provider == "mssql":
-        conn = _mssql_connect(host, port or 1433, dbname, db_user, password)
+        conn = _mssql_connect(host, port or 1433, dbname, db_user, password, sslmode)
         try:
             cur = conn.cursor()
             cur.execute(wrapped_sql)
@@ -1138,6 +1175,23 @@ def execute_connector_readonly_query(
     raise ValueError(f"Unsupported connector provider: {provider}")
 
 
+_BLOCKED_MONGO_STAGES = frozenset({"$out", "$merge", "$lookup", "$unionWith", "$graphLookup"})
+_BLOCKED_MONGO_OPERATORS = frozenset({"$where", "$function", "$accumulator"})
+
+
+def _validate_mongo_expr(node: Any) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _BLOCKED_MONGO_STAGES:
+                raise ValueError(f"Aggregation stage '{key}' is blocked.")
+            if key in _BLOCKED_MONGO_OPERATORS:
+                raise ValueError(f"JavaScript operator '{key}' is blocked.")
+            _validate_mongo_expr(value)
+    elif isinstance(node, list):
+        for item in node:
+            _validate_mongo_expr(item)
+
+
 def execute_mongodb_readonly(
     *,
     host: str,
@@ -1155,19 +1209,27 @@ def execute_mongodb_readonly(
     if coll not in allowed_collections:
         raise ValueError(f"Collection '{coll}' is not permitted.")
 
+    cap = max(1, int(max_rows))
+    raw_limit = spec.get("limit")
+    limit = cap if raw_limit is None else max(1, min(int(raw_limit), cap))
+
+    use_pipeline = "pipeline" in spec and isinstance(spec["pipeline"], list)
+    if use_pipeline:
+        _validate_mongo_expr(spec["pipeline"])
+    else:
+        filt = spec.get("filter") if isinstance(spec.get("filter"), dict) else {}
+        proj = spec.get("projection") if isinstance(spec.get("projection"), dict) else None
+        _validate_mongo_expr(filt)
+        if proj is not None:
+            _validate_mongo_expr(proj)
+
     client = _mongo_client(host, port or 27017, db_user, password)
     try:
         db = client[dbname]
-        if "pipeline" in spec and isinstance(spec["pipeline"], list):
-            for stage in spec["pipeline"]:
-                if isinstance(stage, dict) and any(k in stage for k in ("$out", "$merge")):
-                    raise ValueError("Write aggregation stages ($out, $merge) are blocked.")
-            pipeline = list(spec["pipeline"]) + [{"$limit": min(int(spec.get("limit") or max_rows), max_rows)}]
+        if use_pipeline:
+            pipeline = list(spec["pipeline"]) + [{"$limit": limit}]
             docs = list(db[coll].aggregate(pipeline))
         else:
-            filt = spec.get("filter") if isinstance(spec.get("filter"), dict) else {}
-            proj = spec.get("projection") if isinstance(spec.get("projection"), dict) else None
-            limit = min(int(spec.get("limit") or max_rows), max_rows)
             docs = list(db[coll].find(filt, proj).limit(limit))
         for d in docs:
             if "_id" in d:

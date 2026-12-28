@@ -14,6 +14,7 @@ from services.connection_service import (
     get_owned_connection_engine,
     get_tenant_engine,
     list_user_connections,
+    refresh_connection_schema,
     save_user_connection,
 )
 from services.query_service import process_custom_postgres_question
@@ -32,6 +33,11 @@ class _FakeConnTable:
 
     def insert(self, payload):
         self._op = "insert"
+        self._payload = dict(payload)
+        return self
+
+    def update(self, payload):
+        self._op = "update"
         self._payload = dict(payload)
         return self
 
@@ -54,6 +60,13 @@ class _FakeConnTable:
             row = {"id": f"conn-{len(self._rows) + 1}", **self._payload}
             self._rows.append(row)
             return SimpleNamespace(data=[row])
+        if self._op == "update":
+            updated = []
+            for r in self._rows:
+                if all(r.get(k) == v for k, v in self._filters):
+                    r.update(self._payload)
+                    updated.append(dict(r))
+            return SimpleNamespace(data=updated)
         if self._op == "delete":
             remaining = [
                 r for r in self._rows if not all(r.get(k) == v for k, v in self._filters)
@@ -187,6 +200,76 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
             service_client_factory=lambda: self.svc,
         )
         self.assertEqual(len(self.svc.connections), 0)
+
+    def test_multi_admin_tenant_refresh_and_save_dispose_use_tenant_scope(self):
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            summary = save_user_connection(
+                user_id="admin-a",
+                user_email="admin-a@example.com",
+                name="Shared Tenant DB",
+                provider="postgresql",
+                host="db.tenant.example",
+                port=5432,
+                dbname="analytics",
+                db_user="ro_user",
+                password="pw-1",
+                discover_schema=False,
+                tenant_id="tenant-t",
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+            # Admin B refreshes Admin A's tenant connection: engine key and UPDATE filter must use tenant_id.
+            with patch("services.connection_service.get_tenant_engine") as mock_get_eng, \
+                 patch("services.connection_service.discover_public_schema", return_value={"orders": [{"column": "id", "type": "int", "nullable": "NO"}]}):
+                refreshed = refresh_connection_schema(
+                    user_id="admin-b",
+                    user_email="admin-b@example.com",
+                    connection_id=summary.id,
+                    tenant_id="tenant-t",
+                    encryption_key=self.fernet_key,
+                    service_client_factory=lambda: self.svc,
+                )
+            self.assertEqual(mock_get_eng.call_args.kwargs["user_id"], "tenant-t")
+            self.assertEqual(refreshed.last_status, "ok")
+            self.assertEqual(self.svc.connections[0]["last_status"], "ok")
+            self.assertIn("orders", self.svc.connections[0]["cached_schema"])
+
+            # Failure path also persists last_status="error" under tenant_id.
+            with patch("services.connection_service.get_tenant_engine"), \
+                 patch("services.connection_service.discover_public_schema", side_effect=RuntimeError("boom")):
+                with self.assertRaises(ConnectionServiceError):
+                    refresh_connection_schema(
+                        user_id="admin-b",
+                        user_email="admin-b@example.com",
+                        connection_id=summary.id,
+                        tenant_id="tenant-t",
+                        encryption_key=self.fernet_key,
+                        service_client_factory=lambda: self.svc,
+                    )
+            self.assertEqual(self.svc.connections[0]["last_status"], "error")
+
+            # Updating existing connection in a tenant workspace disposes by tenant_id.
+            with patch("services.connection_service.dispose_tenant_engines") as mock_dispose:
+                save_user_connection(
+                    user_id="admin-a",
+                    user_email="admin-a@example.com",
+                    name="Shared Tenant DB",
+                    provider="postgresql",
+                    host="db.tenant.example",
+                    port=5432,
+                    dbname="analytics",
+                    db_user="ro_user",
+                    password="pw-2",
+                    discover_schema=False,
+                    tenant_id="tenant-t",
+                    encryption_key=self.fernet_key,
+                    service_client_factory=lambda: self.svc,
+                )
+            mock_dispose.assert_called_once_with("tenant-t", connection_id=summary.id)
 
     def test_custom_postgres_pipeline_validates_against_selected_tables_only(self):
         schema_dict = {

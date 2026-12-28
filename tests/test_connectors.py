@@ -92,6 +92,119 @@ class ConnectorsTests(unittest.TestCase):
                 allowed_collections=frozenset({"orders"}),
             )
 
+    def test_mongodb_blocks_cross_collection_stages_js_ops_and_clamps_limit(self) -> None:
+        from unittest.mock import MagicMock
+
+        blocked_queries = [
+            {"collection": "orders", "pipeline": [{"$lookup": {"from": "secrets", "localField": "id", "foreignField": "oid", "as": "s"}}]},
+            {"collection": "orders", "pipeline": [{"$unionWith": "secrets"}]},
+            {"collection": "orders", "pipeline": [{"$graphLookup": {"from": "secrets", "startWith": "$x", "connectFromField": "x", "connectToField": "y", "as": "g"}}]},
+            {"collection": "orders", "pipeline": [{"$facet": {"a": [{"$lookup": {"from": "secrets", "as": "s"}}]}}]},
+            {"collection": "orders", "pipeline": [{"$match": {"$expr": {"$function": {"body": "function(){return true;}", "args": [], "lang": "js"}}}}]},
+            {"collection": "orders", "pipeline": [{"$group": {"_id": None, "c": {"$accumulator": {"init": "function(){}", "accumulate": "function(){}", "merge": "function(){}", "lang": "js"}}}}]},
+            {"collection": "orders", "filter": {"$where": "this.a == 1"}},
+        ]
+        with patch("services.connectors._mongo_client") as mock_client:
+            for spec in blocked_queries:
+                with self.subTest(spec=spec):
+                    with self.assertRaises(ValueError):
+                        execute_mongodb_readonly(
+                            host="1.1.1.1",
+                            port=27017,
+                            dbname="db",
+                            db_user="u",
+                            password="p",
+                            query_json=json.dumps(spec),
+                            allowed_collections=frozenset({"orders"}),
+                        )
+            mock_client.assert_not_called()
+
+        fake_coll = MagicMock()
+        fake_coll.aggregate.return_value = [{"_id": 1, "total": 10}]
+        fake_cursor = MagicMock()
+        fake_cursor.limit.return_value = [{"_id": 2, "total": 20}]
+        fake_coll.find.return_value = fake_cursor
+        fake_client = MagicMock()
+        fake_client.__getitem__.return_value.__getitem__.return_value = fake_coll
+
+        with patch("services.connectors._mongo_client", return_value=fake_client):
+            execute_mongodb_readonly(
+                host="1.1.1.1",
+                port=27017,
+                dbname="db",
+                db_user="u",
+                password="p",
+                query_json=json.dumps({"collection": "orders", "pipeline": [{"$match": {}}], "limit": -5}),
+                allowed_collections=frozenset({"orders"}),
+                max_rows=50,
+            )
+            self.assertEqual(fake_coll.aggregate.call_args[0][0][-1], {"$limit": 1})
+
+            execute_mongodb_readonly(
+                host="1.1.1.1",
+                port=27017,
+                dbname="db",
+                db_user="u",
+                password="p",
+                query_json=json.dumps({"collection": "orders", "filter": {}, "limit": 0}),
+                allowed_collections=frozenset({"orders"}),
+                max_rows=50,
+            )
+            self.assertEqual(fake_cursor.limit.call_args[0][0], 1)
+
+            execute_mongodb_readonly(
+                host="1.1.1.1",
+                port=27017,
+                dbname="db",
+                db_user="u",
+                password="p",
+                query_json=json.dumps({"collection": "orders", "filter": {}, "limit": 999}),
+                allowed_collections=frozenset({"orders"}),
+                max_rows=50,
+            )
+            self.assertEqual(fake_cursor.limit.call_args[0][0], 50)
+
+    def test_mysql_and_mssql_connect_enforce_tls_and_preserve_sni_hostname(self) -> None:
+        import ssl
+        import sys
+        from unittest.mock import MagicMock
+        from services.connectors import _mssql_connect, _mysql_connect
+
+        fake_pymysql = MagicMock()
+        fake_pymysql.cursors.Cursor = object
+        with patch.dict(sys.modules, {"pymysql": fake_pymysql}), \
+             patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]):
+            _mysql_connect("mysql.example.com", 3306, "app", "ro", "pw", "verify-full")
+            kw = fake_pymysql.connect.call_args.kwargs
+            self.assertEqual(kw["host"], "mysql.example.com")
+            self.assertIsInstance(kw["ssl"], ssl.SSLContext)
+            self.assertEqual(kw["ssl"].verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(kw["ssl"].check_hostname)
+
+            _mysql_connect("mysql.example.com", 3306, "app", "ro", "pw", "verify-ca")
+            kw_ca = fake_pymysql.connect.call_args.kwargs
+            self.assertIsInstance(kw_ca["ssl"], ssl.SSLContext)
+            self.assertEqual(kw_ca["ssl"].verify_mode, ssl.CERT_REQUIRED)
+            self.assertFalse(kw_ca["ssl"].check_hostname)
+
+            _mysql_connect("mysql.example.com", 3306, "app", "ro", "pw", "preferred")
+            self.assertIsNone(fake_pymysql.connect.call_args.kwargs["ssl"])
+
+        fake_pytds = MagicMock()
+        with patch.dict(sys.modules, {"pytds": fake_pytds}), \
+             patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]), \
+             patch("services.connectors._default_cafile", return_value="/etc/ssl/certs/ca.pem"):
+            _mssql_connect("sql.example.com", 1433, "dw", "ro", "pw", "require")
+            mkw = fake_pytds.connect.call_args.kwargs
+            self.assertEqual(mkw["server"], "sql.example.com")
+            self.assertEqual(mkw["cafile"], "/etc/ssl/certs/ca.pem")
+            self.assertTrue(mkw["validate_host"])
+
+            _mssql_connect("sql.example.com", 1433, "dw", "ro", "pw", "verify-ca")
+            mkw_ca = fake_pytds.connect.call_args.kwargs
+            self.assertEqual(mkw_ca["cafile"], "/etc/ssl/certs/ca.pem")
+            self.assertFalse(mkw_ca["validate_host"])
+
     def test_all_19_connectors_dialects_and_execution(self) -> None:
         from unittest.mock import MagicMock
         from services.connectors import execute_connector_readonly_query, test_connector_connection
