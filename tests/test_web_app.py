@@ -231,7 +231,9 @@ class WebAppTests(unittest.TestCase):
             access_token="acc-123",
             refresh_token="ref-456",
         )
-        with patch("web_app.login", return_value=user):
+        with patch("web_app.login", return_value=user), patch(
+            "web_app.resolve_user_tenant_context", return_value=None
+        ):
             login_res = _run(
                 web_app.api_auth_login(
                     _make_request("POST", "/api/auth/login", json_body={"email": "user@example.com", "password": "secret"})
