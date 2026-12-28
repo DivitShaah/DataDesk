@@ -586,19 +586,25 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 </button>
               </div>
               <div id="ai-key-current-info" class="muted" style="font-size:12px;margin-bottom:10px"></div>
-              <div id="ai-platform-pane" class="hidden ai-solo-hide" style="margin-bottom:10px">
-                <div class="row-between" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
-                  <div style="flex:1;min-width:200px">
-                    <label class="field-label" for="ai-billing-mode">Platform Billing Mode</label>
-                    <select id="ai-billing-mode">
-                      <option value="free_trial">Free Trial (Platform Key)</option>
-                      <option value="credits">Pay-As-You-Go Credits (Platform Key)</option>
-                      <option value="own_key">Own API Key (BYOK)</option>
-                    </select>
+              <div id="ai-platform-pane" class="hidden" style="margin-bottom:10px">
+                <div id="ai-platform-company-controls" class="ai-solo-hide">
+                  <div class="row-between" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+                    <div style="flex:1;min-width:200px">
+                      <label class="field-label" for="ai-billing-mode">Platform Billing Mode</label>
+                      <select id="ai-billing-mode">
+                        <option value="free_trial">Free Trial (Platform Key)</option>
+                        <option value="credits">Pay-As-You-Go Credits (Platform Key)</option>
+                        <option value="own_key">Own API Key (BYOK)</option>
+                      </select>
+                    </div>
+                    <button type="button" id="ai-billing-save-btn" class="btn btn-solid btn-sm">Save Billing Mode</button>
                   </div>
-                  <button type="button" id="ai-billing-save-btn" class="btn btn-solid btn-sm">Save Billing Mode</button>
+                  <div id="ai-billing-fb" style="margin-top:8px"></div>
                 </div>
-                <div id="ai-billing-fb" style="margin-top:8px"></div>
+                <div id="ai-solo-platform-summary" class="ai-stat-tile hidden">
+                  <div style="font-size:12.5px;font-weight:500">Platform AI Active (Groq)</div>
+                  <div class="muted" style="font-size:12px;margin-top:4px">Free Allowance Remaining: <strong id="ai-solo-platform-quota">50 / 50</strong></div>
+                </div>
               </div>
               <div id="ai-byok-pane">
                 <label class="field-label">Select AI Provider</label>
@@ -622,7 +628,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                   <button type="button" id="ai-key-save-btn" class="btn btn-solid btn-sm">Validate &amp; Save Key</button>
                   <button type="button" id="ai-key-delete-btn" class="btn btn-ghost btn-sm hidden">Revoke Key</button>
-                  <span class="muted" style="font-size:11.5px">Auto-switches to Own Key mode.</span>
+                  <span class="muted ai-solo-hide" style="font-size:11.5px">Auto-switches to Own Key mode.</span>
                 </div>
                 <div id="ai-key-fb" style="margin-top:10px"></div>
               </div>
@@ -3254,7 +3260,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var bTab = document.getElementById("ai-mode-tab-byok");
     var pPane = document.getElementById("ai-platform-pane");
     var bPane = document.getElementById("ai-byok-pane");
-    if(pPane) pPane.classList.toggle("hidden", isByok || isSolo);
+    var soloSum = document.getElementById("ai-solo-platform-summary");
+    if(pPane) pPane.classList.toggle("hidden", isByok);
+    if(soloSum) soloSum.classList.toggle("hidden", !isSolo);
     if(bPane) bPane.classList.toggle("hidden", !isByok);
     if(pTab) pTab.classList.toggle("active", !isByok);
     if(bTab) bTab.classList.toggle("active", isByok);
@@ -3339,10 +3347,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var rem = Number(b.free_quota_remaining || 0);
       var tot = Math.max(Number(b.free_quota_total || 50), 1);
       var qLbl = document.getElementById("ai-quota-bar-label");
+      var qSoloLbl = document.getElementById("ai-solo-platform-quota");
       var qFill = document.getElementById("ai-quota-fill");
       var stCred = document.getElementById("ai-stat-credits");
       var stQ = document.getElementById("ai-stat-queries");
       if(qLbl) qLbl.textContent = rem + " / " + (b.free_quota_total || 0);
+      if(qSoloLbl) qSoloLbl.textContent = rem + " / " + (b.free_quota_total || 0);
       if(qFill) qFill.style.width = Math.max(0, Math.min(100, Math.round((rem / tot) * 100))) + "%";
       if(stCred) stCred.textContent = String(b.credits_balance_minor || 0);
       if(stQ) stQ.textContent = String(b.total_queries || 0);
