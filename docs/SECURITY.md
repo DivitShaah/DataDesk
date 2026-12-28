@@ -1,27 +1,27 @@
 # Security Architecture & Controls
 
-This document details the security controls currently implemented in **DataDesk** and the requirements governing upcoming Blocks 2 and 3. Historical Phase 0/1 role setup notes remain preserved in [`docs/PHASE_1_SECURITY.md`](PHASE_1_SECURITY.md).
+This document details the security controls currently implemented across **DataDesk**.
 
 ---
 
-## 1. Existing 23-Table Company DB Controls (Implemented & Verified)
+## 1. Restricted Read-Only Demo Role (`db.py`, `migrations/001_readonly_app_role.sql`)
 
-### Least-Privilege Role (`db.py`, `migrations/001_readonly_app_role.sql`)
-- Runtime Presentation Demo connections use only `nl2sql_app` (`rolsuper=false`, `rolinherit=false`, `rolcreaterole=false`, `rolcreatedb=false`, `rolcanlogin=true`, `rolreplication=false`, `rolbypassrls=false`, `rolconnlimit=20`).
-- `SELECT` granted exclusively on the 23 synthetic `public` tables; zero write privileges (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `CREATE`) and zero access to internal schemas (`auth`, `extensions`, `storage`, `vault`).
+### Least-Privilege Role (`nl2sql_app`)
+- Internal `role = 'demo'` connections use only `nl2sql_app` (`rolsuper=false`, `rolinherit=false`, `rolcreaterole=false`, `rolcreatedb=false`, `rolcanlogin=true`, `rolreplication=false`, `rolbypassrls=false`, `rolconnlimit=20`).
+- `SELECT` granted exclusively on approved `public` demo tables; zero write privileges (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `CREATE`) and zero access to internal schemas (`auth`, `extensions`, `storage`, `vault`).
 - `db.create_database_engine()` validates `APP_DB_USER` (`nl2sql_app` or `nl2sql_app.<project-ref>`) and never falls back to maintenance `user` / `password`.
-- **TLS Transport Scope:** `db.py` uses `sslmode=require` (`TLSv1.3` verified to the Supabase pooler), which encrypts data in transit without strict CA/hostname verification (`verify-ca`/`verify-full` are selectable per customer connection in Block 1).
+- **TLS Transport Scope:** `db.py` uses `sslmode=require` (`TLSv1.3` verified to the Supabase pooler); `verify-ca`/`verify-full` are selectable per customer connection.
 
-### Row-Level Security on the 23 Synthetic Tables
-- RLS (`relrowsecurity = true`) is active on all 23 sample tables with `nl2sql_app_read` (`FOR SELECT TO nl2sql_app USING (true)`).
-- **Important Scope Note:** Because `USING (true)` grants shared read access to the synthetic dataset, those 23 tables are exposed **only** through the authenticated `role = 'demo'` Presentation Demo account—never to unauthenticated Public Demo visitors or arbitrary SaaS tenants.
+### Row-Level Security on Demo Tables
+- RLS (`relrowsecurity = true`) is active on the internal demo tables with `nl2sql_app_read` (`FOR SELECT TO nl2sql_app USING (true)`).
+- **Important Scope Note:** Those internal demo tables are exposed **only** through an administrator-provisioned `role = 'demo'` account—never to unauthenticated Public Demo visitors or arbitrary SaaS tenants.
 
 ---
 
 ## 2. Block 1 SaaS Security Controls (Implemented)
 
-### Public Guest Demo Isolation (`services/demo_db.py`, `ui/public_demo.py`)
-- Uses a separate minimal 3-table SQLite file (`data/public_demo.db`: `departments`, `employees`, `customers`)—never `company.db` and never the 23-table Supabase DB.
+### Public Guest Demo Isolation (`services/demo_db.py`)
+- Uses a separate minimal 3-table SQLite file (`data/public_demo.db`: `departments`, `employees`, `customers`)—never any internal or tenant Supabase DB.
 - Connects via SQLite read-only URI (`?mode=ro`) plus `PRAGMA query_only = ON`, validates SQL strictly against `DEMO_ALLOWED_TABLES` with `sqlglot` (`dialect="sqlite"`), caps rows at `200`, and rate-limits sessions via `SlidingWindowRateLimiter` (15 queries/60s).
 
 ### Server-Side Authentication & Role Integrity (`services/auth_service.py`, `migrations/002_saas_auth_and_connections.sql`)

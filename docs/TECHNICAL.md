@@ -54,15 +54,9 @@ Generation exceptions (including invalid or unparseable model responses) are log
 | `db.py` | Creates restricted application (`nl2sql_app`) and maintenance SQLAlchemy engines via `services.config` |
 | `migrations/001_readonly_app_role.sql` | Applied SELECT-only role (`nl2sql_app`), grants and RLS policies on 23 company tables |
 | `migrations/002_saas_auth_and_connections.sql` | Manual SaaS migration for `user_profiles`, `auth_audit_logs`, `user_connections`, `query_logs` & strict RLS |
-| `docs/PHASE_1_SECURITY.md` | Approval and manual setup instructions for the restricted role |
-| `docs/DEVELOPMENT_PLAN.md` | Phased SaaS roadmap, approved decisions, and deferred DB proposals |
 | `docs/SECURITY.md` | Consolidated security architecture and SaaS security invariants |
-| `docs/TESTING.md` | Test strategy, separated unit/integration commands, and test-case register |
 | `CHANGELOG.md` | Chronological project history reconstructed from Day 1 |
-| `tests/` | Separated offline unit tests and live Supabase integration tests |
-| `main.py` | Tests the Supabase database connection |
-| `company.db` | Legacy synthetic SQLite snapshot (23 tables, 19,165 rows); unused at runtime and excluded from future Public Demo |
-| `.streamlit/config.toml` | Theme |
+| `tests/` | Unit, security, RBAC, billing, and integration tests |
 | `requirements.txt` | Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy, psycopg2 and SQLGlot |
 | `backend.py` | Groq chat-completion request, system prompt and response parser |
 

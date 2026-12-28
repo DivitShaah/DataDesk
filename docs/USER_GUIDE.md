@@ -43,8 +43,8 @@ Switch to **User Workspace** to create an account or sign in.
 4. Choose which discovered tables DataDesk is allowed to query (**Permitted Tables for DataDesk**).
 5. Switch to **Query Database**, pick your saved connection, type a question, and click **Generate SQL**.
 
-### Presentation Demo Account (`role = demo`)
-- An administrator-provisioned demo account loads the **23-table, 1.52M-row synthetic company Supabase dataset** directly in read-only mode (`nl2sql_app`).
+### Internal Demo Account (`role = demo`)
+- An administrator-provisioned `demo` account connects in read-only mode (`nl2sql_app`) for internal demonstrations.
 - No external database credentials are shown or entered in the interface.
 
 ---
