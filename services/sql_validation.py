@@ -144,7 +144,37 @@ def parse_read_only_select(
         if allowed_functions is None
         else frozenset(fn.upper() for fn in allowed_functions)
     )
-    sql_dialect = "sqlite" if dialect.lower() == "sqlite" else "postgres"
+    _DIALECT_MAP = {
+        "sqlite": "sqlite",
+        "postgres": "postgres",
+        "postgresql": "postgres",
+        "mysql": "mysql",
+        "mariadb": "mysql",
+        "tsql": "tsql",
+        "mssql": "tsql",
+        "oracle": "oracle",
+        "snowflake": "snowflake",
+        "bigquery": "bigquery",
+        "redshift": "redshift",
+        "databricks": "databricks",
+        "clickhouse": "clickhouse",
+        "duckdb": "duckdb",
+    }
+    _SYSTEM_SCHEMAS = frozenset({
+        "pg_catalog",
+        "pg_temp",
+        "information_schema",
+        "auth",
+        "storage",
+        "realtime",
+        "supabase_functions",
+        "vault",
+        "mysql",
+        "performance_schema",
+        "sys",
+        "system",
+    })
+    sql_dialect = _DIALECT_MAP.get((dialect or "postgres").strip().lower(), "postgres")
 
     try:
         tokens = tokenize(sql, read=sql_dialect)
@@ -183,9 +213,15 @@ def parse_read_only_select(
         catalog = table.catalog.lower()
         if not name:
             raise SQLValidationError("Only approved public tables may be queried.")
+        is_warehouse_dialect = sql_dialect not in ("postgres", "sqlite")
         if catalog:
             full_three = f"{catalog}.{schema}.{name}" if schema else f"{catalog}.{name}"
-            if full_three in tables_allowlist:
+            if full_three in tables_allowlist or (
+                is_warehouse_dialect
+                and catalog not in _SYSTEM_SCHEMAS
+                and schema not in _SYSTEM_SCHEMAS
+                and name in tables_allowlist
+            ):
                 continue
             raise SQLValidationError("Only approved public tables may be queried.")
         if not schema and name in cte_names:
@@ -193,6 +229,12 @@ def parse_read_only_select(
         qualified = f"{schema}.{name}" if schema else name
         if schema:
             if qualified in tables_allowlist:
+                continue
+            if (
+                is_warehouse_dialect
+                and schema not in _SYSTEM_SCHEMAS
+                and name in tables_allowlist
+            ):
                 continue
             if schema == "public" and name in tables_allowlist:
                 continue

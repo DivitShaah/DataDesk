@@ -148,6 +148,37 @@ class SQLValidationTests(unittest.TestCase):
             "SELECT id, name, salary\nFROM employees\nWHERE department = 'Sales'\nORDER BY salary DESC\nLIMIT 5;",
         )
 
+    def test_databricks_three_part_qualified_tables_allowed_while_system_schemas_blocked(self):
+        allowed = frozenset({"orders", "customers"})
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT * FROM `dev`.`stepright`.`orders`",
+                allowed_tables=allowed,
+                dialect="databricks",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT * FROM stepright.orders",
+                allowed_tables=allowed,
+                dialect="databricks",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM information_schema.columns",
+                allowed_tables=allowed,
+                dialect="databricks",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM auth.orders",
+                allowed_tables=allowed,
+                dialect="postgres",
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
