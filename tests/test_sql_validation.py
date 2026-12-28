@@ -179,6 +179,13 @@ class SQLValidationTests(unittest.TestCase):
             )
         )
 
+    def test_cross_dialect_safe_functions_allowed_while_dangerous_blocked(self):
+        allowed = frozenset({"orders"})
+        self.assertTrue(is_read_only_select("SELECT IFNULL(amount, 0), YEAR(order_date) FROM orders", allowed_tables=allowed, dialect="mysql"))
+        self.assertTrue(is_read_only_select("SELECT NVL(amount, 0), DATEDIFF(day, order_date, CURRENT_DATE()) FROM orders", allowed_tables=allowed, dialect="databricks"))
+        self.assertTrue(is_read_only_select("SELECT TOP 5 ISNULL(amount, 0), LEN(status) FROM orders", allowed_tables=allowed, dialect="tsql"))
+        self.assertFalse(is_read_only_select("SELECT PG_SLEEP(5) FROM orders", allowed_tables=allowed, dialect="postgres"))
+
 
 if __name__ == "__main__":
     unittest.main()

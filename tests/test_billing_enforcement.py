@@ -694,6 +694,56 @@ class Milestone2BillingTests(unittest.TestCase):
             resp = _run_coro(web_app.api_tenant_billing_update(req))
             self.assertEqual(resp.status_code, 403)
 
+    def test_deferred_trial_unit_not_consumed_on_blocked_or_error_only_on_answer(self):
+        from services.ai_gateway import (
+            commit_deferred_trial_unit,
+            invoke_ai_chat,
+            reset_ai_request_context,
+            set_ai_request_context,
+        )
+        from services.ai_providers import ProviderResponse
+        import web_app
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-def",
+                "billing_mode": "free_trial",
+                "free_quota_total": 50,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        fake_resp = ProviderResponse("SELECT 1", 10, 5, "llama-3.3-70b-versatile", "groq", "req-1")
+
+        # 1. Blocked / sql_error outcome must NOT consume free trial unit
+        tok = set_ai_request_context(tenant_id="t-def", user_id="u-1", workspace_scope="tenant", defer_trial_unit=True)
+        try:
+            with patch("services.billing_service.create_service_client", return_value=svc), \
+                 patch("services.ai_key_service.get_decrypted_tenant_ai_key", return_value=None), \
+                 patch("services.ai_gateway._call_platform_provider", return_value=fake_resp):
+                invoke_ai_chat("sys", "usr")
+                self.assertFalse(web_app._outcome_gave_answer({"status": "blocked"}))
+                self.assertFalse(web_app._outcome_gave_answer({"status": "sql_error"}))
+                self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 0)
+        finally:
+            reset_ai_request_context(tok)
+
+        # 2. Successful answer ('ok') DOES consume 1 free trial unit
+        tok2 = set_ai_request_context(tenant_id="t-def", user_id="u-1", workspace_scope="tenant", defer_trial_unit=True)
+        try:
+            with patch("services.billing_service.create_service_client", return_value=svc), \
+                 patch("services.ai_key_service.get_decrypted_tenant_ai_key", return_value=None), \
+                 patch("services.ai_gateway._call_platform_provider", return_value=fake_resp):
+                invoke_ai_chat("sys", "usr")
+                self.assertTrue(web_app._outcome_gave_answer({"status": "ok"}))
+                self.assertTrue(commit_deferred_trial_unit())
+                self.assertEqual(svc.store["tenant_billing"][0]["free_quota_used"], 1)
+        finally:
+            reset_ai_request_context(tok2)
+
 
 if __name__ == "__main__":
     unittest.main()

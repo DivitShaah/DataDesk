@@ -1113,6 +1113,35 @@ async def api_connections_delete(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=status)
 
 
+def _qualify_databricks_sql(sql_text: str, *, catalog: str, schema_name: str) -> str:
+    """Qualify bare Databricks table names with `catalog`.`schema`.`table` for SQL Editor portability."""
+    if not sql_text or not catalog or not schema_name:
+        return sql_text
+    try:
+        from sqlglot import exp, parse_one
+
+        ast = parse_one(sql_text, read="databricks")
+        cte_names = {c.alias_or_name.lower() for c in ast.find_all(exp.CTE) if c.alias_or_name}
+        for tbl in ast.find_all(exp.Table):
+            if tbl.name and not tbl.catalog and (tbl.db or tbl.name.lower() not in cte_names):
+                if not tbl.db:
+                    tbl.set("db", exp.to_identifier(schema_name))
+                tbl.set("catalog", exp.to_identifier(catalog))
+        return ast.sql(dialect="databricks")
+    except Exception:
+        return sql_text
+
+
+def _outcome_gave_answer(ser: dict[str, Any]) -> bool:
+    """Return True only when a query produced an actual result or empty-result answer."""
+    st = ser.get("status")
+    if st in ("ok", "empty"):
+        return True
+    if st == "multi":
+        return any((r.get("status") in ("ok", "empty")) for r in (ser.get("results") or []))
+    return False
+
+
 async def api_connections_query(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="conn_query")
     if limited is not None:
@@ -1178,7 +1207,11 @@ async def api_connections_query(request: Request) -> JSONResponse:
     meta = CONNECTOR_BY_ID.get(summary.provider) or {}
     dialect = str(meta.get("dialect") or "postgres")
 
-    from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+    from services.ai_gateway import (
+        commit_deferred_trial_unit,
+        reset_ai_request_context,
+        set_ai_request_context,
+    )
     from services.billing_service import BillingBlockedError
     from services.sql_agent import get_tenant_agent_settings
 
@@ -1192,6 +1225,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
         user_id=user.user_id,
         workspace_scope="tenant" if tenant_ctx else "solo",
         token_budget=int(agent_cfg.get("token_budget") or 8000) if agent_cfg.get("enabled") else None,
+        defer_trial_unit=True,
     )
     try:
         if summary.provider in POSTGRES_WIRE_PROVIDERS and engine is not None:
@@ -1266,6 +1300,16 @@ async def api_connections_query(request: Request) -> JSONResponse:
             target_lang=target_lang,
             question=question,
         )
+        if summary.provider == "databricks":
+            cat_name = summary.dbname or "hive_metastore"
+            sch_name = str(extra.get("schema_name") or "default")
+            if serialized.get("sql"):
+                serialized["sql"] = _qualify_databricks_sql(serialized["sql"], catalog=cat_name, schema_name=sch_name)
+            for sub in (serialized.get("results") or []):
+                if sub.get("sql"):
+                    sub["sql"] = _qualify_databricks_sql(sub["sql"], catalog=cat_name, schema_name=sch_name)
+        if _outcome_gave_answer(serialized):
+            commit_deferred_trial_unit()
     except BillingBlockedError as exc:
         return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=exc.status_code)
     finally:
@@ -1458,7 +1502,11 @@ async def api_datasets_query(request: Request) -> JSONResponse:
     )
 
     allowed_frozenset = frozenset(allowed_tables)
-    from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+    from services.ai_gateway import (
+        commit_deferred_trial_unit,
+        reset_ai_request_context,
+        set_ai_request_context,
+    )
     from services.billing_service import BillingBlockedError
     from services.sql_agent import get_tenant_agent_settings
 
@@ -1472,6 +1520,7 @@ async def api_datasets_query(request: Request) -> JSONResponse:
         user_id=user.user_id,
         workspace_scope="tenant" if tenant_ctx else "solo",
         token_budget=int(agent_cfg.get("token_budget") or 8000) if agent_cfg.get("enabled") else None,
+        defer_trial_unit=True,
     )
     try:
         outcome = process_intelligent_question(
@@ -1493,6 +1542,8 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             target_lang=target_lang,
             question=question,
         )
+        if _outcome_gave_answer(serialized):
+            commit_deferred_trial_unit()
     except BillingBlockedError as exc:
         return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=exc.status_code)
     finally:

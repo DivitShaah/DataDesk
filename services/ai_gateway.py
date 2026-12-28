@@ -62,6 +62,7 @@ def set_ai_request_context(
     question_id: str | None = None,
     step: str = "generate",
     token_budget: int | None = None,
+    defer_trial_unit: bool = False,
 ) -> contextvars.Token[dict[str, Any] | None]:
     """Bind server-resolved request/question billing context for the current query."""
     return _AI_REQUEST_CTX.set(
@@ -74,8 +75,71 @@ def set_ai_request_context(
             "token_budget": token_budget,
             "tokens_used": 0,
             "trial_unit_consumed": False,
+            "defer_trial_unit": bool(defer_trial_unit),
+            "_deferred_trial_pending": None,
         }
     )
+
+
+def commit_deferred_trial_unit() -> bool:
+    """Deduct 1 free-trial query unit only after a query produces an answer."""
+    req_ctx = _AI_REQUEST_CTX.get()
+    if not req_ctx or req_ctx.get("trial_unit_consumed"):
+        return False
+    pending = req_ctx.get("_deferred_trial_pending")
+    if not pending:
+        return False
+    req_ctx["_deferred_trial_pending"] = None
+    qid = str(pending.get("question_id") or req_ctx.get("question_id") or uuid.uuid4())
+    trial_req_id = f"trial:{qid}"
+    limits = get_platform_limits()
+    scope = pending.get("scope")
+    if scope == "tenant" and pending.get("tenant_id"):
+        reserve_tenant_usage(
+            request_id=trial_req_id,
+            tenant_id=str(pending["tenant_id"]),
+            user_id=pending.get("user_id"),
+            provider="groq",
+            model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
+            key_source="platform",
+            estimated_tokens=0,
+            reserved_minor=0,
+            consume_trial_unit=True,
+            question_id=qid,
+            step="settle_trial",
+        )
+        settle_tenant_usage(
+            request_id=trial_req_id,
+            input_tokens=0,
+            output_tokens=0,
+            cost_minor=0,
+            consume_trial_unit=True,
+        )
+        req_ctx["trial_unit_consumed"] = True
+        return True
+    if scope == "solo" and pending.get("user_id"):
+        reserve_solo_usage(
+            request_id=trial_req_id,
+            user_id=str(pending["user_id"]),
+            provider="groq",
+            model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
+            limits=limits,
+            consume_trial_unit=True,
+            question_id=qid,
+            step="settle_trial",
+            estimated_tokens=0,
+            reserved_minor=0,
+        )
+        settle_solo_usage(
+            request_id=trial_req_id,
+            input_tokens=0,
+            output_tokens=0,
+            consume_trial_unit=True,
+            cost_minor=0,
+        )
+        req_ctx["trial_unit_consumed"] = True
+        return True
+    return False
 
 
 def get_ai_request_context() -> dict[str, Any] | None:
@@ -216,9 +280,24 @@ def _execute_metered_platform_for_tenant(
     )
 
     consume_trial = True
+    defer_trial = bool(
+        req_ctx is not None
+        and req_ctx.get("defer_trial_unit")
+        and billing_row is not None
+        and billing_row.get("billing_mode") == "free_trial"
+        and key_source == "platform"
+    )
     question_id = (req_ctx or {}).get("question_id") or None
     step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
-    if req_ctx is not None:
+    if defer_trial:
+        if int(billing_row.get("free_quota_used") or 0) >= int(billing_row.get("free_quota_total") or 50):
+            raise BillingBlockedError(
+                "free_quota_exhausted",
+                "Your company's free trial quota is exhausted. Configure a BYOK key or add credits to continue.",
+                status_code=402,
+            )
+        consume_trial = False
+    elif req_ctx is not None:
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
 
     reserve_tenant_usage(
@@ -264,8 +343,11 @@ def _execute_metered_platform_for_tenant(
         reserved_minor=est_minor,
     )
     consume_trial = True
-    if req_ctx is not None:
+    if defer_trial:
+        consume_trial = False
+    elif req_ctx is not None:
         consume_trial = not bool(req_ctx.get("trial_unit_consumed"))
+    if req_ctx is not None:
         req_ctx["tokens_used"] = int(req_ctx.get("tokens_used") or 0) + int(resp.input_tokens or 0) + int(resp.output_tokens or 0)
 
     settled = settle_tenant_usage(
@@ -276,7 +358,16 @@ def _execute_metered_platform_for_tenant(
         consume_trial_unit=consume_trial,
     )
     if req_ctx is not None:
-        req_ctx["trial_unit_consumed"] = True
+        if defer_trial:
+            req_ctx["_deferred_trial_pending"] = {
+                "scope": "tenant",
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+                "model": model_name,
+                "question_id": question_id,
+            }
+        else:
+            req_ctx["trial_unit_consumed"] = True
     if settled and actual_cost > 0 and billing_row is not None:
         evaluate_post_settlement_usage_alerts(tenant_id, billing_row)
     return resp.text
@@ -459,7 +550,25 @@ def invoke_ai_chat(
     step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
     solo_reserved = False
     demo_reserved = False
-    solo_consume_trial = not bool((req_ctx or {}).get("trial_unit_consumed"))
+    defer_solo_trial = bool(
+        req_ctx is not None
+        and req_ctx.get("defer_trial_unit")
+        and workspace_scope == "solo"
+        and effective_user_id
+    )
+    if defer_solo_trial:
+        from services.billing_service import get_tenant_billing_summary
+
+        solo_summary = get_tenant_billing_summary(None, user_id=effective_user_id)
+        if int(solo_summary.get("free_quota_remaining") or 0) <= 0:
+            raise BillingBlockedError(
+                "solo_quota_exhausted",
+                "Your free Solo queries are exhausted. Add your own API key (BYOK) in Workspace & AI or create a company.",
+                status_code=402,
+            )
+        solo_consume_trial = False
+    else:
+        solo_consume_trial = not bool((req_ctx or {}).get("trial_unit_consumed"))
 
     platform_pricing: dict[str, Any] = {}
     platform_est_minor = 0
@@ -524,6 +633,16 @@ def invoke_ai_chat(
                 consume_trial_unit=solo_consume_trial,
                 cost_minor=solo_actual_cost,
             )
+            if req_ctx is not None:
+                if defer_solo_trial:
+                    req_ctx["_deferred_trial_pending"] = {
+                        "scope": "solo",
+                        "user_id": effective_user_id,
+                        "model": platform_model,
+                        "question_id": question_id,
+                    }
+                else:
+                    req_ctx["trial_unit_consumed"] = True
             if req_ctx is not None:
                 req_ctx["trial_unit_consumed"] = True
         elif workspace_scope == "public_demo" and demo_reserved:

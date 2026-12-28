@@ -24,7 +24,7 @@ DEFAULT_PLATFORM_LIMITS: dict[str, str] = {
     "uncertain_daily_cap_per_tenant": "10",
     "uncertain_daily_cap_per_solo_user": "3",
     "public_demo_daily_cap": "200",
-    "solo_free_quota_total": "25",
+    "solo_free_quota_total": "40",
     "default_tenant_free_quota": "50",
     "max_prompt_chars": "24000",
     "max_output_tokens": "1500",
@@ -520,7 +520,7 @@ def reserve_solo_usage(
     service_client_factory=None,
 ) -> dict[str, Any]:
     """Atomically reserve 1 solo free-allowance slot & uncertain cap before calling provider."""
-    default_quota = max(int(limits.get("solo_free_quota_total") or 25), 0)
+    default_quota = max(int(limits.get("solo_free_quota_total") or 40), 0)
     uncertain_cap = max(int(limits.get("uncertain_daily_cap_per_solo_user") or 3), 1)
     clean_step = step if step in _VALID_AGENT_STEPS else None
     rpc_params: dict[str, Any] = {
@@ -903,7 +903,7 @@ def get_tenant_billing_summary(
     """Return billing status: full summary for Company Admin, read-only quota line for others."""
     if not tenant_id:
         limits = get_platform_limits(service_client_factory=service_client_factory)
-        default_solo = int(limits.get("solo_free_quota_total") or 25)
+        default_solo = int(limits.get("solo_free_quota_total") or 40)
         used = 0
         has_solo_key = False
         solo_provider = "groq"
