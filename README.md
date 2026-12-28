@@ -39,9 +39,6 @@ Open `http://127.0.0.1:8000` (on macOS/Linux, activate with `source .venv/bin/ac
 - **Supabase Auth & Storage:** `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
 - **Encryption:** `DB_CREDENTIAL_KEY`, `AI_KEY_MASTER_KEY` (Fernet keys)
 - **Platform AI:** `GROQ_API_KEY` (optional `GEMINI_API_KEY` with `ENABLE_GEMINI_FALLBACK=1`)
-- **Presentation Demo DB:** `APP_DB_USER`, `APP_DB_PASSWORD`, `host`, `port`, `dbname`
-
-Review [Phase 1 database security setup](docs/PHASE_1_SECURITY.md) before configuring `nl2sql_app`.
 
 ---
 
@@ -65,6 +62,5 @@ Review [Phase 1 database security setup](docs/PHASE_1_SECURITY.md) before config
 - [User Guide](docs/USER_GUIDE.md)
 - [Technical Documentation](docs/TECHNICAL.md)
 - [Security Architecture](docs/SECURITY.md)
-- [Phase 1 DB Setup](docs/PHASE_1_SECURITY.md)
-- [Testing Guide](docs/TESTING.md)
+- [Skills & Capabilities](SKILLS.md)
 - [Changelog](CHANGELOG.md)
