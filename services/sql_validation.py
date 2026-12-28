@@ -196,6 +196,14 @@ _FORBIDDEN_EXPRESSIONS = (
     exp.Lock,
     exp.Operator,
 )
+_NILADIC_SYSTEM_FUNCTIONS = frozenset(
+    {
+        "USER",
+        "CURRENT_ROLE",
+        "CURRENT_USER",
+        "SESSION_USER",
+    }
+)
 
 
 class SQLValidationError(ValueError):
@@ -296,6 +304,7 @@ def parse_read_only_select(
     allowed_tables: frozenset[str] | set[str] | None = None,
     allowed_functions: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
+    allow_placeholders: bool = False,
 ) -> exp.Expression:
     """Parse and allow only one SELECT over approved tables and functions."""
     if not isinstance(sql, str) or not sql.strip():
@@ -388,8 +397,12 @@ def parse_read_only_select(
         cte_lookup_name = _normalize_identifier(
             table.this, case_sensitive=case_sensitive_ctes
         )
-        schema = table.db.lower()
-        catalog = table.catalog.lower()
+        schema = _normalize_identifier(
+            table.args.get("db"), case_sensitive=case_sensitive_ctes
+        )
+        catalog = _normalize_identifier(
+            table.args.get("catalog"), case_sensitive=case_sensitive_ctes
+        )
         if not name:
             raise SQLValidationError("Only approved public tables may be queried.")
         is_warehouse_dialect = sql_dialect not in ("postgres", "sqlite")
@@ -397,8 +410,8 @@ def parse_read_only_select(
             full_three = f"{catalog}.{schema}.{name}" if schema else f"{catalog}.{name}"
             if full_three in tables_allowlist or (
                 is_warehouse_dialect
-                and catalog not in _SYSTEM_SCHEMAS
-                and schema not in _SYSTEM_SCHEMAS
+                and catalog.lower() not in _SYSTEM_SCHEMAS
+                and schema.lower() not in _SYSTEM_SCHEMAS
                 and name in tables_allowlist
             ):
                 continue
@@ -411,7 +424,7 @@ def parse_read_only_select(
                 continue
             if (
                 is_warehouse_dialect
-                and schema not in _SYSTEM_SCHEMAS
+                and schema.lower() not in _SYSTEM_SCHEMAS
                 and name in tables_allowlist
             ):
                 continue
@@ -430,14 +443,41 @@ def parse_read_only_select(
         if name not in functions_allowlist:
             raise SQLValidationError("The query uses a function that is not permitted.")
 
+    for column in query.find_all(exp.Column):
+        if (
+            not column.table
+            and isinstance(column.this, exp.Identifier)
+            and not column.this.quoted
+        ):
+            col_name = column.this.name.upper()
+            if (
+                col_name in _NILADIC_SYSTEM_FUNCTIONS
+                and col_name not in functions_allowlist
+            ):
+                raise SQLValidationError("The query uses a function that is not permitted.")
+
     for node in query.find_all(exp.Dot):
         if isinstance(node.expression, exp.Func):
-            namespace = node.this.name.lower() if isinstance(node.this, exp.Identifier) else ""
+            namespace = _normalize_identifier(
+                node.this, case_sensitive=case_sensitive_ctes
+            )
             if sql_dialect != "postgres" or namespace != "pg_catalog":
                 raise SQLValidationError("Qualified user-defined functions are not allowed.")
 
     if query.find(exp.Parameter):
         raise SQLValidationError("Dynamic SQL parameters are not allowed in query text.")
+
+    if not allow_placeholders:
+        for placeholder in query.find_all(exp.Placeholder):
+            # Only allow named `:param` placeholders (parsed as str `this` without jdbc flag).
+            if not (
+                isinstance(placeholder.this, str)
+                and placeholder.this
+                and not placeholder.args.get("jdbc")
+            ):
+                raise SQLValidationError(
+                    "Positional or non-named placeholders are not allowed in query text."
+                )
 
     for select in query.find_all(exp.Select):
         if select.args.get("into") or select.args.get("locks"):
@@ -452,6 +492,7 @@ def is_read_only_select(
     allowed_tables: frozenset[str] | set[str] | None = None,
     allowed_functions: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
+    allow_placeholders: bool = False,
 ) -> bool:
     """Compatibility predicate for callers that need a boolean validation result."""
     try:
@@ -460,6 +501,7 @@ def is_read_only_select(
             allowed_tables=allowed_tables,
             allowed_functions=allowed_functions,
             dialect=dialect,
+            allow_placeholders=allow_placeholders,
         )
     except SQLValidationError:
         return False

@@ -337,6 +337,8 @@ def parse_intelligent_reply(
     if isinstance(data.get("queries"), list) and data["queries"]:
         items = []
         for entry in data["queries"][:MAX_SUB_QUERIES]:
+            if not isinstance(entry, dict):
+                raise ValueError("One of the generated sub-queries was not a JSON object.")
             sql = entry.get("sql")
             if not isinstance(sql, str) or not sql.strip():
                 raise ValueError("One of the generated sub-queries had empty SQL.")

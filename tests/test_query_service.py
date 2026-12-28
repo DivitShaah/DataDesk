@@ -433,6 +433,46 @@ class QueryServiceTests(unittest.TestCase):
         self.assertEqual(out["status"], "blocked")
         self.assertEqual([r["status"] for r in out["results"]], ["sql_error", "blocked"])
 
+    def test_parse_intelligent_reply_raises_value_error_for_non_dict_query_item(self):
+        import json
+        from backend import parse_intelligent_reply
+
+        raw = json.dumps({"needs_clarification": False, "language": "en", "queries": ["SELECT 1"]})
+        with self.assertRaises(ValueError):
+            parse_intelligent_reply(raw, original_question="q")
+
+    def test_generate_ai_plan_preserves_fallback_params(self):
+        from services.sql_generation import generate_ai_plan
+
+        with patch("services.config.has_llm_api_key", return_value=False), patch(
+            "services.sql_generation._has_active_byok", return_value=False
+        ):
+            plan = generate_ai_plan(
+                "Find Engineering department",
+                schema_text="Table departments (id, name)",
+                fallback_generator=lambda _q: {
+                    "sql": "SELECT id FROM departments WHERE name = :dept",
+                    "explanation": "Finds department.",
+                    "params": {"dept": "Engineering"},
+                },
+            )
+        self.assertEqual(plan["mode"], "queries")
+        self.assertEqual(plan["items"][0]["params"], {"dept": "Engineering"})
+
+        # Without params in fallback result, key is omitted.
+        with patch("services.config.has_llm_api_key", return_value=False), patch(
+            "services.sql_generation._has_active_byok", return_value=False
+        ):
+            plan_no_params = generate_ai_plan(
+                "List departments",
+                schema_text="Table departments (id, name)",
+                fallback_generator=lambda _q: {
+                    "sql": "SELECT id FROM departments",
+                    "explanation": "Lists departments.",
+                },
+            )
+        self.assertNotIn("params", plan_no_params["items"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

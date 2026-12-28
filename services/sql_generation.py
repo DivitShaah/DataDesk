@@ -234,13 +234,14 @@ def generate_ai_plan(
     items = []
     for sub_q in sub_questions:
         res = fallback_generator(sub_q)
-        items.append(
-            {
-                "sub_question": sub_q,
-                "sql": res["sql"],
-                "explanation": res["explanation"],
-            }
-        )
+        item = {
+            "sub_question": sub_q,
+            "sql": res["sql"],
+            "explanation": res["explanation"],
+        }
+        if "params" in res and res["params"] is not None:
+            item["params"] = res["params"]
+        items.append(item)
     return {"mode": "queries", "language": language, "items": items}
 
 

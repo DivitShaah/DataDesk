@@ -325,6 +325,9 @@ class SQLValidationTests(unittest.TestCase):
             ("Oracle", "ADD_MONTHS(SYSDATE, -24)", False),
             ("Snowflake", "DATEADD(year, -2, CURRENT_DATE())", True),
             ("Databricks", "DATE_SUB(CURRENT_DATE(), 730)", True),
+            ("ClickHouse", "today() - INTERVAL 2 YEAR", False),
+            ("DuckDB", "CURRENT_DATE - INTERVAL '2 years'", False),
+            ("Redshift", "DATEADD(year, -2, CURRENT_DATE)", False),
             ("PostgreSQL", "CURRENT_DATE - INTERVAL '2 years'", True),
         ]
         for dialect, expected_note, expect_ilike in cases:
@@ -335,6 +338,125 @@ class SQLValidationTests(unittest.TestCase):
                     self.assertIn("ILIKE", prompt)
                 else:
                     self.assertNotIn("ILIKE", prompt)
+
+
+    def test_postgres_quoted_schema_and_namespace_case_sensitivity(self):
+        employees_only = frozenset({"employees"})
+        self.assertFalse(
+            is_read_only_select(
+                'SELECT id FROM "Public".employees',
+                allowed_tables=employees_only,
+                dialect="postgres",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                'SELECT id FROM "public".employees',
+                allowed_tables=employees_only,
+                dialect="postgres",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                'SELECT "PG_CATALOG".lower(name) FROM employees',
+                allowed_tables=employees_only,
+                dialect="postgres",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                'SELECT "pg_catalog".lower(name) FROM employees',
+                allowed_tables=employees_only,
+                dialect="postgres",
+            )
+        )
+        # Warehouse dialects must still block quoted uppercase system schemas.
+        self.assertFalse(
+            is_read_only_select(
+                'SELECT * FROM "INFORMATION_SCHEMA".employees',
+                allowed_tables=employees_only,
+                dialect="snowflake",
+            )
+        )
+
+    def test_rejects_niladic_system_functions_unless_allowed(self):
+        employees_only = frozenset({"employees"})
+        for expr in ("USER", "CURRENT_ROLE", "CURRENT_USER", "SESSION_USER"):
+            with self.subTest(expr=expr):
+                self.assertFalse(
+                    is_read_only_select(
+                        f"SELECT {expr} FROM employees",
+                        allowed_tables=employees_only,
+                        dialect="postgres",
+                    )
+                )
+        # Quoted identifier or table-qualified column with the same name stays allowed.
+        self.assertTrue(
+            is_read_only_select(
+                'SELECT "USER", e.user FROM employees e',
+                allowed_tables=employees_only,
+                dialect="postgres",
+            )
+        )
+        # Explicitly allowlisting USER permits it.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT USER FROM employees",
+                allowed_tables=employees_only,
+                allowed_functions=frozenset({"USER"}),
+                dialect="postgres",
+            )
+        )
+
+    def test_rejects_positional_and_non_named_placeholders_unless_allowed(self):
+        departments_only = frozenset({"departments"})
+        # Named :param placeholders stay allowed for bound execution.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = :department_name LIMIT :top_count",
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        # Positional ? and pyformat %(id)s are rejected by default.
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = ?",
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = ?",
+                allowed_tables=departments_only,
+                dialect="sqlite",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = %(id)s",
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        # Opt-in allow_placeholders=True permits them.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = ?",
+                allowed_tables=departments_only,
+                dialect="postgres",
+                allow_placeholders=True,
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = %(id)s",
+                allowed_tables=departments_only,
+                dialect="postgres",
+                allow_placeholders=True,
+            )
+        )
 
 
 if __name__ == "__main__":
