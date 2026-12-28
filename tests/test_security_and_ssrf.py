@@ -1,4 +1,6 @@
 import os
+import pathlib
+import re
 import socket
 import unittest
 from types import SimpleNamespace
@@ -101,6 +103,51 @@ class SecurityAndSSRFTests(unittest.TestCase):
             patch.dict("sys.modules", {"streamlit": fake_st}),
         ):
             self.assertEqual(get_setting("TEST_KEY"), "from_env")
+
+    def test_rls_tightening_migration_checks_tenant_membership(self):
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        sql_path = repo_root / "migrations" / "013_tighten_rls_policies.sql"
+        self.assertTrue(sql_path.is_file(), "013_tighten_rls_policies.sql is missing")
+        sql = sql_path.read_text(encoding="utf-8")
+        # Strip SQL line comments so assertions inspect executable statements only.
+        executable = "\n".join(
+            line for line in sql.splitlines() if not line.lstrip().startswith("--")
+        )
+
+        self.assertIn("DROP POLICY IF EXISTS user_connections_own_all ON public.user_connections;", executable)
+        self.assertIn("DROP POLICY IF EXISTS query_logs_insert_own ON public.query_logs;", executable)
+
+        for table in ("user_connections", "query_logs"):
+            with self.subTest(table=table):
+                pattern = re.compile(
+                    rf"ON\s+public\.{table}\b.*?WITH\s+CHECK\s*\((.*?)\)\s*;",
+                    re.IGNORECASE | re.DOTALL,
+                )
+                match = pattern.search(executable)
+                self.assertIsNotNone(match, f"Missing WITH CHECK policy for public.{table}")
+                check_expr = " ".join(match.group(1).split())
+                self.assertIn("auth.uid() = user_id", check_expr)
+                self.assertIn("tenant_id IS NULL", check_expr)
+                self.assertIn("FROM public.tenant_memberships tm", check_expr)
+                self.assertIn(f"tm.tenant_id = {table}.tenant_id", check_expr)
+                self.assertIn("tm.user_id = auth.uid()", check_expr)
+                self.assertIn("tm.is_active = true", check_expr)
+
+    def test_004_rollback_does_not_escalate_audit_log_privileges(self):
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        sql_path = repo_root / "migrations" / "004_rollback.sql"
+        sql = sql_path.read_text(encoding="utf-8")
+        executable = "\n".join(
+            line for line in sql.splitlines() if not line.lstrip().startswith("--")
+        )
+        self.assertIsNone(
+            re.search(
+                r"\bGRANT\b.*?\b(UPDATE|DELETE|TRUNCATE)\b.*?\bauth_audit_logs\b.*?\bauthenticated\b",
+                executable,
+                re.IGNORECASE | re.DOTALL,
+            ),
+            "004_rollback.sql must not grant UPDATE/DELETE/TRUNCATE on auth_audit_logs to authenticated",
+        )
 
 
 if __name__ == "__main__":
