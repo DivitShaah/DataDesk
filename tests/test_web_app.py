@@ -637,6 +637,296 @@ class WebAppTests(unittest.TestCase):
                 self.assertEqual(res.status_code, 200)
                 mock_set.assert_called_with("adm-tok", "u-1", valid_val)
 
+    def test_csrf_rejects_untrusted_x_forwarded_host_and_scheme_mismatch(self):
+        # Attacker-controlled X-Forwarded-Host must not authorize a foreign Origin
+        req_spoof = _make_request(
+            "POST",
+            "/api/auth/logout",
+            headers={
+                "host": "app.example.com",
+                "x-forwarded-host": "evil.example",
+                "x-forwarded-proto": "https",
+                "origin": "https://evil.example",
+            },
+        )
+        self.assertFalse(web_app._is_csrf_origin_valid(req_spoof))
+
+        # Scheme mismatch (http Origin against https request) must be rejected
+        req_scheme_mismatch = _make_request(
+            "POST",
+            "/api/auth/logout",
+            headers={
+                "host": "app.example.com",
+                "x-forwarded-proto": "https",
+                "origin": "http://app.example.com",
+            },
+        )
+        self.assertFalse(web_app._is_csrf_origin_valid(req_scheme_mismatch))
+
+        # Matching scheme and host is accepted
+        req_ok = _make_request(
+            "POST",
+            "/api/auth/logout",
+            headers={
+                "host": "app.example.com",
+                "x-forwarded-host": "app.example.com",
+                "x-forwarded-proto": "https",
+                "origin": "https://app.example.com",
+            },
+        )
+        self.assertTrue(web_app._is_csrf_origin_valid(req_ok))
+
+        # Configured APP_BASE_URL origin is trusted even when request Host differs
+        with patch("web_app.get_setting", return_value="https://app.example.com"):
+            req_cfg = _make_request(
+                "POST",
+                "/api/auth/logout",
+                headers={
+                    "host": "internal.svc",
+                    "origin": "https://app.example.com",
+                },
+            )
+            self.assertTrue(web_app._is_csrf_origin_valid(req_cfg))
+
+    def test_rate_limiting_applied_to_auth_tenant_and_admin_endpoints(self):
+        blocked = web_app.JSONResponse({"error": "Rate limit exceeded."}, status_code=429)
+        cases = [
+            (web_app.api_auth_session, "POST", "/api/auth/session", {}, "session"),
+            (web_app.api_auth_oauth_start, "GET", "/api/auth/oauth/google", {"provider": "google"}, "oauth_start"),
+            (web_app.api_auth_oauth_exchange, "POST", "/api/auth/oauth/exchange", {}, "oauth_exchange"),
+            (web_app.api_tenant_create, "POST", "/api/tenant/create", {}, "tenant_create"),
+            (web_app.api_tenant_join, "POST", "/api/tenant/join", {}, "tenant_join"),
+            (web_app.api_tenant_invite_create, "POST", "/api/tenant/invites", {}, "tenant_invite"),
+            (web_app.api_tenant_member_provision, "POST", "/api/tenant/members", {}, "tenant_member_provision"),
+            (web_app.api_tenant_member_role, "POST", "/api/tenant/members/u-1/role", {"user_id": "u-1"}, "tenant_member_role"),
+            (web_app.api_tenant_member_active, "POST", "/api/tenant/members/u-1/active", {"user_id": "u-1"}, "tenant_member_active"),
+            (web_app.api_tenant_ai_key_get, "GET", "/api/tenant/ai-key", {}, "tenant_ai_key_get"),
+            (web_app.api_tenant_ai_key_set, "POST", "/api/tenant/ai-key", {}, "tenant_ai_key_set"),
+            (web_app.api_tenant_ai_key_delete, "DELETE", "/api/tenant/ai-key", {}, "tenant_ai_key_delete"),
+            (web_app.api_admin_overview, "GET", "/api/admin/overview", {}, "admin_overview"),
+            (web_app.api_admin_user_active, "POST", "/api/admin/users/u-1/active", {"user_id": "u-1"}, "admin_user_active"),
+            (web_app.api_admin_user_role, "POST", "/api/admin/users/u-1/role", {"user_id": "u-1"}, "admin_user_role"),
+        ]
+        for handler, method, path, path_params, expected_scope in cases:
+            with self.subTest(path=path, method=method):
+                with patch("web_app._rate_limit_response", return_value=blocked) as mock_rl:
+                    res = _run(handler(_make_request(method, path, path_params=path_params)))
+                self.assertEqual(res.status_code, 429)
+                self.assertEqual(mock_rl.call_args.kwargs.get("scope"), expected_scope)
+
+    def test_agent_update_and_exports_return_400_on_bad_json_or_export_error(self):
+        from services.tenant_service import TenantContext
+
+        def _raw_bad_json_request(method: str, path: str) -> Request:
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": b"{not-json", "more_body": False}
+                return {"type": "http.disconnect"}
+
+            return Request(
+                {
+                    "type": "http",
+                    "method": method,
+                    "path": path,
+                    "headers": [],
+                    "path_params": {},
+                    "client": ("127.0.0.1", 12345),
+                },
+                receive=receive,
+            )
+
+        admin_user = AuthenticatedUser(
+            user_id="adm-1",
+            email="adm@example.com",
+            full_name="Admin",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-adm",
+            refresh_token="ref-adm",
+        )
+        admin_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-adm",
+            role_name="Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+        with patch.object(web_app, "_require_tenant_admin", return_value=(admin_user, admin_ctx)):
+            res = _run(web_app.api_tenant_agent_update(_raw_bad_json_request("PUT", "/api/tenant/agent")))
+        self.assertEqual(res.status_code, 400)
+
+        with patch("web_app._rate_limit_response", return_value=None):
+            res_xlsx_bad_json = _run(web_app.api_export_excel(_raw_bad_json_request("POST", "/api/export/excel")))
+            self.assertEqual(res_xlsx_bad_json.status_code, 400)
+
+            res_pdf_bad_json = _run(web_app.api_export_pdf(_raw_bad_json_request("POST", "/api/export/pdf")))
+            self.assertEqual(res_pdf_bad_json.status_code, 400)
+
+            with patch("web_app.dataframe_to_excel_bytes", side_effect=ValueError("bad cell")):
+                res_xlsx_err = _run(
+                    web_app.api_export_excel(
+                        _make_request("POST", "/api/export/excel", json_body={"columns": ["a"], "rows": [{"a": 1}]})
+                    )
+                )
+            self.assertEqual(res_xlsx_err.status_code, 400)
+
+            with patch("web_app.dataframe_to_pdf_bytes", side_effect=OSError("Truncated File Read")):
+                res_pdf_err = _run(
+                    web_app.api_export_pdf(
+                        _make_request("POST", "/api/export/pdf", json_body={"columns": ["a"], "rows": [{"a": 1}]})
+                    )
+                )
+            self.assertEqual(res_pdf_err.status_code, 400)
+
+    def test_immediate_session_signup_tenant_failure_sets_cookies_and_clear_message(self):
+        from services.tenant_service import TenantServiceError
+
+        new_user = AuthenticatedUser(
+            user_id="u-new",
+            email="new@example.com",
+            full_name="New User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="acc-new",
+            refresh_token="ref-new",
+        )
+        signup_result = {
+            "user": new_user,
+            "requires_email_verification": False,
+            "email": "new@example.com",
+        }
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app.validate_pending_onboarding_request", return_value=None),
+            patch("web_app.sign_up", return_value=signup_result),
+            patch("web_app.create_tenant_with_admin", side_effect=TenantServiceError("Company slug already taken.")),
+        ):
+            res = _run(
+                web_app.api_auth_signup(
+                    _make_request(
+                        "POST",
+                        "/api/auth/signup",
+                        json_body={
+                            "email": "new@example.com",
+                            "password": "StrongPassword123!",
+                            "full_name": "New User",
+                            "accepted_terms": True,
+                            "signup_mode": "create_company",
+                            "company_name": "Acme",
+                            "company_slug": "acme",
+                        },
+                    )
+                )
+            )
+        self.assertEqual(res.status_code, 400)
+        body = json.loads(res.body.decode("utf-8"))
+        self.assertTrue(body["account_created"])
+        self.assertTrue(body["onboarding_pending_recovery"])
+        self.assertIn("account was created", body["error"].lower())
+        cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
+        self.assertTrue(any("nl2sql_access_token=acc-new" in c for c in cookies))
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app.validate_pending_onboarding_request", return_value=None),
+            patch("web_app.sign_up", return_value=signup_result),
+            patch("web_app.join_tenant_with_invite", side_effect=TenantServiceError("Invite code already used.")),
+        ):
+            res_join = _run(
+                web_app.api_auth_signup(
+                    _make_request(
+                        "POST",
+                        "/api/auth/signup",
+                        json_body={
+                            "email": "new@example.com",
+                            "password": "StrongPassword123!",
+                            "full_name": "New User",
+                            "accepted_terms": True,
+                            "signup_mode": "join_company",
+                            "company_slug": "acme",
+                            "invite_code": "NL2-12345678",
+                        },
+                    )
+                )
+            )
+        self.assertEqual(res_join.status_code, 400)
+        join_body = json.loads(res_join.body.decode("utf-8"))
+        self.assertTrue(join_body["account_created"])
+        self.assertIn("account was created", join_body["error"].lower())
+        join_cookies = [v.decode("latin-1") for k, v in res_join.raw_headers if k == b"set-cookie"]
+        self.assertTrue(any("nl2sql_access_token=acc-new" in c for c in join_cookies))
+
+    def test_non_postgres_wire_connector_passes_agent_config(self):
+        from types import SimpleNamespace
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="u-mysql",
+            email="u@example.com",
+            full_name="User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        ctx = TenantContext(
+            tenant_id="t-mysql",
+            tenant_name="MySQL Corp",
+            tenant_slug="mysql-corp",
+            role_id="r-admin",
+            role_name="Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+        summary = SimpleNamespace(
+            id="conn-mysql",
+            provider="mysql",
+            host="db.example.com",
+            port=3306,
+            dbname="sales",
+            db_user="ro",
+            sslmode="require",
+            selected_tables=["orders"],
+            cached_schema={"orders": [{"column": "id", "type": "int"}, {"column": "amount", "type": "numeric"}]},
+        )
+        agent_cfg = {"enabled": True, "token_budget": 4000, "max_review_attempts": 1, "max_tool_calls": 3}
+
+        with (
+            patch.object(web_app, "_require_verified_user", return_value=user),
+            patch.object(web_app, "_resolve_tenant_ctx", return_value=ctx),
+            patch.object(web_app, "_rate_limit_response", return_value=None),
+            patch("web_app.get_owned_connection_context", return_value=(summary, None, "secret", {})),
+            patch("services.sql_agent.get_tenant_agent_settings", return_value=agent_cfg),
+            patch("web_app.process_intelligent_question", return_value={"status": "ok", "sql": "SELECT 1", "df": None}) as mock_piq,
+            patch("web_app.record_query_log"),
+            patch("web_app.write_audit_log"),
+        ):
+            res = _run(
+                web_app.api_connections_query(
+                    _make_request(
+                        "POST",
+                        "/api/connections/conn-mysql/query",
+                        path_params={"conn_id": "conn-mysql"},
+                        json_body={"question": "Show orders"},
+                    )
+                )
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(mock_piq.call_args.kwargs.get("agent_config"), agent_cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

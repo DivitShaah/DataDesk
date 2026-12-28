@@ -507,13 +507,22 @@ async def api_export_excel(request: Request) -> Response:
     denied = _check_export_permission(request)
     if denied is not None:
         return denied
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON request body."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
     rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
     sql_text = str(body.get("sql") or "")[:4000]
     filename = sanitize_filename(str(body.get("filename") or "nl2sql_result")) + ".xlsx"
-    xlsx_bytes = dataframe_to_excel_bytes(columns, rows, sql_text=sql_text)
+    try:
+        xlsx_bytes = dataframe_to_excel_bytes(columns, rows, sql_text=sql_text)
+    except Exception as exc:
+        logger.warning("Excel export failed: %s", exc.__class__.__name__)
+        return JSONResponse({"error": "Could not generate Excel export."}, status_code=400)
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -528,7 +537,12 @@ async def api_export_pdf(request: Request) -> Response:
     denied = _check_export_permission(request)
     if denied is not None:
         return denied
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON request body."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
     rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
@@ -545,13 +559,17 @@ async def api_export_pdf(request: Request) -> Response:
         except Exception:
             chart_png_bytes = None
     filename = sanitize_filename(str(body.get("filename") or "nl2sql_report")) + ".pdf"
-    pdf_bytes = dataframe_to_pdf_bytes(
-        columns,
-        rows,
-        sql_text=sql_text,
-        query_label=query_label,
-        chart_png_bytes=chart_png_bytes,
-    )
+    try:
+        pdf_bytes = dataframe_to_pdf_bytes(
+            columns,
+            rows,
+            sql_text=sql_text,
+            query_label=query_label,
+            chart_png_bytes=chart_png_bytes,
+        )
+    except Exception as exc:
+        logger.warning("PDF export failed: %s", exc.__class__.__name__)
+        return JSONResponse({"error": "Could not generate PDF export."}, status_code=400)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -639,19 +657,37 @@ async def api_auth_signup(request: Request) -> JSONResponse:
         onboarding_pending_recovery = False
         onboarding_warning = ""
         if user is not None:
-            if signup_mode == "join_company" or invite_code:
-                tenant_ctx = join_tenant_with_invite(
-                    user_id=user.user_id,
-                    email=user.email,
-                    company_slug=company_slug,
-                    invite_code=invite_code,
+            try:
+                if signup_mode == "join_company" or invite_code:
+                    tenant_ctx = join_tenant_with_invite(
+                        user_id=user.user_id,
+                        email=user.email,
+                        company_slug=company_slug,
+                        invite_code=invite_code,
+                    )
+                elif signup_mode == "create_company" or company_name:
+                    tenant_ctx = create_tenant_with_admin(
+                        user_id=user.user_id,
+                        company_name=company_name or (user.full_name + "'s Workspace" if user.full_name else "My Workspace"),
+                        company_slug=company_slug,
+                    )
+            except TenantServiceError as tenant_exc:
+                # Auth account already exists with an active session; set cookies so the user isn't stranded.
+                msg = (
+                    f"Your account was created and you are signed in, but company setup failed: {tenant_exc} "
+                    "You can create or join your company from Workspace."
                 )
-            elif signup_mode == "create_company" or company_name:
-                tenant_ctx = create_tenant_with_admin(
-                    user_id=user.user_id,
-                    company_name=company_name or (user.full_name + "'s Workspace" if user.full_name else "My Workspace"),
-                    company_slug=company_slug,
+                resp = JSONResponse(
+                    {
+                        "error": msg,
+                        "warning": msg,
+                        "account_created": True,
+                        "onboarding_pending_recovery": True,
+                        "user": _user_payload(user, None),
+                    },
+                    status_code=400,
                 )
+                return _set_session_cookies(resp, user, request, company_slug=None)
         elif pending_plan is not None and res.get("user_id"):
             try:
                 save_pending_tenant_onboarding(
@@ -767,6 +803,9 @@ async def api_auth_me(request: Request) -> JSONResponse:
 
 
 async def api_auth_session(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="session")
+    if limited is not None:
+        return limited
     body = await request.json()
     access_token = str(body.get("access_token") or "").strip()
     refresh_token = str(body.get("refresh_token") or "").strip()
@@ -793,6 +832,9 @@ async def api_auth_session(request: Request) -> JSONResponse:
 
 
 async def api_auth_oauth_start(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="oauth_start")
+    if limited is not None:
+        return limited
     provider = request.path_params["provider"]
     redirect_to = _public_base_url(request) + "/login"
     try:
@@ -814,6 +856,9 @@ async def api_auth_oauth_start(request: Request) -> JSONResponse:
 
 
 async def api_auth_oauth_exchange(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="oauth_exchange")
+    if limited is not None:
+        return limited
     body = await request.json()
     code = str(body.get("code") or "").strip()
     code_verifier = (request.cookies.get("nl2sql_pkce_verifier") or "").strip()
@@ -1295,6 +1340,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
                     max_rows=max_rows,
                 ),
                 max_rows=MAX_RETURNED_ROWS,
+                agent_config=agent_cfg,
             )
         serialized = _apply_target_language(
             _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
@@ -1592,6 +1638,9 @@ def _require_tenant_admin(request: Request) -> tuple[AuthenticatedUser, TenantCo
 
 
 async def api_tenant_create(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_create")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1614,6 +1663,9 @@ async def api_tenant_create(request: Request) -> JSONResponse:
 
 
 async def api_tenant_join(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_join")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1760,6 +1812,9 @@ async def api_tenant_permission_set(request: Request) -> JSONResponse:
 
 
 async def api_tenant_invite_create(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_invite")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1780,6 +1835,9 @@ async def api_tenant_invite_create(request: Request) -> JSONResponse:
 
 
 async def api_tenant_member_provision(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_member_provision")
+    if limited is not None:
+        return limited
     try:
         _user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1801,6 +1859,9 @@ async def api_tenant_member_provision(request: Request) -> JSONResponse:
 
 
 async def api_tenant_member_role(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_member_role")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1821,6 +1882,9 @@ async def api_tenant_member_role(request: Request) -> JSONResponse:
 
 
 async def api_tenant_member_active(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_member_active")
+    if limited is not None:
+        return limited
     try:
         user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -1871,7 +1935,12 @@ async def api_tenant_agent_update(request: Request) -> JSONResponse:
         update_tenant_agent_settings,
     )
 
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON request body."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
     try:
         settings = update_tenant_agent_settings(
             ctx.tenant_id,
@@ -1969,6 +2038,9 @@ async def api_tenant_ai_providers(request: Request) -> JSONResponse:
 
 
 async def api_tenant_ai_key_get(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="tenant_ai_key_get")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
         ctx = _resolve_tenant_ctx(user, request)
@@ -1996,6 +2068,9 @@ async def api_tenant_ai_key_get(request: Request) -> JSONResponse:
 
 
 async def api_tenant_ai_key_set(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_ai_key_set")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
         ctx = _resolve_tenant_ctx(user, request)
@@ -2044,6 +2119,9 @@ async def api_tenant_ai_key_set(request: Request) -> JSONResponse:
 
 
 async def api_tenant_ai_key_delete(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="tenant_ai_key_delete")
+    if limited is not None:
+        return limited
     try:
         user = _require_verified_user(request)
         ctx = _resolve_tenant_ctx(user, request)
@@ -2080,6 +2158,9 @@ async def api_tenant_ai_key_delete(request: Request) -> JSONResponse:
 
 
 async def api_admin_overview(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="admin_overview")
+    if limited is not None:
+        return limited
     access_token, _ = _extract_bearer_tokens(request)
     try:
         overview = get_admin_overview(access_token)
@@ -2100,6 +2181,9 @@ async def api_admin_overview(request: Request) -> JSONResponse:
 
 
 async def api_admin_user_active(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="admin_user_active")
+    if limited is not None:
+        return limited
     access_token, _ = _extract_bearer_tokens(request)
     target_id = request.path_params["user_id"]
     body = await request.json()
@@ -2115,6 +2199,9 @@ async def api_admin_user_active(request: Request) -> JSONResponse:
 
 
 async def api_admin_user_role(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="admin_user_role")
+    if limited is not None:
+        return limited
     access_token, _ = _extract_bearer_tokens(request)
     target_id = request.path_params["user_id"]
     body = await request.json()
@@ -2208,14 +2295,34 @@ def _is_csrf_origin_valid(request: Request) -> bool:
         return True
 
     parsed = urlparse(candidate)
+    candidate_scheme = (parsed.scheme or "").lower()
     candidate_host = (parsed.netloc or "").lower()
-    expected_hosts = {
-        (request.headers.get("x-forwarded-host") or "").split(",", 1)[0].strip().lower(),
+    if not candidate_scheme or not candidate_host:
+        return False
+
+    app_base = (get_setting("APP_BASE_URL") or "").strip()
+    app_parsed = urlparse(app_base) if app_base else None
+    app_scheme = (app_parsed.scheme or "").lower() if app_parsed else ""
+    app_host = (app_parsed.netloc or "").lower() if app_parsed else ""
+
+    trusted_hosts = {
         (request.headers.get("host") or "").strip().lower(),
         (request.url.netloc or "").strip().lower(),
+        app_host,
     }
-    expected_hosts.discard("")
-    return bool(candidate_host and candidate_host in expected_hosts)
+    trusted_hosts.discard("")
+
+    # Only honor X-Forwarded-Host when it matches an already-trusted host.
+    xfh = (request.headers.get("x-forwarded-host") or "").split(",", 1)[0].strip().lower()
+    if xfh and xfh in trusted_hosts:
+        trusted_hosts.add(xfh)
+
+    expected_scheme = "https" if _is_https_request(request) else (request.url.scheme or "").strip().lower()
+    expected_origins = {(expected_scheme, host) for host in trusted_hosts if expected_scheme}
+    if app_scheme and app_host:
+        expected_origins.add((app_scheme, app_host))
+
+    return (candidate_scheme, candidate_host) in expected_origins
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

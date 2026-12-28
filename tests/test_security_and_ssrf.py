@@ -87,6 +87,40 @@ class SecurityAndSSRFTests(unittest.TestCase):
         self.assertGreater(retry, 0)
         self.assertEqual(limiter.check_and_consume("guest", now=71.0), (True, 0))
 
+    def test_sliding_window_rate_limiter_evicts_stale_keys_and_is_thread_safe(self):
+        import threading
+
+        limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=60)
+        self.assertEqual(limiter.check_and_consume("stale-a", now=1.0), (True, 0))
+        self.assertEqual(limiter.check_and_consume("stale-b", now=5.0), (True, 0))
+        self.assertEqual(limiter.check_and_consume("fresh", now=50.0), (True, 0))
+        # Trigger periodic eviction once a full window has elapsed.
+        self.assertEqual(limiter.check_and_consume("trigger", now=66.0), (True, 0))
+        self.assertNotIn("stale-a", limiter._events)
+        self.assertNotIn("stale-b", limiter._events)
+        self.assertIn("fresh", limiter._events)
+        self.assertIn("trigger", limiter._events)
+
+        conc_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=60)
+        results: list[bool] = []
+        res_lock = threading.Lock()
+        barrier = threading.Barrier(12)
+
+        def worker():
+            barrier.wait()
+            allowed, _ = conc_limiter.check_and_consume("shared-ip", now=100.0)
+            with res_lock:
+                results.append(allowed)
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(results.count(True), 5)
+        self.assertEqual(results.count(False), 7)
+
     def test_mask_host_and_config_secrets_fallback(self):
         self.assertEqual(mask_host("short"), "***")
         self.assertTrue(mask_host("db.supabase.co").startswith("db."))

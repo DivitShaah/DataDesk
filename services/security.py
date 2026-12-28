@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import threading
 import time
 from collections import deque
 from typing import Callable
@@ -147,7 +148,7 @@ def mask_host(host: str) -> str:
 
 
 class SlidingWindowRateLimiter:
-    """Simple per-key sliding-window rate limiter for Public Demo protection."""
+    """Thread-safe per-key sliding-window rate limiter with stale-key eviction."""
 
     def __init__(self, max_requests: int = 10, window_seconds: int = 60) -> None:
         if max_requests <= 0 or window_seconds <= 0:
@@ -155,18 +156,37 @@ class SlidingWindowRateLimiter:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self._events: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+        self._last_evict: float | None = None
+
+    def _evict_stale(self, cutoff: float) -> None:
+        stale_keys = [
+            k for k, dq in self._events.items()
+            if not dq or dq[-1] <= cutoff
+        ]
+        for k in stale_keys:
+            del self._events[k]
 
     def check_and_consume(self, key: str, *, now: float | None = None) -> tuple[bool, int]:
         """Return (allowed, retry_after_seconds) and record a hit if allowed."""
         current = time.monotonic() if now is None else float(now)
-        bucket = self._events.setdefault(key, deque())
         cutoff = current - self.window_seconds
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
+        with self._lock:
+            if (
+                self._last_evict is None
+                or current - self._last_evict >= self.window_seconds
+                or current < self._last_evict
+            ):
+                self._evict_stale(cutoff)
+                self._last_evict = current
 
-        if len(bucket) >= self.max_requests:
-            retry_after = max(1, int(bucket[0] + self.window_seconds - current) + 1)
-            return False, retry_after
+            bucket = self._events.setdefault(key, deque())
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
 
-        bucket.append(current)
-        return True, 0
+            if len(bucket) >= self.max_requests:
+                retry_after = max(1, int(bucket[0] + self.window_seconds - current) + 1)
+                return False, retry_after
+
+            bucket.append(current)
+            return True, 0
