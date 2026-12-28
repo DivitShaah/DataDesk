@@ -205,9 +205,35 @@ class SQLValidationError(ValueError):
 DEFAULT_ALLOWED_FUNCTIONS = ALLOWED_FUNCTIONS
 
 
+def _normalize_identifier(ident: exp.Expression | str | None, *, case_sensitive: bool = False) -> str:
+    """Normalize an identifier for comparison, preserving case for quoted identifiers."""
+    if ident is None:
+        return ""
+    if isinstance(ident, exp.Identifier):
+        name = ident.name
+        if not name:
+            return ""
+        if case_sensitive and ident.quoted:
+            return name
+        return name.lower()
+    text = str(ident)
+    return text.lower() if text else ""
+
+
+def _cte_alias_key(cte: exp.CTE, *, case_sensitive: bool = False) -> str:
+    """Return the normalized CTE name respecting quoted identifier case."""
+    alias = cte.args.get("alias")
+    ident = alias.this if isinstance(alias, exp.TableAlias) else alias
+    if isinstance(ident, exp.Identifier):
+        return _normalize_identifier(ident, case_sensitive=case_sensitive)
+    return cte.alias_or_name.lower() if cte.alias_or_name else ""
+
+
 def _iter_tables_with_cte_scope(
     node: exp.Expression,
     visible_ctes: frozenset[str] = frozenset(),
+    *,
+    case_sensitive: bool = False,
 ):
     """Yield (table, visible_cte_names) respecting lexical WITH scoping."""
     with_node = node.args.get("with_")
@@ -217,24 +243,30 @@ def _iter_tables_with_cte_scope(
         scope_ctes = set(visible_ctes)
         if is_recursive:
             all_cte_names = {
-                cte.alias_or_name.lower() for cte in ctes if cte.alias_or_name
+                key
+                for cte in ctes
+                if (key := _cte_alias_key(cte, case_sensitive=case_sensitive))
             }
             for cte in ctes:
                 if cte.this is not None:
                     yield from _iter_tables_with_cte_scope(
-                        cte.this, frozenset(scope_ctes | all_cte_names)
+                        cte.this,
+                        frozenset(scope_ctes | all_cte_names),
+                        case_sensitive=case_sensitive,
                     )
-                if cte.alias_or_name:
-                    scope_ctes.add(cte.alias_or_name.lower())
+                if key := _cte_alias_key(cte, case_sensitive=case_sensitive):
+                    scope_ctes.add(key)
         else:
             for cte in ctes:
                 # Non-recursive CTEs cannot reference themselves or later siblings.
                 if cte.this is not None:
                     yield from _iter_tables_with_cte_scope(
-                        cte.this, frozenset(scope_ctes)
+                        cte.this,
+                        frozenset(scope_ctes),
+                        case_sensitive=case_sensitive,
                     )
-                if cte.alias_or_name:
-                    scope_ctes.add(cte.alias_or_name.lower())
+                if key := _cte_alias_key(cte, case_sensitive=case_sensitive):
+                    scope_ctes.add(key)
         body_ctes = frozenset(scope_ctes)
     else:
         body_ctes = visible_ctes
@@ -247,11 +279,15 @@ def _iter_tables_with_cte_scope(
         if key == "with_":
             continue
         if isinstance(value, exp.Expression):
-            yield from _iter_tables_with_cte_scope(value, body_ctes)
+            yield from _iter_tables_with_cte_scope(
+                value, body_ctes, case_sensitive=case_sensitive
+            )
         elif isinstance(value, list):
             for item in value:
                 if isinstance(item, exp.Expression):
-                    yield from _iter_tables_with_cte_scope(item, body_ctes)
+                    yield from _iter_tables_with_cte_scope(
+                        item, body_ctes, case_sensitive=case_sensitive
+                    )
 
 
 def parse_read_only_select(
@@ -344,8 +380,14 @@ def parse_read_only_select(
     if any(isinstance(node, _FORBIDDEN_EXPRESSIONS) for node in query.walk()):
         raise SQLValidationError("The query contains a prohibited SQL operation.")
 
-    for table, visible_ctes in _iter_tables_with_cte_scope(query):
+    case_sensitive_ctes = sql_dialect in ("postgres", "redshift", "oracle", "snowflake", "duckdb")
+    for table, visible_ctes in _iter_tables_with_cte_scope(
+        query, case_sensitive=case_sensitive_ctes
+    ):
         name = table.name.lower()
+        cte_lookup_name = _normalize_identifier(
+            table.this, case_sensitive=case_sensitive_ctes
+        )
         schema = table.db.lower()
         catalog = table.catalog.lower()
         if not name:
@@ -361,7 +403,7 @@ def parse_read_only_select(
             ):
                 continue
             raise SQLValidationError("Only approved public tables may be queried.")
-        if not schema and name in visible_ctes:
+        if not schema and cte_lookup_name in visible_ctes:
             continue
         qualified = f"{schema}.{name}" if schema else name
         if schema:

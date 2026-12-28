@@ -161,6 +161,69 @@ class QueryServiceTests(unittest.TestCase):
         self.assertIn("department_name", clause._bindparams)
         self.assertEqual(passed_params, params)
 
+    def test_execute_read_only_query_preserves_and_clamps_parameterized_limit(self):
+        from unittest.mock import MagicMock
+        from services.query_execution import execute_read_only_query
+
+        executed_clauses: list[tuple[object, object]] = []
+        fake_res = MagicMock()
+        fake_res.fetchall.return_value = [(1,)]
+        fake_res.keys.return_value = ["id"]
+
+        class _FakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def begin(self):
+                return self
+
+            def exec_driver_sql(self, _sql, _params=None):
+                return fake_res
+
+            def execute(self, clause, params=None):
+                executed_clauses.append((clause, params))
+                return fake_res
+
+        fake_engine = MagicMock()
+        fake_engine.connect.return_value = _FakeConn()
+
+        # Value within max_rows is preserved as :row_limit.
+        execute_read_only_query(
+            fake_engine,
+            "SELECT id FROM employees LIMIT :row_limit",
+            {"row_limit": 25},
+            max_rows=100,
+        )
+        clause, passed_params = executed_clauses[-1]
+        self.assertIn("LIMIT :row_limit", str(clause))
+        self.assertEqual(passed_params, {"row_limit": 25})
+
+        # Value exceeding max_rows is clamped to max_rows without mutating caller dict.
+        caller_params = {"row_limit": 500}
+        execute_read_only_query(
+            fake_engine,
+            "SELECT id FROM employees LIMIT :row_limit",
+            caller_params,
+            max_rows=100,
+        )
+        clause, passed_params = executed_clauses[-1]
+        self.assertIn("LIMIT :row_limit", str(clause))
+        self.assertEqual(passed_params, {"row_limit": 100})
+        self.assertEqual(caller_params, {"row_limit": 500})
+
+        # Non-positive value falls back to LIMIT max_rows.
+        execute_read_only_query(
+            fake_engine,
+            "SELECT id FROM employees LIMIT :row_limit",
+            {"row_limit": 0},
+            max_rows=100,
+        )
+        clause, _ = executed_clauses[-1]
+        self.assertIn("LIMIT 100", str(clause))
+
     def test_generate_sql_for_target_and_ai_plan_allow_solo_byok(self):
         from services.ai_gateway import reset_ai_request_context, set_ai_request_context
         from services.sql_generation import generate_ai_plan, generate_sql_for_target

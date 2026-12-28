@@ -243,6 +243,57 @@ class SQLValidationTests(unittest.TestCase):
                     is_read_only_select(sql, allowed_tables=departments_only)
                 )
 
+    def test_cte_quoted_identifier_case_sensitivity_in_postgres(self):
+        departments_only = frozenset({"departments"})
+        # Quoted mixed-case CTE must not shadow unquoted lowercase restricted table.
+        self.assertFalse(
+            is_read_only_select(
+                'WITH "Salary_History" AS (SELECT 1 AS id) SELECT * FROM salary_history',
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        # Quoted mixed-case CTE must not match differently-cased quoted table.
+        self.assertFalse(
+            is_read_only_select(
+                'WITH "Salary_History" AS (SELECT 1 AS id) SELECT * FROM "salary_history"',
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        # Exact quoted match is allowed.
+        self.assertTrue(
+            is_read_only_select(
+                'WITH "Salary_History" AS (SELECT 1 AS id) SELECT * FROM "Salary_History"',
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        # Quoted lowercase CTE matches unquoted identifier (Postgres folds unquoted to lower).
+        self.assertTrue(
+            is_read_only_select(
+                'WITH "salary_history" AS (SELECT 1 AS id) SELECT * FROM salary_history',
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        # Unquoted mixed-case CTE folds to lowercase and matches unquoted/lowercase quoted.
+        self.assertTrue(
+            is_read_only_select(
+                "WITH Salary_History AS (SELECT 1 AS id) SELECT * FROM salary_history",
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+        # Recursive CTE with quoted mixed-case name does not shadow lowercase table.
+        self.assertFalse(
+            is_read_only_select(
+                'WITH RECURSIVE "Salary_History" AS (SELECT id FROM salary_history) SELECT * FROM "Salary_History"',
+                allowed_tables=departments_only,
+                dialect="postgres",
+            )
+        )
+
     def test_sanitize_db_error_for_retry_redacts_postgres_uris_and_passwords(self):
         from services.ai_intelligence import sanitize_db_error_for_retry
 

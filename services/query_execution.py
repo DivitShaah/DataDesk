@@ -39,11 +39,36 @@ def execute_read_only_query(
     if isinstance(query, exp.Select):
         existing_limit = query.args.get("limit")
         keep_existing = False
-        if isinstance(existing_limit, exp.Limit) and isinstance(existing_limit.expression, exp.Literal):
-            try:
-                keep_existing = 1 <= int(existing_limit.expression.this) <= max_rows
-            except (TypeError, ValueError):
-                keep_existing = False
+        if isinstance(existing_limit, exp.Limit):
+            limit_expr = existing_limit.expression
+            if isinstance(limit_expr, exp.Literal):
+                try:
+                    keep_existing = 1 <= int(limit_expr.this) <= max_rows
+                except (TypeError, ValueError):
+                    keep_existing = False
+            elif isinstance(limit_expr, (exp.Placeholder, exp.Var)):
+                param_name = (
+                    limit_expr.this.lstrip(":")
+                    if isinstance(limit_expr.this, str)
+                    else ""
+                )
+                if param_name and params and param_name in params:
+                    try:
+                        param_val = params[param_name]
+                        if isinstance(param_val, bool):
+                            keep_existing = False
+                        else:
+                            int_val = int(param_val)
+                            if int_val > max_rows:
+                                params = dict(params)
+                                params[param_name] = max_rows
+                                keep_existing = True
+                            elif 1 <= int_val <= max_rows:
+                                keep_existing = True
+                    except (TypeError, ValueError):
+                        keep_existing = False
+                elif param_name:
+                    keep_existing = True
         limited_query = query if keep_existing else query.limit(max_rows)
     else:
         limited_query = (
