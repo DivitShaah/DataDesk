@@ -9,10 +9,10 @@ A multi-tenant **AI Data & Natural-Language Query** SaaS platform built with Pyt
 ## Key Features
 
 - **Public Demo (`/`)**: Isolated 3-table SQLite sandbox (`departments`, `employees`, `customers`) with no login required and rate limiting.
-- **Solo Workspace & BYOK (`/workspace`)**: Connect your own PostgreSQL, Supabase, MySQL, MongoDB, CSV/Excel/SQLite datasets, or Google Sheets CSV links. Includes **25 free platform queries (Groq)** or **Bring Your Own Key (BYOK)** for OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Groq, and custom HTTPS endpoints.
+- **Solo Workspace & BYOK (`/workspace`)**: Connect your own PostgreSQL, Supabase, Neon, Databricks, MySQL, MongoDB, CSV/Excel/SQLite datasets, or Google Sheets CSV links. Includes **40 free platform queries (Groq)** or **Bring Your Own Key (BYOK)** for OpenAI, Anthropic Claude, Google Gemini, DeepSeek, Groq, and custom HTTPS endpoints.
 - **Multi-Tenant Company Workspaces & RBAC**: Create or join a company, define custom department roles (`Sales`, `Accounts`, `HR`), restrict table-level access per role, manage team members, and configure billing/credits and the opt-in **SQL Planning & Verification Agent**.
 - **Interactive AI Analysis & Exports**: Automatic metric/axis selection, KPI cards, horizontal bar charts, donut charts, scatter plots, an interactive **ActivityRibbon** scrubber, and formula-safe **CSV / Excel (`.xlsx`) / PDF** exports.
-- **Presentation Demo & Admin Control**: Dedicated `demo` account showcasing a 23-table synthetic dataset (`1,520,828` rows) via a restricted `nl2sql_app` read-only role, plus an `admin` dashboard for users, audit logs, and connection health.
+- **Admin Control**: Dedicated `admin` dashboard for monitoring users, audit logs, query telemetry, and connection health.
 
 ---
 
