@@ -68,7 +68,14 @@ class PublicDemoTests(unittest.TestCase):
                 conn.exec_driver_sql("DELETE FROM employees WHERE id = 1")
 
     def test_demo_pipeline_handles_ok_blocked_sql_error_api_error_empty(self):
-        with patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
+        with patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False), patch(
+            "services.ai_gateway.check_platform_caps", return_value=None
+        ), patch(
+            "services.ai_gateway.get_model_pricing",
+            return_value={"input_micros_per_1k": 100, "output_micros_per_1k": 200},
+        ), patch(
+            "services.ai_gateway.estimate_reservation_minor", return_value=10
+        ):
             self.assertEqual(process_demo_question("  ", lambda: self.engine), {"status": "empty"})
             self.assertEqual(
                 process_demo_question("delete an employee", lambda: self.engine)["status"],
