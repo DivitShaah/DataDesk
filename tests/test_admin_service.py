@@ -333,6 +333,30 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(overview["metrics"]["total_queries_logged"], 230)
         self.assertEqual(overview["metrics"]["failed_or_blocked_queries"], 120)
 
+    def test_require_verified_admin_distinguishes_401_from_403_and_passes_refresh_token(self):
+        from services.admin_service import AdminAuthenticationError, require_verified_admin
+
+        with self.assertRaises(AdminAuthenticationError):
+            require_verified_admin("", service_client_factory=lambda: self.svc)
+
+        with patch("services.admin_service.verify_session", side_effect=RuntimeError("expired jwt")) as mock_vs:
+            with self.assertRaises(AdminAuthenticationError):
+                require_verified_admin(
+                    "expired-tok",
+                    refresh_token="ref-123",
+                    service_client_factory=lambda: self.svc,
+                )
+            self.assertEqual(mock_vs.call_args.kwargs.get("refresh_token"), "ref-123")
+
+        with patch("services.admin_service.verify_session", return_value=self.normal_user):
+            with self.assertRaises(AdminAuthorizationError) as ctx:
+                require_verified_admin(
+                    "user-tok",
+                    refresh_token="ref-user",
+                    service_client_factory=lambda: self.svc,
+                )
+            self.assertNotIsInstance(ctx.exception, AdminAuthenticationError)
+
 
 if __name__ == "__main__":
     unittest.main()

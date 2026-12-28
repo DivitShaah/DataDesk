@@ -26,6 +26,7 @@ from starlette.routing import Route
 from backend import SCHEMA_TEXT
 from db import create_database_engine
 from services.admin_service import (
+    AdminAuthenticationError,
     AdminAuthorizationError,
     admin_set_user_active,
     admin_set_user_role,
@@ -446,6 +447,27 @@ async def page_not_found(request: Request, _exc: Exception) -> HTMLResponse | JS
     return _render_html_page(request, "404.html", status_code=404)
 
 
+def _joined_result_sql(serialized: dict[str, Any]) -> str:
+    top_sql = str(serialized.get("sql") or "").strip()
+    if top_sql:
+        return top_sql
+    return "\n\n".join(
+        str(r.get("sql") or "").strip()
+        for r in (serialized.get("results") or [])
+        if str(r.get("sql") or "").strip()
+    )
+
+
+async def _read_json_object(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return None, JSONResponse({"error": "Invalid JSON request body."}, status_code=400)
+    if not isinstance(body, dict):
+        return None, JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
+    return body, None
+
+
 async def api_workspace_history(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
@@ -458,28 +480,39 @@ async def api_workspace_history(request: Request) -> JSONResponse:
 
     from services.supabase_client import create_service_client
 
-    svc = create_service_client()
-    query = (
-        svc.table("query_logs")
-        .select("id, workspace_type, status, row_count, question_preview, generated_sql, created_at")
-    )
-    if tenant_ctx is not None:
-        query = query.eq("tenant_id", tenant_ctx.tenant_id)
-        if not tenant_ctx.is_admin:
+    try:
+        svc = create_service_client()
+        query = (
+            svc.table("query_logs")
+            .select("id, workspace_type, status, row_count, question_preview, generated_sql, created_at")
+        )
+        if tenant_ctx is not None:
+            query = query.eq("tenant_id", tenant_ctx.tenant_id)
+            if not tenant_ctx.is_admin:
+                query = query.eq("user_id", user.user_id)
+        else:
             query = query.eq("user_id", user.user_id)
-    else:
-        query = query.eq("user_id", user.user_id)
-    resp = query.order("created_at", desc=True).limit(30).execute()
-    rows = getattr(resp, "data", None) or []
+        resp = query.order("created_at", desc=True).limit(30).execute()
+        rows = getattr(resp, "data", None) or []
+    except Exception as exc:
+        logger.warning("Workspace history fetch failed: %s", exc.__class__.__name__)
+        return JSONResponse({"error": "Could not load workspace history."}, status_code=503)
     return JSONResponse({"history": rows})
 
 
 async def api_health(_request: Request) -> JSONResponse:
+    from services.security import SecurityConfigError, _load_fernet
+
+    try:
+        _load_fernet()
+        encryption_configured = True
+    except SecurityConfigError:
+        encryption_configured = False
     return JSONResponse(
         {
             "status": "ok",
             "auth_configured": is_supabase_auth_configured() and is_supabase_admin_configured(),
-            "encryption_configured": bool(get_setting("DB_CREDENTIAL_KEY")),
+            "encryption_configured": encryption_configured,
             "demo_examples": DEMO_EXAMPLES,
             "demo_schema": DEMO_SCHEMA,
         }
@@ -609,7 +642,7 @@ async def api_demo_query(request: Request) -> JSONResponse:
             workspace_type="public_demo",
             status=log_status,
             question=question,
-            generated_sql=serialized.get("sql", ""),
+            generated_sql=_joined_result_sql(serialized),
             row_count=total_rows,
             error_code=log_status if log_status != "ok" else "",
         )
@@ -625,7 +658,9 @@ async def api_auth_signup(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="signup")
     if limited is not None:
         return limited
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     if body.get("accepted_terms") is not True:
@@ -727,7 +762,9 @@ async def api_auth_login(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="login")
     if limited is not None:
         return limited
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     requested_company = str(body.get("company_slug") or "").strip() or None
@@ -766,7 +803,9 @@ async def api_auth_reset(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="reset")
     if limited is not None:
         return limited
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     try:
@@ -806,7 +845,9 @@ async def api_auth_session(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="session")
     if limited is not None:
         return limited
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     access_token = str(body.get("access_token") or "").strip()
     refresh_token = str(body.get("refresh_token") or "").strip()
     try:
@@ -859,7 +900,9 @@ async def api_auth_oauth_exchange(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="oauth_exchange")
     if limited is not None:
         return limited
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     code = str(body.get("code") or "").strip()
     code_verifier = (request.cookies.get("nl2sql_pkce_verifier") or "").strip()
     try:
@@ -936,7 +979,7 @@ async def api_presentation_query(request: Request) -> JSONResponse:
             workspace_type="presentation_demo",
             status=log_status,
             question=question,
-            generated_sql=serialized.get("sql", ""),
+            generated_sql=_joined_result_sql(serialized),
             row_count=total_rows,
             error_code=log_status if log_status != "ok" else "",
             user_id=user.user_id,
@@ -1790,7 +1833,7 @@ async def api_tenant_role_delete(request: Request) -> JSONResponse:
 
 async def api_tenant_permission_set(request: Request) -> JSONResponse:
     try:
-        _user, ctx = _require_tenant_admin(request)
+        user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
@@ -1805,6 +1848,8 @@ async def api_tenant_permission_set(request: Request) -> JSONResponse:
             allow_all_tables=bool(body.get("allow_all_tables", False)),
             allowed_tables=list(body.get("allowed_tables") or []),
             grant_access=bool(body.get("grant_access", True)),
+            actor_user_id=user.user_id,
+            actor_email=user.email,
         )
         return JSONResponse({"permission": row})
     except TenantServiceError as exc:
@@ -1828,6 +1873,7 @@ async def api_tenant_invite_create(request: Request) -> JSONResponse:
             role_id=str(body.get("role_id") or ""),
             created_by=user.user_id,
             email=str(body.get("email") or ""),
+            actor_email=user.email,
         )
         return JSONResponse({"invite": inv}, status_code=201)
     except TenantServiceError as exc:
@@ -1839,7 +1885,7 @@ async def api_tenant_member_provision(request: Request) -> JSONResponse:
     if limited is not None:
         return limited
     try:
-        _user, ctx = _require_tenant_admin(request)
+        user, ctx = _require_tenant_admin(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
@@ -1852,6 +1898,8 @@ async def api_tenant_member_provision(request: Request) -> JSONResponse:
             email=str(body.get("email") or ""),
             full_name=str(body.get("full_name") or ""),
             password=str(body.get("password") or ""),
+            actor_user_id=user.user_id,
+            actor_email=user.email,
         )
         return JSONResponse({"member": member}, status_code=201)
     except TenantServiceError as exc:
@@ -1875,6 +1923,7 @@ async def api_tenant_member_role(request: Request) -> JSONResponse:
             target_user_id=request.path_params["user_id"],
             role_id=str(body.get("role_id") or ""),
             actor_user_id=user.user_id,
+            actor_email=user.email,
         )
         return JSONResponse({"status": "ok"})
     except TenantServiceError as exc:
@@ -1898,6 +1947,7 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
             target_user_id=request.path_params["user_id"],
             is_active=bool(body.get("is_active", True)),
             actor_user_id=user.user_id,
+            actor_email=user.email,
         )
         return JSONResponse({"status": "ok"})
     except TenantServiceError as exc:
@@ -2161,9 +2211,9 @@ async def api_admin_overview(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="admin_overview")
     if limited is not None:
         return limited
-    access_token, _ = _extract_bearer_tokens(request)
+    access_token, refresh_token = _extract_bearer_tokens(request)
     try:
-        overview = get_admin_overview(access_token)
+        overview = get_admin_overview(access_token, refresh_token=refresh_token)
         return JSONResponse(
             {
                 "metrics": overview["metrics"],
@@ -2173,6 +2223,8 @@ async def api_admin_overview(request: Request) -> JSONResponse:
                 "query_logs": overview["query_logs"],
             }
         )
+    except AdminAuthenticationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
     except AdminAuthorizationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
     except Exception as exc:
@@ -2184,14 +2236,16 @@ async def api_admin_user_active(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="admin_user_active")
     if limited is not None:
         return limited
-    access_token, _ = _extract_bearer_tokens(request)
+    access_token, refresh_token = _extract_bearer_tokens(request)
     target_id = request.path_params["user_id"]
     body = await request.json()
     if not isinstance(body, dict) or "is_active" not in body or not isinstance(body["is_active"], bool):
         return JSONResponse({"error": "is_active must be an explicit boolean."}, status_code=400)
     try:
-        admin_set_user_active(access_token, target_id, body["is_active"])
+        admin_set_user_active(access_token, target_id, body["is_active"], refresh_token=refresh_token)
         return JSONResponse({"status": "ok"})
+    except AdminAuthenticationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
     except AdminAuthorizationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
     except ValueError as exc:
@@ -2202,12 +2256,14 @@ async def api_admin_user_role(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="admin_user_role")
     if limited is not None:
         return limited
-    access_token, _ = _extract_bearer_tokens(request)
+    access_token, refresh_token = _extract_bearer_tokens(request)
     target_id = request.path_params["user_id"]
     body = await request.json()
     try:
-        admin_set_user_role(access_token, target_id, str(body.get("role") or ""))
+        admin_set_user_role(access_token, target_id, str(body.get("role") or ""), refresh_token=refresh_token)
         return JSONResponse({"status": "ok"})
+    except AdminAuthenticationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
     except AdminAuthorizationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
     except ValueError as exc:

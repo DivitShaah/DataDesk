@@ -183,6 +183,41 @@ class SecurityAndSSRFTests(unittest.TestCase):
             "004_rollback.sql must not grant UPDATE/DELETE/TRUNCATE on auth_audit_logs to authenticated",
         )
 
+    def test_ssrf_rejects_delimiter_chars_even_with_colon(self):
+        malformed = [
+            "::1 extra",
+            "::1?foo=1",
+            "::1#frag",
+            "::1/path",
+            "user:pass@db.example.com",
+            "2001:db8::1\tbad",
+        ]
+        for host in malformed:
+            with self.subTest(host=host):
+                with self.assertRaises(SSRFValidationError):
+                    validate_remote_host_ssrf(host)
+
+    def test_migration_014_revokes_public_anon_and_allows_fk_set_null(self):
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        sql_path = repo_root / "migrations" / "014_audit_fk_and_grants_hygiene.sql"
+        self.assertTrue(sql_path.is_file(), "014_audit_fk_and_grants_hygiene.sql is missing")
+        sql = sql_path.read_text(encoding="utf-8")
+        executable = "\n".join(
+            line for line in sql.splitlines() if not line.lstrip().startswith("--")
+        )
+        self.assertIn("FROM PUBLIC, anon", executable)
+        for table in (
+            "public.tenants",
+            "public.tenant_roles",
+            "public.tenant_memberships",
+            "public.role_source_permissions",
+            "public.tenant_invites",
+        ):
+            self.assertIn(table, executable)
+        self.assertIn("NEW.user_id IS NULL AND OLD.user_id IS NOT NULL", executable)
+        self.assertIn("NEW.tenant_id IS NULL AND OLD.tenant_id IS NOT NULL", executable)
+        self.assertIn("RAISE EXCEPTION", executable)
+
 
 if __name__ == "__main__":
     unittest.main()

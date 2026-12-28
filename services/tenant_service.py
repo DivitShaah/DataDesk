@@ -718,23 +718,28 @@ def create_tenant_role(
     if len(clean_name) < 2 or len(clean_name) > 40:
         raise TenantServiceError("Role name must be between 2 and 40 characters.")
     client = create_service_client()
-    rows = (
-        client.table("tenant_roles")
-        .insert(
-            {
-                "tenant_id": tenant_id,
-                "name": clean_name,
-                "description": (description or "").strip()[:200],
-                "is_admin": False,
-                "can_manage_sources": bool(can_manage_sources),
-                "can_query": bool(can_query),
-                "can_export": bool(can_export),
-            }
+    try:
+        rows = (
+            client.table("tenant_roles")
+            .insert(
+                {
+                    "tenant_id": tenant_id,
+                    "name": clean_name,
+                    "description": (description or "").strip()[:200],
+                    "is_admin": False,
+                    "can_manage_sources": bool(can_manage_sources),
+                    "can_query": bool(can_query),
+                    "can_export": bool(can_export),
+                }
+            )
+            .execute()
+            .data
+            or []
         )
-        .execute()
-        .data
-        or []
-    )
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            raise TenantServiceError(f"A role named '{clean_name}' already exists.") from exc
+        raise
     if not rows:
         raise TenantServiceError("Could not create role (name may already exist).")
     _audit_rbac_event(
@@ -794,15 +799,20 @@ def update_tenant_role(
         updates["can_export"] = bool(can_export)
     if not updates:
         return cur
-    rows = (
-        client.table("tenant_roles")
-        .update(updates)
-        .eq("id", role_id)
-        .eq("tenant_id", tenant_id)
-        .execute()
-        .data
-        or []
-    )
+    try:
+        rows = (
+            client.table("tenant_roles")
+            .update(updates)
+            .eq("id", role_id)
+            .eq("tenant_id", tenant_id)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            raise TenantServiceError(f"A role named '{updates.get('name', '')}' already exists.") from exc
+        raise
     if not rows:
         raise TenantServiceError("Could not update role.")
     _audit_rbac_event(
@@ -868,9 +878,14 @@ def set_role_source_permission(
     allow_all_tables: bool,
     allowed_tables: list[str],
     grant_access: bool = True,
+    actor_user_id: str | None = None,
+    actor_email: str = "",
 ) -> dict[str, Any]:
     if source_type not in ("connection", "dataset"):
         raise TenantServiceError("source_type must be 'connection' or 'dataset'.")
+    clean_source_id = str(source_id or "").strip()
+    if not clean_source_id:
+        raise TenantServiceError("source_id is required.")
     client = create_service_client()
     role_rows = (
         client.table("tenant_roles")
@@ -886,8 +901,34 @@ def set_role_source_permission(
         raise TenantServiceError("Target role not found in this company.")
 
     if not grant_access:
-        client.table("role_source_permissions").delete().eq("role_id", role_id).eq("source_type", source_type).eq("source_id", str(source_id)).execute()
+        client.table("role_source_permissions").delete().eq("tenant_id", tenant_id).eq("role_id", role_id).eq("source_type", source_type).eq("source_id", clean_source_id).execute()
+        _audit_rbac_event(
+            event_type="permission_revoked",
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            actor_email=actor_email,
+            detail=f"Revoked {source_type}:{clean_source_id} from role {role_id}",
+        )
         return {"revoked": True}
+
+    if source_type == "connection":
+        src_rows = (
+            client.table("user_connections")
+            .select("id")
+            .eq("id", clean_source_id)
+            .eq("tenant_id", tenant_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if not src_rows:
+            raise TenantServiceError("Target connection not found in this company.")
+    else:
+        from services.dataset_service import list_user_datasets
+
+        if not any(str(d.get("id") or "") == clean_source_id for d in list_user_datasets(tenant_id)):
+            raise TenantServiceError("Target dataset not found in this company.")
 
     clean_tables = sorted({str(t).strip() for t in allowed_tables if str(t).strip()})
     row = (
@@ -897,7 +938,7 @@ def set_role_source_permission(
                 "tenant_id": tenant_id,
                 "role_id": role_id,
                 "source_type": source_type,
-                "source_id": str(source_id),
+                "source_id": clean_source_id,
                 "allow_all_tables": bool(allow_all_tables),
                 "allowed_tables": clean_tables,
             },
@@ -906,6 +947,13 @@ def set_role_source_permission(
         .execute()
         .data
         or []
+    )
+    _audit_rbac_event(
+        event_type="permission_updated",
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        actor_email=actor_email,
+        detail=f"Set {source_type}:{clean_source_id} allow_all={bool(allow_all_tables)} for role {role_id}",
     )
     return row[0] if row else {}
 
@@ -917,6 +965,7 @@ def create_tenant_invite(
     created_by: str,
     email: str = "",
     expires_days: int = 7,
+    actor_email: str = "",
 ) -> dict[str, Any]:
     client = create_service_client()
     role_rows = (
@@ -951,6 +1000,13 @@ def create_tenant_invite(
     )
     if not rows:
         raise TenantServiceError("Could not generate invite code.")
+    _audit_rbac_event(
+        event_type="invite_created",
+        tenant_id=tenant_id,
+        actor_user_id=created_by,
+        actor_email=actor_email,
+        detail=f"Created invite for role {role_id}",
+    )
     return rows[0]
 
 
@@ -1056,6 +1112,8 @@ def provision_company_member(
     email: str,
     full_name: str,
     password: str,
+    actor_user_id: str | None = None,
+    actor_email: str = "",
 ) -> dict[str, Any]:
     """Allow a Company Admin to directly create a member with their own credentials & role."""
     clean_email = (email or "").strip().lower()
@@ -1074,14 +1132,20 @@ def provision_company_member(
     )
     if not role_rows:
         raise TenantServiceError("Selected role does not belong to this company.")
-    created = client.auth.admin.create_user(
-        {
-            "email": clean_email,
-            "password": password,
-            "email_confirm": True,
-            "user_metadata": {"full_name": (full_name or "").strip()},
-        }
-    )
+    try:
+        created = client.auth.admin.create_user(
+            {
+                "email": clean_email,
+                "password": password,
+                "email_confirm": True,
+                "user_metadata": {"full_name": (full_name or "").strip()},
+            }
+        )
+    except Exception as exc:
+        low = str(exc).lower()
+        if _is_unique_violation(exc) or "already registered" in low or "already been registered" in low:
+            raise TenantServiceError("An account with this email already exists.") from exc
+        raise
     new_user = getattr(created, "user", None)
     if not new_user or not getattr(new_user, "id", None):
         raise TenantServiceError("Could not create member account.")
@@ -1095,6 +1159,13 @@ def provision_company_member(
         },
         on_conflict="tenant_id,user_id",
     ).execute()
+    _audit_rbac_event(
+        event_type="member_provisioned",
+        tenant_id=tenant_id,
+        actor_user_id=actor_user_id,
+        actor_email=actor_email,
+        detail=f"Provisioned member {uid} with role {role_id}",
+    )
     return {
         "user_id": uid,
         "email": clean_email,

@@ -635,7 +635,7 @@ class WebAppTests(unittest.TestCase):
                     )
                 )
                 self.assertEqual(res.status_code, 200)
-                mock_set.assert_called_with("adm-tok", "u-1", valid_val)
+                mock_set.assert_called_with("adm-tok", "u-1", valid_val, refresh_token="")
 
     def test_csrf_rejects_untrusted_x_forwarded_host_and_scheme_mismatch(self):
         # Attacker-controlled X-Forwarded-Host must not authorize a foreign Origin
@@ -926,6 +926,166 @@ class WebAppTests(unittest.TestCase):
             )
         self.assertEqual(res.status_code, 200)
         self.assertEqual(mock_piq.call_args.kwargs.get("agent_config"), agent_cfg)
+
+    def test_admin_routes_pass_refresh_token_and_return_401_vs_403(self):
+        from services.admin_service import AdminAuthenticationError
+
+        cookie_headers = {"cookie": "nl2sql_access_token=exp-tok; nl2sql_refresh_token=ref-tok"}
+        with patch("web_app._rate_limit_response", return_value=None):
+            with patch(
+                "web_app.get_admin_overview",
+                side_effect=AdminAuthenticationError("Valid administrator session is required."),
+            ) as mock_ov:
+                res = _run(web_app.api_admin_overview(_make_request("GET", "/api/admin/overview", headers=cookie_headers)))
+                self.assertEqual(res.status_code, 401)
+                self.assertEqual(mock_ov.call_args.kwargs.get("refresh_token"), "ref-tok")
+
+            with patch(
+                "web_app.admin_set_user_role",
+                side_effect=AdminAuthenticationError("Valid administrator session is required."),
+            ) as mock_role:
+                res = _run(
+                    web_app.api_admin_user_role(
+                        _make_request(
+                            "POST",
+                            "/api/admin/users/u-1/role",
+                            headers=cookie_headers,
+                            path_params={"user_id": "u-1"},
+                            json_body={"role": "admin"},
+                        )
+                    )
+                )
+                self.assertEqual(res.status_code, 401)
+                self.assertEqual(mock_role.call_args.kwargs.get("refresh_token"), "ref-tok")
+
+            with patch(
+                "web_app.admin_set_user_active",
+                side_effect=AdminAuthorizationError("Administrator privileges are required."),
+            ):
+                res = _run(
+                    web_app.api_admin_user_active(
+                        _make_request(
+                            "POST",
+                            "/api/admin/users/u-1/active",
+                            headers=cookie_headers,
+                            path_params={"user_id": "u-1"},
+                            json_body={"is_active": False},
+                        )
+                    )
+                )
+                self.assertEqual(res.status_code, 403)
+
+    def test_workspace_history_returns_503_on_supabase_error(self):
+        user = AuthenticatedUser(
+            user_id="u-1",
+            email="u@example.com",
+            full_name="User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        broken_svc = MagicMock()
+        broken_svc.table.return_value.select.return_value.eq.return_value.order.return_value.limit.return_value.execute.side_effect = RuntimeError("db down")
+        with (
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+            patch("web_app.is_supabase_admin_configured", return_value=True),
+            patch("services.supabase_client.create_service_client", return_value=broken_svc),
+        ):
+            res = _run(web_app.api_workspace_history(_make_request("GET", "/api/workspace/history")))
+        self.assertEqual(res.status_code, 503)
+
+    def test_api_health_validates_fernet_key_format(self):
+        from cryptography.fernet import Fernet
+
+        with patch("services.security.get_setting", return_value="not-a-valid-fernet-key"):
+            res_bad = _run(web_app.api_health(_make_request("GET", "/api/health")))
+        self.assertFalse(json.loads(res_bad.body.decode("utf-8"))["encryption_configured"])
+
+        valid_key = Fernet.generate_key().decode("utf-8")
+        with patch("services.security.get_setting", return_value=valid_key):
+            res_ok = _run(web_app.api_health(_make_request("GET", "/api/health")))
+        self.assertTrue(json.loads(res_ok.body.decode("utf-8"))["encryption_configured"])
+
+    def test_multi_query_logs_joined_sql_for_demo_and_presentation(self):
+        multi_serialized = {
+            "status": "ok",
+            "sql": "",
+            "row_count": 0,
+            "results": [
+                {"sql": "SELECT 1;", "row_count": 1},
+                {"sql": "SELECT 2;", "row_count": 2},
+            ],
+        }
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app.is_supabase_admin_configured", return_value=True),
+            patch("web_app.process_demo_question", return_value={}),
+            patch("web_app._serialize_outcome", return_value=multi_serialized),
+        ):
+            res = _run(
+                web_app.api_demo_query(
+                    _make_request("POST", "/api/demo/query", json_body={"question": "two queries"})
+                )
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.background.kwargs["generated_sql"], "SELECT 1;\n\nSELECT 2;")
+
+        demo_user = AuthenticatedUser(
+            user_id="d-1",
+            email="demo@example.com",
+            full_name="Demo",
+            role="demo",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        with (
+            patch("web_app._require_verified_user", return_value=demo_user),
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app.process_intelligent_question", return_value={}),
+            patch("web_app._serialize_outcome", return_value=multi_serialized),
+        ):
+            pres_res = _run(
+                web_app.api_presentation_query(
+                    _make_request("POST", "/api/workspace/presentation/query", json_body={"question": "two queries"})
+                )
+            )
+        self.assertEqual(pres_res.status_code, 200)
+        self.assertEqual(pres_res.background.kwargs["generated_sql"], "SELECT 1;\n\nSELECT 2;")
+
+    def test_auth_endpoints_return_400_on_malformed_or_non_dict_json(self):
+        def _raw_req(path: str, raw: bytes) -> Request:
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": raw, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            return Request(
+                {"type": "http", "method": "POST", "path": path, "headers": [], "path_params": {}, "client": ("127.0.0.1", 1)},
+                receive=receive,
+            )
+
+        handlers = [
+            (web_app.api_auth_signup, "/api/auth/signup"),
+            (web_app.api_auth_login, "/api/auth/login"),
+            (web_app.api_auth_reset, "/api/auth/reset-password"),
+            (web_app.api_auth_session, "/api/auth/session"),
+            (web_app.api_auth_oauth_exchange, "/api/auth/oauth/exchange"),
+        ]
+        with patch("web_app._rate_limit_response", return_value=None):
+            for handler, path in handlers:
+                for raw in (b"{bad-json", b'["not","an","object"]'):
+                    with self.subTest(path=path, raw=raw):
+                        res = _run(handler(_raw_req(path, raw)))
+                        self.assertEqual(res.status_code, 400)
 
 
 if __name__ == "__main__":

@@ -93,10 +93,10 @@ def validate_remote_host_ssrf(
     cleaned = (host or "").strip().lower().rstrip(".")
     if not cleaned:
         raise SSRFValidationError("Database host is required.")
-    if any(ch in cleaned for ch in (" ", "/", "@", ":", "?", "#")) and ":" not in cleaned:
-        # IPv6 literals contain colons; URLs/paths/credentials do not belong in host.
+    if any(ch.isspace() for ch in cleaned) or any(ch in cleaned for ch in ("/", "@", "?", "#")):
+        # Always reject whitespace, paths, credentials, query strings, and fragments (even for IPv6 literals).
         raise SSRFValidationError("Enter only a hostname or IP address without a URL or path.")
-    if "://" in cleaned or "/" in cleaned or "@" in cleaned:
+    if "://" in cleaned:
         raise SSRFValidationError("Enter only a hostname or IP address without a URL or path.")
     if cleaned in BLOCKED_HOSTNAMES or cleaned.endswith(".local") or cleaned.endswith(".internal"):
         raise SSRFValidationError("Connections to local or internal hostnames are not allowed.")

@@ -17,7 +17,11 @@ from services.supabase_client import create_anon_client, create_service_client
 
 
 class AdminAuthorizationError(PermissionError):
-    """Raised when a non-admin or unauthenticated actor requests admin operations."""
+    """Raised when an authenticated non-admin actor requests admin operations (maps to HTTP 403)."""
+
+
+class AdminAuthenticationError(AdminAuthorizationError):
+    """Raised when an unauthenticated or invalid-token caller requests admin operations (maps to HTTP 401)."""
 
 
 class AdminServiceError(ValueError):
@@ -33,18 +37,22 @@ def _exact_count(query: Any, fallback: int) -> int:
 def require_verified_admin(
     access_token: str,
     *,
+    refresh_token: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> AuthenticatedUser:
     """Re-verify JWT and authoritative server-side role == 'admin'."""
+    if not (access_token or "").strip() and not (refresh_token or "").strip():
+        raise AdminAuthenticationError("Valid administrator session is required.")
     try:
         actor = verify_session(
             access_token,
+            refresh_token=refresh_token,
             anon_client_factory=anon_client_factory,
             service_client_factory=service_client_factory,
         )
     except Exception as exc:
-        raise AdminAuthorizationError("Valid administrator session is required.") from exc
+        raise AdminAuthenticationError("Valid administrator session is required.") from exc
 
     if actor.role != "admin" or not actor.is_active:
         raise AdminAuthorizationError("Administrator privileges are required.")
@@ -54,12 +62,14 @@ def require_verified_admin(
 def get_admin_overview(
     actor_access_token: str,
     *,
+    refresh_token: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> dict[str, Any]:
     """Return metrics, users, masked connections, audit logs, and sanitized query logs."""
     actor = require_verified_admin(
         actor_access_token,
+        refresh_token=refresh_token,
         anon_client_factory=anon_client_factory,
         service_client_factory=service_client_factory,
     )
@@ -175,12 +185,14 @@ def admin_set_user_active(
     target_user_id: str,
     is_active: bool,
     *,
+    refresh_token: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
     """Enable or disable a user account after verifying caller is an active admin."""
     actor = require_verified_admin(
         actor_access_token,
+        refresh_token=refresh_token,
         anon_client_factory=anon_client_factory,
         service_client_factory=service_client_factory,
     )
@@ -216,6 +228,7 @@ def admin_set_user_role(
     target_user_id: str,
     new_role: str,
     *,
+    refresh_token: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
@@ -225,6 +238,7 @@ def admin_set_user_role(
 
     actor = require_verified_admin(
         actor_access_token,
+        refresh_token=refresh_token,
         anon_client_factory=anon_client_factory,
         service_client_factory=service_client_factory,
     )

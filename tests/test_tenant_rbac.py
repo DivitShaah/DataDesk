@@ -1006,6 +1006,253 @@ class MultiTenantRbacTests(unittest.TestCase):
                 )
             mock_audit.assert_not_called()
 
+    def test_set_role_source_permission_verifies_owner_scopes_revoke_and_audits(self):
+        from services.tenant_service import set_role_source_permission
+
+        delete_filters: list[tuple[str, object]] = []
+        upserted: list[dict] = []
+
+        class _PermQuery:
+            def __init__(self, table_name):
+                self.table_name = table_name
+                self._op = None
+                self._filters: list[tuple[str, object]] = []
+
+            def select(self, *_a):
+                self._op = "select"
+                return self
+
+            def delete(self):
+                self._op = "delete"
+                return self
+
+            def upsert(self, payload, **_kw):
+                self._op = "upsert"
+                upserted.append(payload)
+                return self
+
+            def eq(self, col, val):
+                self._filters.append((col, val))
+                if self._op == "delete":
+                    delete_filters.append((col, val))
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self.table_name == "tenant_roles":
+                    return type("R", (), {"data": [{"id": "r-sales", "is_admin": False}]})()
+                if self.table_name == "user_connections":
+                    f = dict(self._filters)
+                    if f.get("id") == "c-acme" and f.get("tenant_id") == "t-acme":
+                        return type("R", (), {"data": [{"id": "c-acme"}]})()
+                    return type("R", (), {"data": []})()
+                if self._op == "upsert":
+                    return type("R", (), {"data": [upserted[-1]]})()
+                return type("R", (), {"data": []})()
+
+        class _PermClient:
+            def table(self, name):
+                return _PermQuery(name)
+
+        with patch("services.tenant_service.create_service_client", return_value=_PermClient()), patch(
+            "services.tenant_service._audit_rbac_event"
+        ) as mock_audit:
+            # Foreign connection rejected without upsert or audit
+            with self.assertRaisesRegex(TenantServiceError, "not found"):
+                set_role_source_permission(
+                    tenant_id="t-acme",
+                    role_id="r-sales",
+                    source_type="connection",
+                    source_id="c-other",
+                    allow_all_tables=False,
+                    allowed_tables=["orders"],
+                    actor_user_id="u-admin",
+                    actor_email="admin@acme.com",
+                )
+            self.assertEqual(upserted, [])
+            mock_audit.assert_not_called()
+
+            # Owned connection succeeds and audits
+            row = set_role_source_permission(
+                tenant_id="t-acme",
+                role_id="r-sales",
+                source_type="connection",
+                source_id="c-acme",
+                allow_all_tables=False,
+                allowed_tables=["orders"],
+                actor_user_id="u-admin",
+                actor_email="admin@acme.com",
+            )
+            self.assertEqual(row["source_id"], "c-acme")
+            self.assertEqual(mock_audit.call_args.kwargs["event_type"], "permission_updated")
+            self.assertEqual(mock_audit.call_args.kwargs["actor_email"], "admin@acme.com")
+
+            # Revoke scopes delete by tenant_id and audits
+            res = set_role_source_permission(
+                tenant_id="t-acme",
+                role_id="r-sales",
+                source_type="connection",
+                source_id="c-acme",
+                allow_all_tables=False,
+                allowed_tables=[],
+                grant_access=False,
+                actor_user_id="u-admin",
+                actor_email="admin@acme.com",
+            )
+            self.assertTrue(res["revoked"])
+            self.assertIn(("tenant_id", "t-acme"), delete_filters)
+            self.assertEqual(mock_audit.call_args.kwargs["event_type"], "permission_revoked")
+
+    def test_duplicate_role_email_mapping_and_invite_provision_audits(self):
+        from types import SimpleNamespace
+        from services.tenant_service import (
+            create_tenant_invite,
+            create_tenant_role,
+            provision_company_member,
+            update_tenant_role,
+        )
+
+        class _DupRoleQuery:
+            def __init__(self, table_name, fail_dup=False):
+                self.table_name = table_name
+                self.fail_dup = fail_dup
+                self._op = None
+
+            def select(self, *_a):
+                self._op = "select"
+                return self
+
+            def insert(self, payload):
+                self._op = "insert"
+                if self.fail_dup and self.table_name == "tenant_roles":
+                    raise RuntimeError("23505 duplicate key value violates unique constraint")
+                self._payload = payload
+                return self
+
+            def update(self, _payload):
+                self._op = "update"
+                if self.fail_dup and self.table_name == "tenant_roles":
+                    raise RuntimeError("23505 duplicate key value violates unique constraint")
+                return self
+
+            def upsert(self, payload, **_kw):
+                self._op = "upsert"
+                self._payload = payload
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self._op == "insert":
+                    return type("R", (), {"data": [self._payload]})()
+                if self._op == "upsert":
+                    return type("R", (), {"data": [self._payload]})()
+                if self.table_name == "tenant_roles":
+                    return type("R", (), {"data": [{"id": "r-sales", "name": "Sales", "is_admin": False}]})()
+                return type("R", (), {"data": []})()
+
+        class _DupClient:
+            def __init__(self, fail_dup=False, fail_email=False):
+                self.fail_dup = fail_dup
+                self.auth = SimpleNamespace(
+                    admin=SimpleNamespace(
+                        create_user=self._create_user_dup
+                        if fail_email
+                        else (lambda _p: SimpleNamespace(user=SimpleNamespace(id="u-new")))
+                    )
+                )
+
+            def _create_user_dup(self, _payload):
+                raise RuntimeError("User already been registered")
+
+            def table(self, name):
+                return _DupRoleQuery(name, fail_dup=self.fail_dup)
+
+        with patch("services.tenant_service.create_service_client", return_value=_DupClient(fail_dup=True)):
+            with self.assertRaisesRegex(TenantServiceError, "already exists"):
+                create_tenant_role(tenant_id="t-acme", name="Sales")
+            with self.assertRaisesRegex(TenantServiceError, "already exists"):
+                update_tenant_role(tenant_id="t-acme", role_id="r-sales", name="Existing")
+
+        with patch("services.tenant_service.create_service_client", return_value=_DupClient(fail_email=True)):
+            with self.assertRaisesRegex(TenantServiceError, "already exists"):
+                provision_company_member(
+                    tenant_id="t-acme",
+                    role_id="r-sales",
+                    email="dup@acme.com",
+                    full_name="Dup",
+                    password="Password123!",
+                )
+
+        with patch("services.tenant_service.create_service_client", return_value=_DupClient()), patch(
+            "services.tenant_service._audit_rbac_event"
+        ) as mock_audit:
+            create_tenant_invite(
+                tenant_id="t-acme",
+                role_id="r-sales",
+                created_by="u-admin",
+                actor_email="admin@acme.com",
+            )
+            self.assertEqual(mock_audit.call_args.kwargs["event_type"], "invite_created")
+            self.assertEqual(mock_audit.call_args.kwargs["actor_email"], "admin@acme.com")
+
+            provision_company_member(
+                tenant_id="t-acme",
+                role_id="r-sales",
+                email="new@acme.com",
+                full_name="New",
+                password="Password123!",
+                actor_user_id="u-admin",
+                actor_email="admin@acme.com",
+            )
+            self.assertEqual(mock_audit.call_args.kwargs["event_type"], "member_provisioned")
+            self.assertEqual(mock_audit.call_args.kwargs["actor_email"], "admin@acme.com")
+
+    def test_member_role_and_active_routes_pass_actor_email(self):
+        admin_user = AuthenticatedUser(
+            user_id="u-admin",
+            email="admin@acme.com",
+            full_name="Admin",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-a",
+            refresh_token="ref-a",
+        )
+        admin_ctx = TenantContext(
+            tenant_id="t-acme",
+            tenant_name="Acme Corp",
+            tenant_slug="acme-corp",
+            role_id="r-admin",
+            role_name="Company Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+        with patch("web_app._require_tenant_admin", return_value=(admin_user, admin_ctx)), patch(
+            "web_app._rate_limit_response", return_value=None
+        ):
+            with patch("web_app.update_member_role") as mock_role:
+                req = _make_request("POST", "/api/tenant/members/u-1/role", json_body={"role_id": "r-sales"})
+                req.path_params["user_id"] = "u-1"
+                res = _run(web_app.api_tenant_member_role(req))
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(mock_role.call_args.kwargs.get("actor_email"), "admin@acme.com")
+
+            with patch("web_app.toggle_member_active") as mock_active:
+                req = _make_request("POST", "/api/tenant/members/u-1/active", json_body={"is_active": False})
+                req.path_params["user_id"] = "u-1"
+                res = _run(web_app.api_tenant_member_active(req))
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(mock_active.call_args.kwargs.get("actor_email"), "admin@acme.com")
+
 
 if __name__ == "__main__":
     unittest.main()
