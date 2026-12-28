@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import sqlite3
+import tempfile
+import threading
 import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -22,7 +26,16 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 USER_DATASETS_DIR = BASE_DIR / "data" / "user_datasets"
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 MAX_IMPORT_ROWS = 50_000
+MAX_XLSX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MB
+MAX_XLSX_SHEETS = 20
+MAX_PARQUET_COLUMNS = 200
+MAX_PARQUET_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB
+MAX_PARQUET_MEMORY_MB = 256
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".db", ".sqlite", ".json", ".ndjson", ".parquet"}
+
+_META_LOCK = threading.RLock()
+_XLSX_WORKSHEET_RE = re.compile(r"^xl/worksheets/[^/]+\.xml$", re.IGNORECASE)
+_XLSX_SHEET_TAG_RE = re.compile(rb"<(?:[A-Za-z0-9_]+:)?sheet\b")
 
 
 class DatasetServiceError(RuntimeError):
@@ -69,17 +82,64 @@ def _meta_path(user_id: str) -> Path:
 
 def _load_meta(user_id: str) -> list[dict[str, Any]]:
     path = _meta_path(user_id)
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    with _META_LOCK:
+        if not path.exists():
+            return []
+        raw = path.read_text(encoding="utf-8")
+        if not raw.strip():
+            return []
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise DatasetServiceError(
+                "Dataset metadata index is corrupted; refusing to overwrite existing metadata."
+            ) from exc
+        if not isinstance(data, list):
+            raise DatasetServiceError(
+                "Dataset metadata index has an unexpected format; refusing to overwrite existing metadata."
+            )
+        return data
 
 
 def _save_meta(user_id: str, items: list[dict[str, Any]]) -> None:
-    _meta_path(user_id).write_text(json.dumps(items, indent=2), encoding="utf-8")
+    path = _meta_path(user_id)
+    payload = json.dumps(items, indent=2)
+    with _META_LOCK:
+        fd, tmp_name = tempfile.mkstemp(prefix=".datasets_", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+
+def _validate_xlsx_zip(raw_bytes: bytes) -> None:
+    """Reject zip-bomb or excessive-sheet .xlsx uploads before openpyxl parses them."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            infos = zf.infolist()
+            total_uncompressed = sum(max(0, info.file_size) for info in infos)
+            if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                raise DatasetServiceError(
+                    f"Excel workbook exceeds the {MAX_XLSX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB uncompressed limit."
+                )
+            worksheet_count = sum(1 for info in infos if _XLSX_WORKSHEET_RE.match(info.filename))
+            if "xl/workbook.xml" in zf.namelist():
+                wb_info = zf.getinfo("xl/workbook.xml")
+                if wb_info.file_size <= 5 * 1024 * 1024:
+                    wb_xml = zf.read(wb_info)
+                    worksheet_count = max(worksheet_count, len(_XLSX_SHEET_TAG_RE.findall(wb_xml)))
+            if worksheet_count > MAX_XLSX_SHEETS:
+                raise DatasetServiceError(
+                    f"Excel workbook exceeds the maximum allowed sheet count ({MAX_XLSX_SHEETS})."
+                )
+    except zipfile.BadZipFile as exc:
+        raise DatasetServiceError("Invalid or corrupted Excel (.xlsx) archive.") from exc
 
 
 def _introspect_sqlite(db_path: Path) -> dict[str, list[dict[str, str]]]:
@@ -155,6 +215,7 @@ def upload_user_dataset(
         elif ext == ".xlsx":
             if raw_bytes[:4] not in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
                 raise DatasetServiceError("Invalid Excel (.xlsx) file signature.")
+            _validate_xlsx_zip(raw_bytes)
             sheets = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=None, nrows=MAX_IMPORT_ROWS, engine="openpyxl")
             if not sheets:
                 raise DatasetServiceError("Excel workbook contains no sheets.")
@@ -199,13 +260,29 @@ def upload_user_dataset(
             if len(raw_bytes) < 8 or raw_bytes[:4] != b"PAR1" or raw_bytes[-4:] != b"PAR1":
                 raise DatasetServiceError("Invalid Parquet file signature.")
             import duckdb
-            import tempfile
 
             with tempfile.NamedTemporaryFile(suffix=".parquet", delete=True) as tmp_pq:
                 tmp_pq.write(raw_bytes)
                 tmp_pq.flush()
                 dcon = duckdb.connect(":memory:")
                 try:
+                    dcon.execute(f"SET memory_limit = '{MAX_PARQUET_MEMORY_MB}MB'")
+                    desc = dcon.execute("DESCRIBE SELECT * FROM read_parquet(?)", [tmp_pq.name]).fetchall()
+                    if len(desc) == 0:
+                        raise DatasetServiceError("Parquet file contains no columns.")
+                    if len(desc) > MAX_PARQUET_COLUMNS:
+                        raise DatasetServiceError(
+                            f"Parquet file exceeds the maximum allowed column count ({MAX_PARQUET_COLUMNS})."
+                        )
+                    uncompressed_row = dcon.execute(
+                        "SELECT COALESCE(SUM(total_uncompressed_size), 0) FROM parquet_metadata(?)",
+                        [tmp_pq.name],
+                    ).fetchone()
+                    total_uncompressed = int(uncompressed_row[0] or 0) if uncompressed_row else 0
+                    if total_uncompressed > MAX_PARQUET_UNCOMPRESSED_BYTES:
+                        raise DatasetServiceError(
+                            f"Parquet file exceeds the {MAX_PARQUET_UNCOMPRESSED_BYTES // (1024 * 1024)} MB uncompressed limit."
+                        )
                     df = dcon.execute(f"SELECT * FROM read_parquet(?) LIMIT {MAX_IMPORT_ROWS}", [tmp_pq.name]).fetchdf()
                 finally:
                     dcon.close()
@@ -244,9 +321,14 @@ def upload_user_dataset(
         "cached_schema": schema,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    items = _load_meta(user_id)
-    items.insert(0, record)
-    _save_meta(user_id, items)
+    try:
+        with _META_LOCK:
+            items = _load_meta(user_id)
+            items.insert(0, record)
+            _save_meta(user_id, items)
+    except Exception:
+        db_path.unlink(missing_ok=True)
+        raise
     return record
 
 
@@ -256,11 +338,12 @@ def list_user_datasets(user_id: str) -> list[dict[str, Any]]:
 
 def delete_user_dataset(user_id: str, dataset_id: str) -> bool:
     safe_id = _safe_dataset_id(dataset_id)
-    items = _load_meta(user_id)
-    remaining = [item for item in items if item.get("id") != safe_id]
-    if len(remaining) == len(items):
-        return False
-    _save_meta(user_id, remaining)
+    with _META_LOCK:
+        items = _load_meta(user_id)
+        remaining = [item for item in items if item.get("id") != safe_id]
+        if len(remaining) == len(items):
+            return False
+        _save_meta(user_id, remaining)
     (_safe_user_dir(user_id) / f"{safe_id}.db").unlink(missing_ok=True)
     return True
 

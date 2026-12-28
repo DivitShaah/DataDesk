@@ -81,6 +81,94 @@ class UserDatasetServiceTests(unittest.TestCase):
         with self.assertRaises(ds_svc.DatasetServiceError):
             ds_svc.upload_user_dataset("user_a", "fake.db", b"not a sqlite file")
 
+    def test_excel_rejects_corrupt_zip_excessive_sheets_and_uncompressed_size(self):
+        with self.assertRaises(ds_svc.DatasetServiceError) as ctx_bad:
+            ds_svc.upload_user_dataset("user_a", "corrupt.xlsx", b"PK\x03\x04not-a-real-zip")
+        self.assertIn("archive", str(ctx_bad.exception).lower())
+
+        # Excessive sheet count
+        wb_many = Workbook()
+        wb_many.active.title = "Sheet0"
+        for i in range(1, ds_svc.MAX_XLSX_SHEETS + 1):
+            wb_many.create_sheet(f"Sheet{i}")
+        buf_many = io.BytesIO()
+        wb_many.save(buf_many)
+        with self.assertRaises(ds_svc.DatasetServiceError) as ctx_sheets:
+            ds_svc.upload_user_dataset("user_a", "many.xlsx", buf_many.getvalue())
+        self.assertIn("sheet count", str(ctx_sheets.exception).lower())
+
+        # Uncompressed size guard (patch limit low to keep test fast and tiny)
+        wb_small = Workbook()
+        ws = wb_small.active
+        ws.append(["a"])
+        ws.append(["hello world"])
+        buf_small = io.BytesIO()
+        wb_small.save(buf_small)
+        with patch.object(ds_svc, "MAX_XLSX_UNCOMPRESSED_BYTES", 10):
+            with self.assertRaises(ds_svc.DatasetServiceError) as ctx_size:
+                ds_svc.upload_user_dataset("user_a", "bomb.xlsx", buf_small.getvalue())
+        self.assertIn("uncompressed", str(ctx_size.exception).lower())
+
+    def test_parquet_enforces_column_and_uncompressed_size_bounds(self):
+        import duckdb
+
+        with tempfile.NamedTemporaryFile(suffix=".parquet", delete=False) as tmp_pq:
+            pq_path = Path(tmp_pq.name)
+        try:
+            dcon = duckdb.connect(":memory:")
+            try:
+                dcon.execute(
+                    f"COPY (SELECT 1 AS c1, 2 AS c2, 3 AS c3, 4 AS c4) TO '{pq_path.as_posix()}' (FORMAT PARQUET)"
+                )
+            finally:
+                dcon.close()
+            pq_bytes = pq_path.read_bytes()
+        finally:
+            pq_path.unlink(missing_ok=True)
+
+        # Valid parquet within limits imports cleanly
+        rec = ds_svc.upload_user_dataset("user_pq", "metrics.parquet", pq_bytes)
+        self.assertEqual(rec["source_type"], "parquet")
+        self.assertEqual(rec["tables"], ["metrics"])
+
+        with patch.object(ds_svc, "MAX_PARQUET_COLUMNS", 3):
+            with self.assertRaises(ds_svc.DatasetServiceError) as ctx_cols:
+                ds_svc.upload_user_dataset("user_pq", "wide.parquet", pq_bytes)
+        self.assertIn("column count", str(ctx_cols.exception).lower())
+
+        with patch.object(ds_svc, "MAX_PARQUET_UNCOMPRESSED_BYTES", 1):
+            with self.assertRaises(ds_svc.DatasetServiceError) as ctx_mem:
+                ds_svc.upload_user_dataset("user_pq", "big.parquet", pq_bytes)
+        self.assertIn("uncompressed", str(ctx_mem.exception).lower())
+
+    def test_metadata_corrupt_json_preserved_and_concurrent_uploads_atomic(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        user_dir = ds_svc._safe_user_dir("user_meta")
+        meta_file = user_dir / "datasets.json"
+        meta_file.write_text("{corrupt json", encoding="utf-8")
+
+        with self.assertRaises(ds_svc.DatasetServiceError):
+            ds_svc.list_user_datasets("user_meta")
+
+        with self.assertRaises(ds_svc.DatasetServiceError):
+            ds_svc.upload_user_dataset("user_meta", "new.csv", b"a,b\n1,2\n")
+
+        # Existing corrupt metadata file must not be wiped, and no orphan .db should remain
+        self.assertEqual(meta_file.read_text(encoding="utf-8"), "{corrupt json")
+        self.assertEqual(list(user_dir.glob("*.db")), [])
+
+        # Concurrent uploads to a clean user preserve every record and leave no temp files
+        def _upload(i: int):
+            return ds_svc.upload_user_dataset("user_conc", f"ds_{i}.csv", f"k,v\n{i},{i*2}\n".encode())
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            recs = list(pool.map(_upload, range(8)))
+
+        listed = ds_svc.list_user_datasets("user_conc")
+        self.assertEqual({r["id"] for r in listed}, {r["id"] for r in recs})
+        self.assertEqual(list((self.tmp_dir / "user_conc").glob(".datasets_*.tmp")), [])
+
     def test_url_import_google_sheets_redirects_ssrf_and_direct_csv(self):
         from services.ai_providers import ProviderCallError, _http_post_json, pinned_https_get_bytes
 

@@ -12,8 +12,16 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _TIME_COL_RE = re.compile(r"(date|month|year|week|day|time|quarter|period)", re.IGNORECASE)
 _ID_COL_RE = re.compile(r"(^id$|_id$)", re.IGNORECASE)
+
+
+def _excel_safe_cell(value: Any) -> Any:
+    """Strip illegal XML control chars and neutralize formula injection for Excel cells."""
+    if value is None or isinstance(value, (int, float, bool)):
+        return sanitize_export_cell(value)
+    return sanitize_export_cell(_ILLEGAL_XML_RE.sub("", str(value)))
 
 
 def sanitize_export_cell(value: Any) -> Any:
@@ -53,12 +61,12 @@ def dataframe_to_excel_bytes(
     """Serialize query results to an in-memory .xlsx workbook with formula protection."""
     wb = Workbook()
     ws = wb.active
-    ws.title = sheet_name[:31] or "Results"
+    ws.title = _ILLEGAL_XML_RE.sub("", sheet_name)[:31] or "Results"
 
     header_font = Font(bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="18181B", end_color="18181B", fill_type="solid")
 
-    safe_cols = [str(sanitize_export_cell(c)) for c in columns]
+    safe_cols = [str(_excel_safe_cell(c)) for c in columns]
     if safe_cols:
         ws.append(safe_cols)
         for col_idx in range(1, len(safe_cols) + 1):
@@ -68,7 +76,7 @@ def dataframe_to_excel_bytes(
         ws.freeze_panes = "A2"
 
     for row in rows:
-        ws.append([sanitize_export_cell(row.get(col)) for col in columns])
+        ws.append([_excel_safe_cell(row.get(col)) for col in columns])
 
     for col_idx, col_name in enumerate(safe_cols, start=1):
         col_letter = ws.cell(row=1, column=col_idx).column_letter
@@ -86,7 +94,7 @@ def dataframe_to_excel_bytes(
         meta_ws.cell(row=1, column=2).font = header_font
         meta_ws.cell(row=1, column=1).fill = header_fill
         meta_ws.cell(row=1, column=2).fill = header_fill
-        meta_ws.append(["Generated SQL", sanitize_export_cell(sql_text.strip())])
+        meta_ws.append(["Generated SQL", _excel_safe_cell(sql_text.strip())])
         meta_ws.append(["Exported At (UTC)", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")])
         meta_ws.append(["Rows Exported", len(rows)])
         meta_ws.column_dimensions["A"].width = 22
@@ -171,7 +179,10 @@ def dataframe_to_pdf_bytes(
         pdf.set_font("Helvetica", "B", 11)
         pdf.set_text_color(24, 24, 27)
         pdf.cell(0, 7, "Visual Analysis", new_x="LMARGIN", new_y="NEXT")
-        pdf.image(io.BytesIO(chart_png_bytes), w=min(pdf.epw, 175))
+        try:
+            pdf.image(io.BytesIO(chart_png_bytes), w=min(pdf.epw, 175))
+        except Exception as exc:
+            raise ValueError("Invalid or corrupt chart PNG image.") from exc
 
     return bytes(pdf.output())
 
