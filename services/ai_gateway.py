@@ -99,7 +99,7 @@ def commit_deferred_trial_unit() -> bool:
             request_id=trial_req_id,
             tenant_id=str(pending["tenant_id"]),
             user_id=pending.get("user_id"),
-            provider="groq",
+            provider=str(pending.get("provider") or "groq"),
             model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
             key_source="platform",
             estimated_tokens=0,
@@ -121,7 +121,7 @@ def commit_deferred_trial_unit() -> bool:
         reserve_solo_usage(
             request_id=trial_req_id,
             user_id=str(pending["user_id"]),
-            provider="groq",
+            provider=str(pending.get("provider") or "groq"),
             model=str(pending.get("model") or DEFAULT_GROQ_MODEL),
             limits=limits,
             consume_trial_unit=True,
@@ -250,6 +250,46 @@ def _call_platform_provider(
     raise ProviderCallError("server_error", "AI query generation failed.")
 
 
+def _resolve_settlement_pricing_and_update_event(
+    *,
+    request_id: str,
+    reserved_provider: str,
+    reserved_model: str,
+    reserved_pricing: dict[str, Any],
+    actual_provider: str,
+    actual_model: str,
+) -> dict[str, Any]:
+    """Use actual provider/model pricing and update usage_events when fallback switches providers."""
+    clean_provider = (actual_provider or "").strip().lower() or reserved_provider
+    clean_model = (actual_model or "").strip() or reserved_model
+    if clean_provider == reserved_provider and clean_model == reserved_model:
+        return reserved_pricing
+    try:
+        from services.billing_service import create_service_client
+
+        svc = create_service_client()
+        svc.table("usage_events").update(
+            {"provider": clean_provider, "model": clean_model}
+        ).eq("request_id", request_id).execute()
+    except Exception as exc:
+        logger.warning(
+            "Could not update usage event %s to actual provider=%s model=%s (%s)",
+            request_id,
+            clean_provider,
+            clean_model,
+            exc.__class__.__name__,
+        )
+    actual_pricing = get_model_pricing(clean_provider, clean_model, strict=False)
+    if actual_pricing.get("configured"):
+        return actual_pricing
+    logger.warning(
+        "No model pricing configured for fallback provider=%s model=%s; using reserved pricing for settlement.",
+        clean_provider,
+        clean_model,
+    )
+    return reserved_pricing
+
+
 def _execute_metered_platform_for_tenant(
     *,
     tenant_id: str,
@@ -335,11 +375,21 @@ def _execute_metered_platform_for_tenant(
         release_tenant_usage(request_id=request_id, final_status="failed")
         raise
 
+    actual_provider = (resp.provider or "").strip().lower() or "groq"
+    actual_model = (resp.model or "").strip() or model_name
+    settlement_pricing = _resolve_settlement_pricing_and_update_event(
+        request_id=request_id,
+        reserved_provider="groq",
+        reserved_model=model_name,
+        reserved_pricing=pricing,
+        actual_provider=actual_provider,
+        actual_model=actual_model,
+    )
     actual_cost = resolve_actual_settlement_cost_minor(
         response_text=resp.text,
         input_tokens=resp.input_tokens,
         output_tokens=resp.output_tokens,
-        pricing=pricing,
+        pricing=settlement_pricing,
         reserved_minor=est_minor,
     )
     consume_trial = True
@@ -363,7 +413,8 @@ def _execute_metered_platform_for_tenant(
                 "scope": "tenant",
                 "tenant_id": tenant_id,
                 "user_id": user_id,
-                "model": model_name,
+                "provider": actual_provider,
+                "model": actual_model,
                 "question_id": question_id,
             }
         else:
@@ -619,11 +670,21 @@ def invoke_ai_chat(
             request_id=request_id,
         )
         if workspace_scope == "solo" and effective_user_id and solo_reserved:
+            actual_provider = (resp.provider or "").strip().lower() or "groq"
+            actual_model = (resp.model or "").strip() or platform_model
+            settlement_pricing = _resolve_settlement_pricing_and_update_event(
+                request_id=request_id,
+                reserved_provider="groq",
+                reserved_model=platform_model,
+                reserved_pricing=platform_pricing,
+                actual_provider=actual_provider,
+                actual_model=actual_model,
+            )
             solo_actual_cost = resolve_actual_settlement_cost_minor(
                 response_text=resp.text,
                 input_tokens=resp.input_tokens,
                 output_tokens=resp.output_tokens,
-                pricing=platform_pricing,
+                pricing=settlement_pricing,
                 reserved_minor=platform_est_minor,
             )
             settle_solo_usage(
@@ -638,17 +699,28 @@ def invoke_ai_chat(
                     req_ctx["_deferred_trial_pending"] = {
                         "scope": "solo",
                         "user_id": effective_user_id,
-                        "model": platform_model,
+                        "provider": actual_provider,
+                        "model": actual_model,
                         "question_id": question_id,
                     }
                 else:
                     req_ctx["trial_unit_consumed"] = True
         elif workspace_scope == "public_demo" and demo_reserved:
+            actual_provider = (resp.provider or "").strip().lower() or "groq"
+            actual_model = (resp.model or "").strip() or platform_model
+            settlement_pricing = _resolve_settlement_pricing_and_update_event(
+                request_id=request_id,
+                reserved_provider="groq",
+                reserved_model=platform_model,
+                reserved_pricing=platform_pricing,
+                actual_provider=actual_provider,
+                actual_model=actual_model,
+            )
             demo_actual_cost = resolve_actual_settlement_cost_minor(
                 response_text=resp.text,
                 input_tokens=resp.input_tokens,
                 output_tokens=resp.output_tokens,
-                pricing=platform_pricing,
+                pricing=settlement_pricing,
                 reserved_minor=platform_est_minor,
             )
             settle_public_demo_usage(

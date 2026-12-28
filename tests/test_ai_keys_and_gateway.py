@@ -213,6 +213,47 @@ class AIKeyCryptoAndRedactionTests(unittest.TestCase):
         self.assertNotIn(leaked_key, logged)
         self.assertIn("[REDACTED_API_KEY]", logged)
 
+    def test_log_redaction_scrubs_multi_arg_exception_subclasses(self):
+        class MultiArgError(Exception):
+            def __init__(self, code, detail):
+                super().__init__(f"{code}: {detail}")
+                self.code = code
+                self.detail = detail
+
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(ApiKeyRedactionFilter())
+        test_logger = logging.getLogger("test.redaction.multiarg")
+        test_logger.handlers = [handler]
+        test_logger.setLevel(logging.INFO)
+        test_logger.propagate = False
+
+        leaked_key = "sk-live-multiarg-999999"
+        try:
+            raise MultiArgError(401, f"bad token {leaked_key}")
+        except MultiArgError:
+            test_logger.exception("Multi-arg failure")
+
+        logged = stream.getvalue()
+        self.assertNotIn(leaked_key, logged)
+        self.assertIn("[REDACTED_API_KEY]", logged)
+        self.assertIn("MultiArgError", logged)
+
+        # Cached record.exc_text must also be scrubbed
+        rec = logging.LogRecord(
+            name="test.redaction.multiarg",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="cached",
+            args=(),
+            exc_info=None,
+        )
+        rec.exc_text = f"Traceback leak {leaked_key}"
+        ApiKeyRedactionFilter().filter(rec)
+        self.assertNotIn(leaked_key, rec.exc_text)
+        self.assertIn("[REDACTED_API_KEY]", rec.exc_text)
+
 
 class ProviderAdapterAndGatewayTests(unittest.TestCase):
     def test_universal_provider_registry_and_custom_https_guard(self):

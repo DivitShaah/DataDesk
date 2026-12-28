@@ -914,6 +914,110 @@ class Milestone2BillingTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "global_daily_cap")
 
+    def test_gemini_platform_fallback_records_and_bills_gemini_provider_and_pricing(self):
+        from services.ai_gateway import commit_deferred_trial_unit
+
+        svc = _FakeBillingServiceClient()
+        svc.store["model_pricing"].append(
+            {
+                "provider": "gemini",
+                "model": "gemini-2.5-flash",
+                "input_price_per_1k_minor": 1,
+                "output_price_per_1k_minor": 2,
+                "margin_bps": 0,
+                "active": True,
+            }
+        )
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-gem",
+                "billing_mode": "credits",
+                "free_quota_total": 0,
+                "free_quota_used": 0,
+                "credits_balance_minor": 100,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        svc.store["solo_usage"].append({"user_id": "u-gem-solo", "free_quota_total": 25, "free_quota_used": 0})
+        gemini_resp = ProviderResponse('{"sql":"SELECT 1"}', 1000, 1000, "gemini-2.5-flash", "gemini")
+
+        with patch.dict(
+            os.environ,
+            {
+                "GROQ_API_KEY": "gsk_platform_12345678",
+                "GEMINI_API_KEY": "AIzaPlatformFallback123456",
+                "ENABLE_GEMINI_FALLBACK": "1",
+                "PLATFORM_AI_KILL_SWITCH": "0",
+            },
+            clear=False,
+        ), patch("services.billing_service.create_service_client", return_value=svc), patch(
+            "services.ai_key_service.create_service_client", return_value=svc
+        ), patch(
+            "services.ai_gateway.GroqAdapter.chat_completion",
+            side_effect=ProviderCallError("rate_limit", "rate limit"),
+        ), patch(
+            "services.ai_gateway.GeminiAdapter.chat_completion",
+            return_value=gemini_resp,
+        ):
+            # 1. Tenant credits mode bills Gemini pricing (1+2=3), not Groq (17)
+            tok_t = set_ai_request_context(tenant_id="t-gem", user_id="u-1", workspace_scope="tenant")
+            try:
+                invoke_ai_chat("sys", "q-tenant")
+            finally:
+                reset_ai_request_context(tok_t)
+
+            t_ev = svc.store["usage_events"][-1]
+            self.assertEqual(t_ev["provider"], "gemini")
+            self.assertEqual(t_ev["model"], "gemini-2.5-flash")
+            self.assertEqual(t_ev["cost_minor"], 3)
+            self.assertEqual(svc.store["tenant_billing"][0]["credits_balance_minor"], 97)
+
+            # 2. Solo mode with deferred trial unit records Gemini on both usage and trial events
+            tok_s = set_ai_request_context(
+                user_id="u-gem-solo", workspace_scope="solo", defer_trial_unit=True
+            )
+            try:
+                invoke_ai_chat("sys", "q-solo")
+                self.assertTrue(commit_deferred_trial_unit())
+            finally:
+                reset_ai_request_context(tok_s)
+
+            solo_evs = [e for e in svc.store["usage_events"] if e.get("workspace_scope") == "solo"]
+            self.assertEqual(len(solo_evs), 2)
+            for ev in solo_evs:
+                self.assertEqual(ev["provider"], "gemini")
+                self.assertEqual(ev["model"], "gemini-2.5-flash")
+            main_solo = next(e for e in solo_evs if not str(e["request_id"]).startswith("trial:"))
+            self.assertEqual(main_solo["cost_minor"], 3)
+
+            # 3. Public Demo mode records Gemini and bills Gemini pricing (3)
+            tok_d = set_ai_request_context(workspace_scope="public_demo")
+            try:
+                invoke_ai_chat("sys", "q-demo")
+            finally:
+                reset_ai_request_context(tok_d)
+
+            demo_ev = next(e for e in svc.store["usage_events"] if e.get("workspace_scope") == "public_demo")
+            self.assertEqual(demo_ev["provider"], "gemini")
+            self.assertEqual(demo_ev["model"], "gemini-2.5-flash")
+            self.assertEqual(demo_ev["cost_minor"], 3)
+
+            # 4. Unconfigured fallback model still updates provider/model and falls back to reserved pricing (17)
+            unpriced_resp = ProviderResponse('{"sql":"SELECT 1"}', 1000, 1000, "gemini-unknown-model", "gemini")
+            with patch("services.ai_gateway.GeminiAdapter.chat_completion", return_value=unpriced_resp):
+                tok_u = set_ai_request_context(tenant_id="t-gem", user_id="u-1", workspace_scope="tenant")
+                try:
+                    invoke_ai_chat("sys", "q-unpriced")
+                finally:
+                    reset_ai_request_context(tok_u)
+
+            u_ev = svc.store["usage_events"][-1]
+            self.assertEqual(u_ev["provider"], "gemini")
+            self.assertEqual(u_ev["model"], "gemini-unknown-model")
+            self.assertEqual(u_ev["cost_minor"], 17)
+            self.assertEqual(svc.store["tenant_billing"][0]["credits_balance_minor"], 80)
+
 
 if __name__ == "__main__":
     unittest.main()

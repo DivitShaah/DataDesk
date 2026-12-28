@@ -121,9 +121,20 @@ class ApiKeyRedactionFilter(logging.Filter):
                 record.args = ()
             if record.exc_info and record.exc_info[1] is not None:
                 exc = record.exc_info[1]
-                msg = redact_secrets(str(exc))
-                if msg != str(exc):
-                    record.exc_info = (exc.__class__, exc.__class__(msg), record.exc_info[2])
+                raw_exc = str(exc)
+                msg = redact_secrets(raw_exc)
+                scrubbed_args = tuple(
+                    redact_secrets(a) if isinstance(a, str) else a for a in exc.args
+                )
+                if msg != raw_exc or scrubbed_args != exc.args:
+                    try:
+                        redacted_exc = exc.__class__(msg)
+                    except Exception:
+                        redacted_exc = RuntimeError(f"{exc.__class__.__name__}: {msg}")
+                    record.exc_info = (redacted_exc.__class__, redacted_exc, record.exc_info[2])
+                    record.exc_text = None
+            if record.exc_text:
+                record.exc_text = redact_secrets(record.exc_text)
         except Exception:
             pass
         return True
