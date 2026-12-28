@@ -214,6 +214,48 @@ class SQLValidationTests(unittest.TestCase):
                     is_read_only_select(sql, allowed_tables=departments_only)
                 )
 
+    def test_sanitize_db_error_for_retry_redacts_postgres_uris_and_passwords(self):
+        from services.ai_intelligence import sanitize_db_error_for_retry
+
+        err_uri = RuntimeError("connection failed for postgres://admin:s3cr3t@db.host:5432/prod")
+        sanitized_uri = sanitize_db_error_for_retry(err_uri)
+        self.assertIn("[redacted-uri]", sanitized_uri)
+        self.assertNotIn("s3cr3t", sanitized_uri)
+
+        err_pg_drv = RuntimeError("could not connect postgresql+psycopg2://u:p@h/db")
+        sanitized_drv = sanitize_db_error_for_retry(err_pg_drv)
+        self.assertIn("[redacted-uri]", sanitized_drv)
+        self.assertNotIn("u:p@h", sanitized_drv)
+
+        err_kv = RuntimeError("auth failed: host=db password='my secret pw'; pwd=tok123")
+        sanitized_kv = sanitize_db_error_for_retry(err_kv)
+        self.assertNotIn("my secret pw", sanitized_kv)
+        self.assertNotIn("tok123", sanitized_kv)
+        self.assertIn("password=[redacted]", sanitized_kv)
+        self.assertIn("pwd=[redacted]", sanitized_kv)
+
+    def test_build_intelligent_system_prompt_dialect_notes_and_ilike(self):
+        from backend import build_intelligent_system_prompt
+
+        cases = [
+            ("SQLite", "DATE('now', '-2 years')", False),
+            ("MySQL", "DATE_SUB(CURDATE(), INTERVAL 2 YEAR)", False),
+            ("MSSQL", "DATEADD(year, -2, GETDATE())", False),
+            ("BigQuery", "FORMAT_DATE", False),
+            ("Oracle", "ADD_MONTHS(SYSDATE, -24)", False),
+            ("Snowflake", "DATEADD(year, -2, CURRENT_DATE())", True),
+            ("Databricks", "DATE_SUB(CURRENT_DATE(), 730)", True),
+            ("PostgreSQL", "CURRENT_DATE - INTERVAL '2 years'", True),
+        ]
+        for dialect, expected_note, expect_ilike in cases:
+            with self.subTest(dialect=dialect):
+                prompt = build_intelligent_system_prompt("Table t (id, status)", dialect=dialect)
+                self.assertIn(expected_note, prompt)
+                if expect_ilike:
+                    self.assertIn("ILIKE", prompt)
+                else:
+                    self.assertNotIn("ILIKE", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

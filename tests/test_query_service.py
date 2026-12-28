@@ -161,6 +161,86 @@ class QueryServiceTests(unittest.TestCase):
         self.assertIn("department_name", clause._bindparams)
         self.assertEqual(passed_params, params)
 
+    def test_generate_sql_for_target_and_ai_plan_allow_solo_byok(self):
+        from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+        from services.sql_generation import generate_ai_plan, generate_sql_for_target
+
+        tok = set_ai_request_context(tenant_id=None, user_id="solo-user-1", workspace_scope="solo")
+        try:
+            with patch("services.config.has_llm_api_key", return_value=False), patch(
+                "services.ai_gateway.is_tenant_byok_active", return_value=False
+            ), patch(
+                "services.ai_key_service.get_decrypted_user_ai_key",
+                return_value={"provider": "groq", "api_key": "gsk_solo_test"},
+            ), patch(
+                "backend.generate_sql_for_schema",
+                return_value={"sql": "SELECT 1", "explanation": "ok"},
+            ) as m_sql, patch(
+                "backend.analyze_and_generate_queries",
+                return_value={"mode": "queries", "language": "en", "items": [{"sub_question": "q", "sql": "SELECT 1", "explanation": "ok"}]},
+            ) as m_plan:
+                res_sql = generate_sql_for_target("q", schema_text="Table t (id)")
+                res_plan = generate_ai_plan("q", schema_text="Table t (id)")
+                self.assertEqual(res_sql["sql"], "SELECT 1")
+                self.assertEqual(res_plan["mode"], "queries")
+                m_sql.assert_called_once()
+                m_plan.assert_called_once()
+        finally:
+            reset_ai_request_context(tok)
+
+    def test_process_intelligent_question_accumulates_agent_steps_and_token_delta(self):
+        from services.ai_gateway import get_ai_request_context, reset_ai_request_context, set_ai_request_context
+        from services.query_service import process_intelligent_question
+
+        plan = {
+            "mode": "queries",
+            "language": "en",
+            "items": [
+                {"sub_question": "q1", "sql": "SELECT id FROM departments", "explanation": "e1"},
+                {"sub_question": "q2", "sql": "SELECT name FROM departments", "explanation": "e2"},
+            ],
+        }
+        call_idx = {"n": 0}
+        deltas = [120, 80]
+
+        def _fake_agent(**_kwargs):
+            idx = call_idx["n"]
+            call_idx["n"] += 1
+            ctx = get_ai_request_context()
+            ctx["tokens_used"] = int(ctx.get("tokens_used") or 0) + deltas[idx]
+            return {
+                "status": "ok",
+                "verdict": "ok",
+                "sql": _kwargs["initial_sql"],
+                "explanation": _kwargs["initial_explanation"],
+                "steps": [f"step-{idx + 1}"],
+                "attempts": 1,
+                "tool_calls": 0,
+                "duration_ms": 10,
+            }
+
+        df = pd.DataFrame({"x": [1]})
+        tok = set_ai_request_context(tenant_id="t-1", user_id="u-1", workspace_scope="tenant")
+        try:
+            with patch("services.query_service.generate_ai_plan", return_value=plan), patch(
+                "services.sql_agent.run_sql_agent_verification", side_effect=_fake_agent
+            ), patch("services.sql_agent.record_agent_run") as m_record:
+                out = process_intelligent_question(
+                    "q1 and q2",
+                    self.engine_factory,
+                    schema_text="Table departments (id, name)",
+                    allowed_tables=frozenset({"departments"}),
+                    executor_fn=lambda _e, _s, _p, max_rows=10: df,
+                    agent_config={"enabled": True},
+                )
+            self.assertEqual(out["status"], "ok")
+            self.assertEqual(out["agent_steps"], ["step-1", "step-2"])
+            self.assertEqual(m_record.call_count, 2)
+            recorded_tokens = [c.kwargs["token_usage"] for c in m_record.call_args_list]
+            self.assertEqual(recorded_tokens, [120, 80])
+        finally:
+            reset_ai_request_context(tok)
+
 
 if __name__ == "__main__":
     unittest.main()

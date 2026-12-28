@@ -230,11 +230,28 @@ def build_intelligent_system_prompt(
     from services.ai_intelligence import MAX_SUB_QUERIES, language_display_name
 
     lang_name = language_display_name(language)
-    dialect_note = (
-        "Use SQLite SELECT syntax only (e.g. DATE('now', '-2 years'), strftime). Never use PostgreSQL-only syntax."
-        if dialect.lower() == "sqlite"
-        else "Use PostgreSQL SELECT syntax only (e.g. CURRENT_DATE - INTERVAL '2 years')."
-    )
+    dialect_key = (dialect or "PostgreSQL").strip().lower()
+    if dialect_key == "sqlite":
+        dialect_note = "Use SQLite SELECT syntax only (e.g. DATE('now', '-2 years'), strftime). Never use PostgreSQL-only syntax."
+    elif dialect_key in ("mysql", "mariadb"):
+        dialect_note = "Use MySQL SELECT syntax only (e.g. DATE_SUB(CURDATE(), INTERVAL 2 YEAR), DATE_FORMAT). Never use PostgreSQL-only syntax."
+    elif dialect_key in ("tsql", "mssql", "sqlserver", "sql server"):
+        dialect_note = "Use SQL Server (T-SQL) SELECT syntax only (e.g. DATEADD(year, -2, GETDATE()), TOP N). Never use PostgreSQL-only syntax."
+    elif dialect_key == "snowflake":
+        dialect_note = "Use Snowflake SELECT syntax only (e.g. DATEADD(year, -2, CURRENT_DATE()), TO_CHAR)."
+    elif dialect_key == "bigquery":
+        dialect_note = "Use BigQuery Standard SQL SELECT syntax only (e.g. DATE_SUB(CURRENT_DATE(), INTERVAL 2 YEAR), FORMAT_DATE)."
+    elif dialect_key == "oracle":
+        dialect_note = "Use Oracle SELECT syntax only (e.g. ADD_MONTHS(SYSDATE, -24), FETCH FIRST N ROWS ONLY)."
+    elif dialect_key in ("databricks", "spark"):
+        dialect_note = "Use Databricks SQL (Spark SQL) SELECT syntax only (e.g. DATE_SUB(CURRENT_DATE(), 730), ADD_MONTHS(CURRENT_DATE(), -24), DATE_TRUNC)."
+    else:
+        dialect_note = "Use PostgreSQL SELECT syntax only (e.g. CURRENT_DATE - INTERVAL '2 years')."
+
+    if dialect_key in ("postgres", "postgresql", "snowflake", "databricks", "spark"):
+        ci_filter_hint = "(e.g. `LOWER(col) = LOWER('completed')` or `col ILIKE 'completed'`)"
+    else:
+        ci_filter_hint = "(e.g. `LOWER(col) = LOWER('completed')`)"
 
     return f"""You are an expert {dialect} SQL engineer. Turn natural-language questions (in English, Hindi, Marathi, or Hinglish) into accurate, safe, read-only {dialect} queries.
 
@@ -247,7 +264,7 @@ Rules:
 4. Every SQL query MUST be exactly one read-only SELECT statement (CTEs with WITH ... AS are allowed) over the listed tables and columns only. Never invent columns or emit INSERT/UPDATE/DELETE/DDL.
 5. Full SQL Mastery — use whatever read-only SQL best answers the question:
    - JOINs: Infer foreign keys from column names (e.g. employee_id -> employees.id, department_id -> departments.id, customer_id -> customers.id, product_id -> products.id, order_id -> orders.id, vendor_id -> vendors.id, project_id -> projects.id). Use explicit JOIN / LEFT JOIN with short aliases and always qualify shared column names (e.g. e.name, d.name).
-   - Aggregations & Filtering: GROUP BY, HAVING, COUNT(DISTINCT ...), SUM, AVG, MIN, MAX, CASE WHEN, COALESCE, NULLIF. ALWAYS use case-insensitive matching for text/status/category/name filters (e.g. `LOWER(col) = LOWER('completed')` or `col ILIKE 'completed'`) instead of case-sensitive `=` so values like `'Completed'` match reliably.
+   - Aggregations & Filtering: GROUP BY, HAVING, COUNT(DISTINCT ...), SUM, AVG, MIN, MAX, CASE WHEN, COALESCE, NULLIF. ALWAYS use case-insensitive matching for text/status/category/name filters {ci_filter_hint} instead of case-sensitive `=` so values like `'Completed'` match reliably.
    - Revenue on Orders: `orders` does not store a total column; compute order revenue as `SUM(oi.quantity * oi.unit_price)` by joining `order_items oi ON oi.order_id = o.id`.
    - Window Functions & CTEs: WITH ... AS, DENSE_RANK(), RANK(), ROW_NUMBER(), LAG(), LEAD(), NTILE(), running totals/averages with OVER (PARTITION BY ... ORDER BY ...).
    - Subqueries & Set Ops: IN, NOT IN, EXISTS, NOT EXISTS, scalar subqueries, UNION / UNION ALL / INTERSECT / EXCEPT.

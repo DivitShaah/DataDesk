@@ -272,6 +272,24 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
             resp = _run_coro(web_app.api_tenant_agent_update(req))
             self.assertEqual(resp.status_code, 403)
 
+    def test_update_tenant_agent_settings_coerces_enabled_strictly(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_agent_settings"] = []
+        for falsy in ("false", "FALSE", "0", "no", "off", False, 0):
+            res = update_tenant_agent_settings(
+                "t-1", user_id="u-a", is_admin=True, enabled=falsy, service_client_factory=lambda: svc
+            )
+            self.assertFalse(res["enabled"], msg=f"expected False for {falsy!r}")
+        for truthy in ("true", "1", "yes", "on", True, 1):
+            res = update_tenant_agent_settings(
+                "t-1", user_id="u-a", is_admin=True, enabled=truthy, service_client_factory=lambda: svc
+            )
+            self.assertTrue(res["enabled"], msg=f"expected True for {truthy!r}")
+        with self.assertRaises(AgentValidationError):
+            update_tenant_agent_settings(
+                "t-1", user_id="u-a", is_admin=True, enabled="maybe", service_client_factory=lambda: svc
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

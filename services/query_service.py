@@ -177,6 +177,7 @@ def process_intelligent_question(
             from services.ai_gateway import get_ai_request_context
             from services.sql_agent import record_agent_run, run_sql_agent_verification
 
+            tokens_before = int((get_ai_request_context() or {}).get("tokens_used") or 0)
             try:
                 agent_res = run_sql_agent_verification(
                     question=sub_q,
@@ -192,8 +193,10 @@ def process_intelligent_question(
             except SQLValidationError:
                 return {"status": "blocked", "language": language}
 
-            collected_agent_steps = list(agent_res.get("steps") or [])
+            collected_agent_steps.extend(list(agent_res.get("steps") or []))
             req_ctx = get_ai_request_context() or {}
+            tokens_after = int(req_ctx.get("tokens_used") or 0)
+            token_delta = max(0, tokens_after - tokens_before)
             if req_ctx.get("tenant_id"):
                 record_agent_run(
                     question_id=str(req_ctx.get("question_id") or ""),
@@ -203,7 +206,7 @@ def process_intelligent_question(
                     verdict=str(agent_res.get("verdict") or "ok"),
                     attempts=int(agent_res.get("attempts") or 0),
                     tool_calls=int(agent_res.get("tool_calls") or 0),
-                    token_usage=int(req_ctx.get("tokens_used") or 0),
+                    token_usage=token_delta,
                     duration_ms=int(agent_res.get("duration_ms") or 0),
                 )
             if agent_res.get("status") == "clarify":

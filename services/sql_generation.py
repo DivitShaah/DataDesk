@@ -137,6 +137,23 @@ def generate_sql(
     return generate_sql_demo(question)
 
 
+def _has_active_byok() -> bool:
+    """Return True when the active request context has a tenant or Solo BYOK key."""
+    from services.ai_gateway import get_ai_request_context, is_tenant_byok_active
+
+    if is_tenant_byok_active():
+        return True
+    req_ctx = get_ai_request_context() or {}
+    uid = str(req_ctx.get("user_id") or "")
+    tid = str(req_ctx.get("tenant_id") or "")
+    scope = str(req_ctx.get("workspace_scope") or "")
+    if uid and (scope == "solo" or not tid):
+        from services.ai_key_service import get_decrypted_user_ai_key
+
+        return bool(get_decrypted_user_ai_key(uid))
+    return False
+
+
 def generate_sql_for_target(
     question: str,
     *,
@@ -147,7 +164,7 @@ def generate_sql_for_target(
     """Generate SQL for a custom schema (Public Demo or customer PostgreSQL)."""
     from services.config import has_llm_api_key
 
-    if has_llm_api_key():
+    if has_llm_api_key() or _has_active_byok():
         from backend import generate_sql_for_schema
 
         return generate_sql_for_schema(question, schema_text, dialect=dialect)
@@ -171,13 +188,12 @@ def generate_ai_plan(
         detect_language,
         split_multi_questions_heuristic,
     )
-    from services.ai_gateway import is_tenant_byok_active
     from services.billing_service import BillingBlockedError
     from services.config import has_llm_api_key
 
     language = detect_language(question)
 
-    if has_llm_api_key() or is_tenant_byok_active():
+    if has_llm_api_key() or _has_active_byok():
         from backend import analyze_and_generate_queries
 
         try:

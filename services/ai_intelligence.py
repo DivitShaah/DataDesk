@@ -156,7 +156,17 @@ def is_retryable_sql_error(error: Exception) -> bool:
 def sanitize_db_error_for_retry(error: Exception) -> str:
     """Extract a short, credential-free SQL error hint for bounded LLM retry."""
     raw = str(error).splitlines()[0] if str(error) else error.__class__.__name__
-    redacted = re.sub(r"postgresql\+?\w*://\S+", "[redacted-uri]", raw)
+    redacted = re.sub(
+        r"postgres(?:ql)?(?:\+\w+)?://\S+",
+        "[redacted-uri]",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    redacted = re.sub(
+        r"(?i)\b(password|passwd|pwd)\s*=\s*(?:'[^']*'|\"[^\"]*\"|[^\s;]+)",
+        r"\1=[redacted]",
+        redacted,
+    )
     return redacted[:240]
 
 

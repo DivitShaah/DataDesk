@@ -65,6 +65,20 @@ def get_tenant_agent_settings(
     return base
 
 
+def _coerce_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "1", "yes", "on"):
+            return True
+        if normalized in ("false", "0", "no", "off"):
+            return False
+    raise AgentValidationError("enabled must be a boolean.")
+
+
 def update_tenant_agent_settings(
     tenant_id: str,
     *,
@@ -87,7 +101,7 @@ def update_tenant_agent_settings(
     current = get_tenant_agent_settings(
         tenant_id, is_admin=True, service_client_factory=service_client_factory
     )
-    new_enabled = bool(enabled) if enabled is not None else bool(current["enabled"])
+    new_enabled = _coerce_bool(enabled) if enabled is not None else bool(current["enabled"])
     new_attempts = (
         int(max_review_attempts) if max_review_attempts is not None else int(current["max_review_attempts"])
     )
