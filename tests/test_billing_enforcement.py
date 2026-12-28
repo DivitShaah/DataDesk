@@ -1348,6 +1348,83 @@ class Milestone2BillingTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "billing_unavailable")
         self.assertEqual(ctx.exception.status_code, 503)
 
+    def test_is_tenant_byok_active_checks_scope_and_billing_mode(self):
+        from services.ai_gateway import is_tenant_byok_active
+
+        # Solo scope must not hit tenant BYOK even if tenant_id is present
+        tok_solo = set_ai_request_context(tenant_id="t-1", workspace_scope="solo")
+        try:
+            with patch("services.ai_key_service.get_decrypted_tenant_ai_key") as m_key:
+                self.assertFalse(is_tenant_byok_active())
+                m_key.assert_not_called()
+        finally:
+            reset_ai_request_context(tok_solo)
+
+        # Tenant scope with key present but billing_mode != 'own_key' -> False
+        tok_tenant = set_ai_request_context(tenant_id="t-1", workspace_scope="tenant")
+        try:
+            with patch(
+                "services.ai_key_service.get_decrypted_tenant_ai_key",
+                return_value={"api_key": "sk-test-12345678", "provider": "openai"},
+            ), patch(
+                "services.ai_gateway.get_platform_limits",
+                return_value={"default_tenant_free_quota": 50},
+            ), patch(
+                "services.ai_gateway.get_or_init_tenant_billing",
+                return_value={"billing_mode": "credits"},
+            ):
+                self.assertFalse(is_tenant_byok_active())
+            with patch(
+                "services.ai_key_service.get_decrypted_tenant_ai_key",
+                return_value={"api_key": "sk-test-12345678", "provider": "openai"},
+            ), patch(
+                "services.ai_gateway.get_platform_limits",
+                return_value={"default_tenant_free_quota": 50},
+            ), patch(
+                "services.ai_gateway.get_or_init_tenant_billing",
+                return_value={"billing_mode": "own_key"},
+            ):
+                self.assertTrue(is_tenant_byok_active())
+        finally:
+            reset_ai_request_context(tok_tenant)
+
+    def test_invoke_ai_chat_override_enforces_token_budget_and_tracks_usage(self):
+        tok = set_ai_request_context(
+            workspace_scope="solo",
+            token_budget=10,
+        )
+        try:
+            with patch("services.ai_gateway.get_platform_limits", return_value={"max_prompt_chars": 24000, "max_output_tokens": 1500}), patch(
+                "services.ai_gateway.sync_llm_env_from_secrets"
+            ), patch(
+                "services.ai_providers.OpenAICompatibleAdapter.chat_completion",
+                return_value=ProviderResponse('{"sql":"SELECT 1"}', 7, 5, "gpt-4o-mini", "openai"),
+            ):
+                out = invoke_ai_chat(
+                    "sys",
+                    "user",
+                    provider_override="openai",
+                    api_key_override="sk-override-12345678",
+                )
+                self.assertEqual(out, '{"sql":"SELECT 1"}')
+                # Next call must be blocked because tokens_used (12) >= token_budget (10)
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    invoke_ai_chat(
+                        "sys",
+                        "user",
+                        provider_override="openai",
+                        api_key_override="sk-override-12345678",
+                    )
+                self.assertEqual(ctx.exception.code, "agent_token_budget")
+                self.assertEqual(ctx.exception.status_code, 429)
+        finally:
+            reset_ai_request_context(tok)
+
+    def test_reconcile_tenant_credit_balance_defaults_fail_closed(self):
+        svc = _FakeBillingServiceClient()
+        with self.assertRaises(BillingAccessError):
+            reconcile_tenant_credit_balance("t-1", service_client_factory=lambda: svc)
+
 
 if __name__ == "__main__":
     unittest.main()

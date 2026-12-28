@@ -852,5 +852,22 @@ class Migration005SecurityInspectionTests(unittest.TestCase):
         self.assertIn("p_tenant_id IS NULL", mig)
 
 
+class LowBillingSecurityRegressionTests(unittest.TestCase):
+    def test_encrypt_ai_api_key_rejects_key_version_zero(self):
+        k1 = Fernet.generate_key().decode()
+        with patch.dict(os.environ, {"AI_KEY_MASTER_KEY": k1}, clear=False):
+            with self.assertRaises(AIKeyCryptoError):
+                encrypt_ai_api_key("sk-test-12345678", key_version=0)
+
+    def test_validate_https_url_rejects_empty_and_invalid_port(self):
+        from services.ai_providers import _validate_and_resolve_https_url
+
+        for bad_url in ("", "   ", "https://api.example.com:notaport/v1", "https://api.example.com:99999/v1"):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(ProviderCallError) as ctx:
+                    _validate_and_resolve_https_url(bad_url)
+                self.assertEqual(ctx.exception.category, "bad_request")
+
+
 if __name__ == "__main__":
     unittest.main()

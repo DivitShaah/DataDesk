@@ -223,14 +223,24 @@ def reset_ai_tenant_context(token: contextvars.Token[dict[str, Any] | None]) -> 
 
 
 def is_tenant_byok_active() -> bool:
-    """Return True when the current request context has a tenant BYOK key available."""
+    """Return True when the current request context has a tenant BYOK key active."""
     req_ctx = _AI_REQUEST_CTX.get()
-    tid = (req_ctx or {}).get("tenant_id") or ""
+    if not req_ctx or req_ctx.get("workspace_scope") == "solo":
+        return False
+    tid = req_ctx.get("tenant_id") or ""
     if not tid:
         return False
     from services.ai_key_service import get_decrypted_tenant_ai_key
 
-    return bool(get_decrypted_tenant_ai_key(tid))
+    byok = get_decrypted_tenant_ai_key(tid)
+    if not (byok and byok.get("api_key") and byok.get("provider")):
+        return False
+    limits = get_platform_limits()
+    billing_row = get_or_init_tenant_billing(
+        tid,
+        default_free_quota=int(limits.get("default_tenant_free_quota") or 50),
+    )
+    return billing_row is None or billing_row.get("billing_mode") == "own_key"
 
 
 def is_gemini_fallback_enabled() -> bool:
@@ -505,6 +515,15 @@ def invoke_ai_chat(
         system_prompt, user_prompt, max_output_tokens, limits
     )
 
+    req_ctx = _AI_REQUEST_CTX.get()
+    if req_ctx is not None and req_ctx.get("token_budget") is not None:
+        if int(req_ctx.get("tokens_used") or 0) >= int(req_ctx["token_budget"]):
+            raise BillingBlockedError(
+                "agent_token_budget",
+                "Question token budget reached.",
+                status_code=429,
+            )
+
     if api_key_override and provider_override:
         adapter = get_provider_adapter(provider_override)
         resp = adapter.chat_completion(
@@ -519,16 +538,14 @@ def invoke_ai_chat(
             request_id=request_id,
             base_url=base_url_override,
         )
+        if req_ctx is not None:
+            req_ctx["tokens_used"] = (
+                int(req_ctx.get("tokens_used") or 0)
+                + int(resp.input_tokens or 0)
+                + int(resp.output_tokens or 0)
+            )
         return resp.text
 
-    req_ctx = _AI_REQUEST_CTX.get()
-    if req_ctx is not None and req_ctx.get("token_budget") is not None:
-        if int(req_ctx.get("tokens_used") or 0) >= int(req_ctx["token_budget"]):
-            raise BillingBlockedError(
-                "agent_token_budget",
-                "Question token budget reached.",
-                status_code=429,
-            )
     effective_tenant_id = tenant_id if tenant_id is not None else ((req_ctx or {}).get("tenant_id") or "")
     effective_user_id = ((req_ctx or {}).get("user_id") or "") or None
     workspace_scope = (req_ctx or {}).get("workspace_scope") or ("tenant" if effective_tenant_id else "platform")

@@ -66,7 +66,7 @@ def encrypt_ai_api_key(plaintext: str, *, key_version: int | None = None) -> tup
     cleaned = (plaintext or "").strip()
     if len(cleaned) < 8:
         raise ValueError("API key is too short to be valid.")
-    ver = key_version or get_active_key_version()
+    ver = get_active_key_version() if key_version is None else key_version
     fernet = _load_master_fernet(ver)
     token = fernet.encrypt(cleaned.encode("utf-8")).decode("utf-8")
     last4 = cleaned[-4:]

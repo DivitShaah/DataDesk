@@ -1154,7 +1154,7 @@ def update_tenant_billing_settings(
 def reconcile_tenant_credit_balance(
     tenant_id: str,
     *,
-    is_admin: bool = True,
+    is_admin: bool = False,
     can_manage_billing: bool = False,
     service_client_factory=None,
 ) -> dict[str, Any]:

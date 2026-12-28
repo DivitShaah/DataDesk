@@ -76,7 +76,10 @@ def _validate_and_resolve_https_url(base_url: str) -> tuple[str, list[str]]:
     """Validate an HTTPS URL and resolve its public IPv4/IPv6 addresses once."""
     cleaned = (base_url or "").strip().rstrip("/")
     if not cleaned:
-        return "", []
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider endpoint URL is required.",
+        )
     parsed = urlparse(cleaned)
     if parsed.scheme != "https" or not parsed.netloc or not parsed.hostname:
         raise ProviderCallError(
@@ -110,7 +113,13 @@ def _validate_and_resolve_https_url(base_url: str) -> tuple[str, list[str]]:
     except ValueError:
         pass
 
-    port = parsed.port or 443
+    try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider endpoint contains an invalid port.",
+        ) from exc
     try:
         addr_info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
