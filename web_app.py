@@ -1433,7 +1433,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
                 workspace_type="customer_postgres",
                 status=log_status,
                 question=question,
-                generated_sql=serialized.get("sql", ""),
+                generated_sql=_joined_result_sql(serialized),
                 row_count=total_rows,
                 error_code=log_status if log_status != "ok" else "",
                 user_id=user.user_id,
@@ -1667,7 +1667,7 @@ async def api_datasets_query(request: Request) -> JSONResponse:
                 workspace_type="customer_postgres",
                 status=log_status,
                 question=question,
-                generated_sql=serialized.get("sql", ""),
+                generated_sql=_joined_result_sql(serialized),
                 row_count=total_rows,
                 error_code=log_status if log_status != "ok" else "",
                 user_id=user.user_id,
@@ -1703,7 +1703,9 @@ async def api_tenant_create(request: Request) -> JSONResponse:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         ctx = create_tenant_with_admin(
             user_id=user.user_id,
@@ -1728,7 +1730,9 @@ async def api_tenant_join(request: Request) -> JSONResponse:
         user = _require_verified_user(request)
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         ctx = join_tenant_with_invite(
             user_id=user.user_id,
@@ -1784,7 +1788,9 @@ async def api_tenant_role_create(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         role = create_tenant_role(
             tenant_id=ctx.tenant_id,
@@ -1808,7 +1814,9 @@ async def api_tenant_role_update(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         role = update_tenant_role(
             tenant_id=ctx.tenant_id,
@@ -1853,7 +1861,9 @@ async def api_tenant_permission_set(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         row = set_role_source_permission(
             tenant_id=ctx.tenant_id,
@@ -1881,7 +1891,9 @@ async def api_tenant_invite_create(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         inv = create_tenant_invite(
             tenant_id=ctx.tenant_id,
@@ -1905,7 +1917,9 @@ async def api_tenant_member_provision(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         member = provision_company_member(
             tenant_id=ctx.tenant_id,
@@ -1931,7 +1945,9 @@ async def api_tenant_member_role(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         update_member_role(
             tenant_id=ctx.tenant_id,
@@ -1955,7 +1971,9 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=401)
     except TenantAccessError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         toggle_member_active(
             tenant_id=ctx.tenant_id,
@@ -2057,7 +2075,9 @@ async def api_tenant_billing_update(request: Request) -> JSONResponse:
         update_tenant_billing_settings,
     )
 
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         limit_arg = body["monthly_spend_limit_minor"] if "monthly_spend_limit_minor" in body else ...
         summary = update_tenant_billing_settings(
@@ -2151,7 +2171,9 @@ async def api_tenant_ai_key_set(request: Request) -> JSONResponse:
         set_user_ai_key,
     )
 
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         if ctx is not None:
             status = set_tenant_ai_key(
@@ -2253,8 +2275,10 @@ async def api_admin_user_active(request: Request) -> JSONResponse:
         return limited
     access_token, refresh_token = _extract_bearer_tokens(request)
     target_id = request.path_params["user_id"]
-    body = await request.json()
-    if not isinstance(body, dict) or "is_active" not in body or not isinstance(body["is_active"], bool):
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    if "is_active" not in body or not isinstance(body["is_active"], bool):
         return JSONResponse({"error": "is_active must be an explicit boolean."}, status_code=400)
     try:
         admin_set_user_active(access_token, target_id, body["is_active"], refresh_token=refresh_token)
@@ -2273,7 +2297,9 @@ async def api_admin_user_role(request: Request) -> JSONResponse:
         return limited
     access_token, refresh_token = _extract_bearer_tokens(request)
     target_id = request.path_params["user_id"]
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     try:
         admin_set_user_role(access_token, target_id, str(body.get("role") or ""), refresh_token=refresh_token)
         return JSONResponse({"status": "ok"})

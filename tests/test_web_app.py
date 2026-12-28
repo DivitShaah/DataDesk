@@ -1165,6 +1165,173 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse(any("new-tok" in c for c in logout_cookies), logout_cookies)
         self.assertTrue(any(c.startswith('nl2sql_access_token="";') or c.startswith("nl2sql_access_token=;") for c in logout_cookies), logout_cookies)
 
+    def test_multi_query_logs_joined_sql_for_connections_and_datasets(self):
+        from types import SimpleNamespace
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="u-mq",
+            email="mq@example.com",
+            full_name="Multi Query",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        ctx = TenantContext(
+            tenant_id="t-mq",
+            tenant_name="MQ Corp",
+            tenant_slug="mq-corp",
+            role_id="r-admin",
+            role_name="Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+        summary = SimpleNamespace(
+            id="conn-mq",
+            provider="postgres",
+            host="db.example.com",
+            port=5432,
+            dbname="sales",
+            db_user="ro",
+            sslmode="require",
+            selected_tables=["orders"],
+            cached_schema={"orders": [{"column": "id", "type": "int"}]},
+        )
+        multi_outcome = {
+            "status": "ok",
+            "results": [
+                {"question": "q1", "status": "ok", "sql": "SELECT 1 AS a", "df": None},
+                {"question": "q2", "status": "ok", "sql": "SELECT 2 AS b", "df": None},
+            ],
+        }
+        expected_sql = "SELECT 1 AS a\n\nSELECT 2 AS b"
+
+        with (
+            patch.object(web_app, "_require_verified_user", return_value=user),
+            patch.object(web_app, "_resolve_tenant_ctx", return_value=ctx),
+            patch.object(web_app, "_rate_limit_response", return_value=None),
+            patch("web_app.get_owned_connection_context", return_value=(summary, None, "secret", {})),
+            patch("services.sql_agent.get_tenant_agent_settings", return_value={"enabled": False}),
+            patch("web_app.process_intelligent_question", return_value=multi_outcome),
+            patch("web_app.record_query_log") as mock_log,
+            patch("web_app.write_audit_log"),
+        ):
+            res_conn = _run(
+                web_app.api_connections_query(
+                    _make_request(
+                        "POST",
+                        "/api/connections/conn-mq/query",
+                        path_params={"conn_id": "conn-mq"},
+                        json_body={"question": "q1 and q2"},
+                    )
+                )
+            )
+            self.assertEqual(res_conn.status_code, 200)
+            self.assertIsNotNone(res_conn.background)
+            res_conn.background.func(*res_conn.background.args, **res_conn.background.kwargs)
+        self.assertEqual(mock_log.call_args.kwargs.get("generated_sql"), expected_sql)
+
+        with (
+            patch.object(web_app, "_require_verified_user", return_value=user),
+            patch.object(web_app, "_resolve_tenant_ctx", return_value=ctx),
+            patch.object(web_app, "_rate_limit_response", return_value=None),
+            patch("web_app.get_owned_dataset_context", return_value=(None, "schema", {"orders"})),
+            patch("services.sql_agent.get_tenant_agent_settings", return_value={"enabled": False}),
+            patch("web_app.process_intelligent_question", return_value=multi_outcome),
+            patch("web_app.record_query_log") as mock_ds_log,
+            patch("web_app.write_audit_log"),
+        ):
+            res_ds = _run(
+                web_app.api_datasets_query(
+                    _make_request(
+                        "POST",
+                        "/api/datasets/ds-mq/query",
+                        path_params={"dataset_id": "ds-mq"},
+                        json_body={"question": "q1 and q2"},
+                    )
+                )
+            )
+            self.assertEqual(res_ds.status_code, 200)
+            self.assertIsNotNone(res_ds.background)
+            res_ds.background.func(*res_ds.background.args, **res_ds.background.kwargs)
+        self.assertEqual(mock_ds_log.call_args.kwargs.get("generated_sql"), expected_sql)
+
+    def test_tenant_and_admin_endpoints_return_400_on_malformed_or_non_dict_json(self):
+        from services.tenant_service import TenantContext
+
+        def _raw_req(path: str, raw: bytes, path_params: dict[str, str] | None = None) -> Request:
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": raw, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            return Request(
+                {
+                    "type": "http",
+                    "method": "POST",
+                    "path": path,
+                    "headers": [],
+                    "path_params": path_params or {},
+                    "client": ("127.0.0.1", 1),
+                },
+                receive=receive,
+            )
+
+        user = AuthenticatedUser(
+            user_id="u-adm",
+            email="adm@example.com",
+            full_name="Admin User",
+            role="admin",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        ctx = TenantContext(
+            tenant_id="t-adm",
+            tenant_name="Admin Corp",
+            tenant_slug="admin-corp",
+            role_id="r-admin",
+            role_name="Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+        handlers = [
+            (web_app.api_tenant_create, "/api/tenant/create", {}),
+            (web_app.api_tenant_join, "/api/tenant/join", {}),
+            (web_app.api_tenant_role_create, "/api/tenant/roles", {}),
+            (web_app.api_tenant_role_update, "/api/tenant/roles/r-1", {"role_id": "r-1"}),
+            (web_app.api_tenant_permission_set, "/api/tenant/permissions", {}),
+            (web_app.api_tenant_invite_create, "/api/tenant/invites", {}),
+            (web_app.api_tenant_member_provision, "/api/tenant/members/provision", {}),
+            (web_app.api_tenant_member_role, "/api/tenant/members/u-2/role", {"user_id": "u-2"}),
+            (web_app.api_tenant_member_active, "/api/tenant/members/u-2/active", {"user_id": "u-2"}),
+            (web_app.api_tenant_billing_update, "/api/tenant/billing", {}),
+            (web_app.api_tenant_ai_key_set, "/api/tenant/ai-key", {}),
+            (web_app.api_admin_user_active, "/api/admin/users/u-2/active", {"user_id": "u-2"}),
+            (web_app.api_admin_user_role, "/api/admin/users/u-2/role", {"user_id": "u-2"}),
+        ]
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=ctx),
+        ):
+            for handler, path, params in handlers:
+                for raw in (b"{bad-json", b'["not","an","object"]'):
+                    with self.subTest(path=path, raw=raw):
+                        res = _run(handler(_raw_req(path, raw, path_params=params)))
+                        self.assertEqual(res.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
