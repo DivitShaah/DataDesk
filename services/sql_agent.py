@@ -214,11 +214,17 @@ def analyze_sql_structure(
     sql: str,
     allowed_tables: frozenset[str] | set[str],
     *,
+    allowed_functions: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
 ) -> dict[str, Any]:
     """Tool: inspect SQL AST structure using SQLGlot."""
     try:
-        parse_read_only_select(sql, allowed_tables=allowed_tables, dialect=dialect)
+        parse_read_only_select(
+            sql,
+            allowed_tables=allowed_tables,
+            allowed_functions=allowed_functions,
+            dialect=dialect,
+        )
         parsed = sqlglot.parse_one(sql, read=dialect)
     except Exception as exc:
         return {"valid": False, "error": str(exc)}
@@ -242,18 +248,47 @@ def analyze_sql_structure(
     }
 
 
+def _has_explain_or_analyze_keyword(sql: str, dialect: str) -> bool:
+    """Detect unquoted EXPLAIN/ANALYZE tokens without matching literals or quoted identifiers."""
+    text = sql or ""
+    try:
+        tokens = sqlglot.tokenize(text, read=dialect)
+    except Exception:
+        stripped = re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`", " ", text)
+        return bool(re.search(r"\bEXPLAIN\b|\bANALYZE\b", stripped, re.IGNORECASE))
+    ignored = {
+        sqlglot.TokenType.STRING,
+        sqlglot.TokenType.IDENTIFIER,
+        sqlglot.TokenType.NATIONAL_STRING,
+        sqlglot.TokenType.BYTE_STRING,
+        sqlglot.TokenType.RAW_STRING,
+    }
+    for tok in tokens:
+        if tok.token_type in ignored:
+            continue
+        if tok.text.upper() in ("EXPLAIN", "ANALYZE"):
+            return True
+    return False
+
+
 def explain_query(
     sql: str,
     engine_factory: Callable[[], Any] | None,
     allowed_tables: frozenset[str] | set[str],
     *,
+    allowed_functions: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
 ) -> dict[str, Any]:
     """Tool: run read-only EXPLAIN (never EXPLAIN ANALYZE) and return plan text only."""
-    if re.search(r"\bEXPLAIN\b|\bANALYZE\b", sql or "", re.IGNORECASE):
+    if _has_explain_or_analyze_keyword(sql, dialect):
         return {"ok": False, "error": "EXPLAIN/ANALYZE keywords are not allowed in query text."}
     try:
-        parse_read_only_select(sql, allowed_tables=allowed_tables, dialect=dialect)
+        parse_read_only_select(
+            sql,
+            allowed_tables=allowed_tables,
+            allowed_functions=allowed_functions,
+            dialect=dialect,
+        )
     except SQLValidationError as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -407,7 +442,12 @@ def run_sql_agent_verification(
     current_explanation = initial_explanation
 
     # Tool 1: analyze_sql_structure
-    structure = analyze_sql_structure(current_sql, allowed_tables, dialect=sql_dialect)
+    structure = analyze_sql_structure(
+        current_sql,
+        allowed_tables,
+        allowed_functions=allowed_functions,
+        dialect=sql_dialect,
+    )
     tool_calls += 1
 
     if not needs_agent_verification(question, structure) or max_attempts == 0:
@@ -436,7 +476,13 @@ def run_sql_agent_verification(
 
     explain_info: dict[str, Any] | None = None
     if structure.get("valid") and tool_calls < max_tools and sql_dialect == "postgres":
-        explain_info = explain_query(current_sql, engine_factory, allowed_tables, dialect=sql_dialect)
+        explain_info = explain_query(
+            current_sql,
+            engine_factory,
+            allowed_tables,
+            allowed_functions=allowed_functions,
+            dialect=sql_dialect,
+        )
         tool_calls += 1
 
     steps.append("Checking SQL")
@@ -516,7 +562,12 @@ def run_sql_agent_verification(
                 pass
 
         if tool_calls < max_tools:
-            structure = analyze_sql_structure(current_sql, allowed_tables, dialect=sql_dialect)
+            structure = analyze_sql_structure(
+                current_sql,
+                allowed_tables,
+                allowed_functions=allowed_functions,
+                dialect=sql_dialect,
+            )
             tool_calls += 1
 
     # Final mandatory deterministic SQLGlot validation

@@ -241,6 +241,135 @@ class QueryServiceTests(unittest.TestCase):
         finally:
             reset_ai_request_context(tok)
 
+    def test_retry_reraises_billing_blocked_error(self):
+        from services.billing_service import BillingBlockedError
+        from services.query_service import process_intelligent_question
+
+        plan = {
+            "mode": "queries",
+            "language": "en",
+            "items": [
+                {"sub_question": "q", "sql": "SELECT bad_col FROM departments", "explanation": "e"},
+            ],
+        }
+        with patch("services.query_service.generate_ai_plan", return_value=plan), patch(
+            "services.query_service.retry_sql_for_error",
+            side_effect=BillingBlockedError("credits_exhausted", "No credits", status_code=402),
+        ):
+            with self.assertLogs("root", level="ERROR"):
+                with self.assertRaises(BillingBlockedError):
+                    process_intelligent_question(
+                        "q",
+                        self.engine_factory,
+                        schema_text="Table departments (id, name)",
+                        allowed_tables=frozenset({"departments"}),
+                        executor_fn=Mock(side_effect=RuntimeError('column "bad_col" does not exist')),
+                    )
+
+    def test_agent_rewrite_and_retry_clear_stale_params(self):
+        from services.query_service import process_intelligent_question
+
+        df = pd.DataFrame({"id": [1]})
+        seen_params: list[object] = []
+
+        def _capture_exec(_e, _s, p, max_rows=10):
+            seen_params.append(p)
+            return df
+
+        plan = {
+            "mode": "queries",
+            "language": "en",
+            "items": [
+                {
+                    "sub_question": "q",
+                    "sql": "SELECT id FROM departments WHERE name = :dept",
+                    "explanation": "e",
+                    "params": {"dept": "Sales"},
+                }
+            ],
+        }
+        agent_res = {
+            "status": "repaired",
+            "verdict": "incorrect",
+            "sql": "SELECT id FROM departments LIMIT 5",
+            "explanation": "rewritten",
+            "steps": ["Checking SQL"],
+            "attempts": 1,
+            "tool_calls": 1,
+            "duration_ms": 5,
+        }
+        with patch("services.query_service.generate_ai_plan", return_value=plan), patch(
+            "services.sql_agent.run_sql_agent_verification", return_value=agent_res
+        ):
+            out = process_intelligent_question(
+                "q",
+                self.engine_factory,
+                schema_text="Table departments (id, name)",
+                allowed_tables=frozenset({"departments"}),
+                executor_fn=_capture_exec,
+                agent_config={"enabled": True},
+            )
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(seen_params, [None])
+
+        retry_seen_params: list[object] = []
+
+        def _fail_then_ok(_e, _s, p, max_rows=10):
+            retry_seen_params.append(p)
+            if len(retry_seen_params) == 1:
+                raise RuntimeError('column "bad_col" does not exist')
+            return df
+
+        retry_plan = {
+            "mode": "queries",
+            "language": "en",
+            "items": [
+                {
+                    "sub_question": "q",
+                    "sql": "SELECT bad_col FROM departments WHERE name = :dept",
+                    "explanation": "e",
+                    "params": {"dept": "Sales"},
+                }
+            ],
+        }
+        with patch("services.query_service.generate_ai_plan", return_value=retry_plan), patch(
+            "services.query_service.retry_sql_for_error",
+            return_value={"sql": "SELECT id FROM departments LIMIT 5", "explanation": "fixed"},
+        ):
+            with self.assertLogs("root", level="ERROR"):
+                out2 = process_intelligent_question(
+                    "q",
+                    self.engine_factory,
+                    schema_text="Table departments (id, name)",
+                    allowed_tables=frozenset({"departments"}),
+                    executor_fn=_fail_then_ok,
+                )
+        self.assertEqual(out2["status"], "ok")
+        self.assertEqual(retry_seen_params, [{"dept": "Sales"}, None])
+
+    def test_multi_query_overall_status_prioritizes_blocked_when_no_ok(self):
+        from services.query_service import process_intelligent_question
+
+        plan = {
+            "mode": "queries",
+            "language": "en",
+            "items": [
+                {"sub_question": "q1", "sql": "SELECT id FROM departments", "explanation": "e1"},
+                {"sub_question": "q2", "sql": "DELETE FROM departments", "explanation": "e2"},
+            ],
+        }
+        with patch("services.query_service.generate_ai_plan", return_value=plan):
+            with self.assertLogs("root", level="ERROR"):
+                out = process_intelligent_question(
+                    "q1 and q2",
+                    self.engine_factory,
+                    schema_text="Table departments (id, name)",
+                    allowed_tables=frozenset({"departments"}),
+                    executor_fn=Mock(side_effect=RuntimeError("db error")),
+                )
+        self.assertEqual(out["status"], "blocked")
+        self.assertEqual([r["status"] for r in out["results"]], ["sql_error", "blocked"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -290,6 +290,58 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
                 "t-1", user_id="u-a", is_admin=True, enabled="maybe", service_client_factory=lambda: svc
             )
 
+    def test_agent_tools_and_verification_forward_allowed_functions(self):
+        allowed_fns = frozenset({"sum"})
+        bad_fn_sql = "SELECT custom_fn(amount) FROM sales"
+
+        struct = analyze_sql_structure(bad_fn_sql, self.sales_tables, allowed_functions=allowed_fns)
+        self.assertFalse(struct["valid"])
+
+        exp_res = explain_query(bad_fn_sql, None, self.sales_tables, allowed_functions=allowed_fns)
+        self.assertFalse(exp_res["ok"])
+
+        with patch(
+            "services.sql_agent.analyze_sql_structure",
+            wraps=analyze_sql_structure,
+        ) as m_struct, patch(
+            "services.sql_agent.explain_query",
+            wraps=explain_query,
+        ) as m_explain, patch(
+            "services.sql_agent.invoke_ai_chat",
+            return_value=json.dumps({"verdict": "ok", "issue": ""}),
+        ):
+            res = run_sql_agent_verification(
+                question="Total sales sum",
+                initial_sql="SELECT SUM(amount) AS total FROM sales",
+                initial_explanation="Sums sales.",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                allowed_functions=allowed_fns,
+                dialect="PostgreSQL",
+                agent_config={"enabled": True},
+            )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(m_struct.call_args.kwargs["allowed_functions"], allowed_fns)
+        self.assertEqual(m_explain.call_args.kwargs["allowed_functions"], allowed_fns)
+
+    def test_explain_query_ignores_explain_analyze_in_literals_and_quoted_identifiers(self):
+        lit_res = explain_query(
+            "SELECT 'EXPLAIN ANALYZE' AS note FROM sales",
+            None,
+            self.sales_tables,
+        )
+        self.assertTrue(lit_res["ok"], msg=lit_res)
+
+        ident_res = explain_query(
+            'SELECT "explain", "analyze" FROM sales',
+            None,
+            self.sales_tables,
+        )
+        self.assertTrue(ident_res["ok"], msg=ident_res)
+
+        self.assertFalse(explain_query("EXPLAIN SELECT id FROM sales", None, self.sales_tables)["ok"])
+        self.assertFalse(explain_query("SELECT * FROM sales ANALYZE", None, self.sales_tables)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

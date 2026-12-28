@@ -167,7 +167,7 @@ def process_intelligent_question(
         sub_q = str(item.get("sub_question") or question)
         current_sql = str(item.get("sql") or "")
         current_explanation = str(item.get("explanation") or "")
-        params = dict(item.get("params") or {})
+        params: dict[str, object] | None = dict(item.get("params") or {})
         retries_used = 0
         final_status = "sql_error"
         df: pd.DataFrame | None = None
@@ -217,7 +217,11 @@ def process_intelligent_question(
                     "options": list(agent_res.get("options") or []),
                     "agent_steps": collected_agent_steps,
                 }
-            current_sql = str(agent_res.get("sql") or current_sql)
+            new_sql = str(agent_res.get("sql") or current_sql)
+            if new_sql != current_sql:
+                current_sql = new_sql
+                # Avoid passing stale bound params from the initial SQL to a rewritten query.
+                params = None
             current_explanation = str(agent_res.get("explanation") or current_explanation)
 
         for attempt in range(MAX_SQL_RETRIES + 1):
@@ -267,9 +271,15 @@ def process_intelligent_question(
                         )
                         current_sql = str(repaired["sql"])
                         current_explanation = str(repaired["explanation"])
+                        # Avoid passing stale bound params from the previous SQL to a rewritten query.
+                        params = None
                         retries_used += 1
                         continue
-                    except Exception:
+                    except Exception as retry_exc:
+                        from services.billing_service import BillingBlockedError
+
+                        if isinstance(retry_exc, BillingBlockedError):
+                            raise
                         logging.exception("Bounded SQL retry failed.")
                 final_status = "sql_error"
                 break
@@ -312,7 +322,15 @@ def process_intelligent_question(
     overall_status = (
         "ok"
         if ok_count == len(results)
-        else ("partial" if ok_count > 0 else results[0]["status"])
+        else (
+            "partial"
+            if ok_count > 0
+            else (
+                "blocked"
+                if any(r["status"] == "blocked" for r in results)
+                else results[0]["status"]
+            )
+        )
     )
     return {
         "status": overall_status,
