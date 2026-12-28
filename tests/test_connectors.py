@@ -234,8 +234,7 @@ class ConnectorsTests(unittest.TestCase):
                 return False
 
         # ClickHouse
-        with patch("services.connectors.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
-             patch("urllib.request.urlopen", return_value=_FakeHTTP({"meta": [{"name": "c"}], "data": [{"c": 1}]})):
+        with patch("services.connectors._pinned_http_post_json", return_value={"meta": [{"name": "c"}], "data": [{"c": 1}]}):
             df_ch = execute_connector_readonly_query(
                 provider="clickhouse", host="ch.example.com", port=8443, dbname="default",
                 db_user="default", password="p", sslmode="require", extra={},
@@ -244,8 +243,7 @@ class ConnectorsTests(unittest.TestCase):
             self.assertEqual(list(df_ch.columns), ["c"])
 
         # Turso
-        with patch("services.connectors.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
-             patch("urllib.request.urlopen", return_value=_FakeHTTP({"results": [{"response": {"result": {"cols": [{"name": "id"}], "rows": [[{"value": 7}]]}}}]})):
+        with patch("services.connectors._pinned_http_post_json", return_value={"results": [{"response": {"result": {"cols": [{"name": "id"}], "rows": [[{"value": 7}]]}}}]}):
             df_tu = execute_connector_readonly_query(
                 provider="turso", host="libsql://db.turso.io", port=443, dbname="db",
                 db_user="-", password="tok", sslmode="require", extra={},
@@ -263,8 +261,7 @@ class ConnectorsTests(unittest.TestCase):
             self.assertEqual(df_d1.iloc[0]["id"], 9)
 
         # Databricks
-        with patch("services.connectors.validate_remote_host_ssrf", return_value=["1.1.1.1"]), \
-             patch("urllib.request.urlopen", return_value=_FakeHTTP({"manifest": {"schema": {"columns": [{"name": "x"}]}}, "result": {"data_array": [[42]]}})):
+        with patch("services.connectors._pinned_http_post_json", return_value={"manifest": {"schema": {"columns": [{"name": "x"}]}}, "result": {"data_array": [[42]]}}):
             df_dbx = execute_connector_readonly_query(
                 provider="databricks", host="adb.azuredatabricks.net", port=443, dbname="main",
                 db_user="-", password="dapi", sslmode="require", extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "default"},
@@ -463,16 +460,7 @@ class ConnectorsTests(unittest.TestCase):
         from services.connection_service import ConnectionServiceError, save_user_connection
         from services.connectors import _databricks_query
 
-        class _FailDBX:
-            def read(self) -> bytes:
-                return json.dumps({"status": {"state": "FAILED", "error": {"message": "SCHEMA_NOT_FOUND"}}}).encode("utf-8")
-            def __enter__(self):
-                return self
-            def __exit__(self, *_a):
-                return False
-
-        with patch("services.connectors._ssrf_check_host"), \
-             patch("urllib.request.urlopen", return_value=_FailDBX()):
+        with patch("services.connectors._pinned_http_post_json", return_value={"status": {"state": "FAILED", "error": {"message": "SCHEMA_NOT_FOUND"}}}):
             with self.assertRaises(ValueError) as ctx:
                 _databricks_query("dbc.cloud.databricks.com", "/sql/1.0/warehouses/wh1", "tok", "dev", "bad", "SELECT 1")
             self.assertIn("SCHEMA_NOT_FOUND", str(ctx.exception))
@@ -507,6 +495,117 @@ class ConnectorsTests(unittest.TestCase):
                     service_client_factory=lambda: fake_svc,
                 )
             self.assertIn("not permitted", str(cerr.exception))
+
+    def test_pinned_http_post_pins_ip_and_blocks_redirects(self) -> None:
+        from unittest.mock import MagicMock
+        from services.connectors import ConnectorError, _pinned_http_post_json
+
+        fake_resp = MagicMock()
+        fake_resp.status = 302
+        fake_conn = MagicMock()
+        fake_conn.getresponse.return_value = fake_resp
+
+        with patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]) as mock_ssrf, \
+             patch("services.ai_providers._PinnedHTTPSConnection", return_value=fake_conn) as mock_https:
+            with self.assertRaisesRegex(ConnectorError, "redirects"):
+                _pinned_http_post_json(
+                    "https://db.example.com/v2/pipeline",
+                    body=b"{}",
+                    headers={"Content-Type": "application/json"},
+                )
+        mock_ssrf.assert_called_once_with("db.example.com")
+        self.assertEqual(mock_https.call_args.kwargs["pinned_ip"], "93.184.216.34")
+        fake_conn.close.assert_called_once()
+
+    def test_apply_max_rows_limit_preserves_smaller_limit(self) -> None:
+        from services.connectors import execute_connector_readonly_query
+
+        captured_sql: list[str] = []
+
+        def _capture_ch(*_a):
+            captured_sql.append(_a[-1])
+            return ["id"], [{"id": 1}]
+
+        with patch("services.connectors._clickhouse_query", side_effect=_capture_ch):
+            execute_connector_readonly_query(
+                provider="clickhouse", host="ch.example.com", port=8443, dbname="default",
+                db_user="default", password="p", sslmode="require", extra={},
+                sql="SELECT id FROM orders LIMIT 5", allowed_tables=frozenset({"orders"}), max_rows=1000,
+            )
+            execute_connector_readonly_query(
+                provider="clickhouse", host="ch.example.com", port=8443, dbname="default",
+                db_user="default", password="p", sslmode="require", extra={},
+                sql="SELECT id FROM orders LIMIT 2500", allowed_tables=frozenset({"orders"}), max_rows=1000,
+            )
+            execute_connector_readonly_query(
+                provider="clickhouse", host="ch.example.com", port=8443, dbname="default",
+                db_user="default", password="p", sslmode="require", extra={},
+                sql="SELECT id FROM orders", allowed_tables=frozenset({"orders"}), max_rows=50,
+            )
+        self.assertIn("LIMIT 5", captured_sql[0])
+        self.assertIn("LIMIT 1000", captured_sql[1])
+        self.assertIn("LIMIT 50", captured_sql[2])
+
+        # Also verify Oracle FETCH FIRST smaller limit is preserved.
+        from unittest.mock import MagicMock
+        fake_cur = MagicMock()
+        fake_cur.description = [("id",)]
+        fake_cur.fetchall.return_value = [(1,)]
+        fake_conn = MagicMock()
+        fake_conn.cursor.return_value = fake_cur
+        with patch("services.connectors._oracle_connect", return_value=fake_conn):
+            execute_connector_readonly_query(
+                provider="oracle", host="ora.example.com", port=1521, dbname="ORCL",
+                db_user="u", password="p", sslmode="require", extra={},
+                sql="SELECT id FROM orders FETCH FIRST 3 ROWS ONLY", allowed_tables=frozenset({"orders"}), max_rows=1000,
+            )
+        self.assertIn("FETCH FIRST 3 ROWS ONLY", fake_cur.execute.call_args[0][0])
+
+    def test_connector_query_errors_raise_connector_error(self) -> None:
+        from services.connectors import (
+            ConnectorError,
+            _bigquery_query,
+            _cloudflare_d1_query,
+            _databricks_query,
+            _turso_query,
+        )
+
+        class _FakeHTTP:
+            def __init__(self, payload: dict) -> None:
+                self._b = json.dumps(payload).encode("utf-8")
+            def read(self) -> bytes:
+                return self._b
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        # Turso results[0].type == "error"
+        with patch("services.connectors._pinned_http_post_json", return_value={"results": [{"type": "error", "error": {"message": "no such table"}}]}):
+            with self.assertRaisesRegex(ConnectorError, "no such table"):
+                _turso_query("libsql://db.turso.io", "tok", "SELECT * FROM missing")
+
+        # Cloudflare D1 success: false / errors
+        with patch("urllib.request.urlopen", return_value=_FakeHTTP({"success": False, "errors": [{"message": "D1 auth failed"}]})):
+            with self.assertRaisesRegex(ConnectorError, "D1 auth failed"):
+                _cloudflare_d1_query("acct", "db", "tok", "SELECT 1")
+
+        # Databricks PENDING/RUNNING timeout
+        for pending_state in ("PENDING", "RUNNING"):
+            with patch("services.connectors._pinned_http_post_json", return_value={"status": {"state": pending_state}}):
+                with self.assertRaisesRegex(ConnectorError, pending_state):
+                    _databricks_query("dbc.cloud.databricks.com", "/sql/1.0/warehouses/wh1", "tok", "dev", "default", "SELECT 1")
+
+        # BigQuery errors and jobComplete: false
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
+             patch("urllib.request.urlopen", return_value=_FakeHTTP({"errors": [{"message": "Table not found"}]})):
+            with self.assertRaisesRegex(ConnectorError, "Table not found"):
+                _bigquery_query("proj", "{}", "SELECT 1")
+
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"), \
+             patch("urllib.request.urlopen", return_value=_FakeHTTP({"jobComplete": False})):
+            with self.assertRaisesRegex(ConnectorError, "did not complete"):
+                _bigquery_query("proj", "{}", "SELECT 1")
 
 
 if __name__ == "__main__":

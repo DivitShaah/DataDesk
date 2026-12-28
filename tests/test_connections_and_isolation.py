@@ -271,6 +271,27 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
                 )
             mock_dispose.assert_called_once_with("tenant-t", connection_id=summary.id)
 
+            delete_user_connection(
+                user_id="admin-b",
+                user_email="admin-b@example.com",
+                connection_id=summary.id,
+                tenant_id="tenant-t",
+                service_client_factory=lambda: self.svc,
+            )
+
+        # Every tenant connection audit event must carry tenant_id.
+        audit_events = [(a["event_type"], a["status"], a.get("tenant_id")) for a in self.svc.audits]
+        self.assertEqual(
+            audit_events,
+            [
+                ("connection_added", "success", "tenant-t"),
+                ("connection_tested", "success", "tenant-t"),
+                ("connection_tested", "failure", "tenant-t"),
+                ("connection_updated", "success", "tenant-t"),
+                ("connection_deleted", "info", "tenant-t"),
+            ],
+        )
+
     def test_custom_postgres_pipeline_validates_against_selected_tables_only(self):
         schema_dict = {
             "invoices": [{"column": "id", "type": "integer", "nullable": "NO"}],

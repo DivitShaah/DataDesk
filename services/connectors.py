@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import logging
 import re
+import socket
 import ssl
 import time
 import urllib.error
@@ -641,20 +643,91 @@ def _oracle_connect(host: str, port: int, service_name: str, db_user: str, passw
     return oracledb.connect(user=db_user, password=password, dsn=dsn)
 
 
+class ConnectorError(ValueError):
+    """Sanitized error raised by remote database connectors."""
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection pinned to a pre-validated IP to prevent DNS rebinding."""
+
+    def __init__(self, original_host: str, *, pinned_ip: str, port: int = 80, timeout: float = 12.0) -> None:
+        super().__init__(original_host, port=port, timeout=timeout)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+
+
+def _pinned_http_post_json(
+    url: str,
+    *,
+    body: bytes,
+    headers: dict[str, str],
+    timeout: float = 12.0,
+) -> dict[str, Any]:
+    """POST JSON via a DNS-pinned public IP and reject all HTTP 3xx redirects."""
+    from services.ai_providers import _PinnedHTTPSConnection
+
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ConnectorError("Unsupported connector URL scheme.")
+    host = (parsed.hostname or "").strip()
+    if not host:
+        raise ConnectorError("Connector hostname is required.")
+    validated_ips = _ssrf_check_host(host)
+    if not validated_ips:
+        raise ConnectorError("Connector hostname resolved to no permitted addresses.")
+
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    req_headers = {"Host": parsed.netloc, **headers, "Connection": "close"}
+    ssl_ctx = ssl.create_default_context() if scheme == "https" else None
+
+    last_err: Exception | None = None
+    for pinned_ip in validated_ips:
+        if scheme == "https":
+            conn: http.client.HTTPConnection = _PinnedHTTPSConnection(
+                host,
+                pinned_ip=pinned_ip,
+                port=port,
+                timeout=timeout,
+                context=ssl_ctx,
+            )
+        else:
+            conn = _PinnedHTTPConnection(host, pinned_ip=pinned_ip, port=port, timeout=timeout)
+        try:
+            conn.request("POST", path, body=body, headers=req_headers)
+            resp = conn.getresponse()
+            status = int(resp.status)
+            if status in (301, 302, 303, 307, 308):
+                raise ConnectorError("HTTP redirects are not permitted on connector endpoints.")
+            raw = resp.read()
+            if status < 200 or status >= 300:
+                raise ConnectorError(f"Connector endpoint returned HTTP {status}.")
+            return json.loads(raw.decode("utf-8"))
+        except ConnectorError:
+            raise
+        except OSError as exc:
+            last_err = exc
+        finally:
+            conn.close()
+    raise ConnectorError("Could not reach connector endpoint.") from last_err
+
+
 def _clickhouse_query(host: str, port: int, dbname: str, db_user: str, password: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
-    _ssrf_check_host(host)
     scheme = "http" if int(port) in (80, 8123) else "https"
     qs = urllib.parse.urlencode({"database": dbname, "default_format": "JSON"})
     url = f"{scheme}://{_extract_hostname(host)}:{int(port)}/?{qs}"
     auth = base64.b64encode(f"{db_user}:{password}".encode("utf-8")).decode("ascii")
-    req = urllib.request.Request(
+    payload = _pinned_http_post_json(
         url,
-        data=sql.encode("utf-8"),
-        method="POST",
+        body=sql.encode("utf-8"),
         headers={"Authorization": f"Basic {auth}", "Content-Type": "text/plain"},
+        timeout=12,
     )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
     cols = [str(m["name"]) for m in payload.get("meta", [])]
     rows = list(payload.get("data", []))
     return cols, rows
@@ -663,18 +736,22 @@ def _clickhouse_query(host: str, port: int, dbname: str, db_user: str, password:
 def _turso_query(db_url: str, auth_token: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
     parsed = urllib.parse.urlparse((db_url or "").strip())
     host = parsed.hostname or ""
-    _ssrf_check_host(host)
+    if not host:
+        raise ConnectorError("Turso database URL hostname is required.")
     https_url = f"https://{host}/v2/pipeline"
     body = json.dumps({"requests": [{"type": "execute", "stmt": {"sql": sql}}, {"type": "close"}]}).encode("utf-8")
-    req = urllib.request.Request(
+    payload = _pinned_http_post_json(
         https_url,
-        data=body,
-        method="POST",
+        body=body,
         headers={"Authorization": f"Bearer {auth_token}", "Content-Type": "application/json"},
+        timeout=12,
     )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    res_item = ((payload.get("results") or [{}])[0].get("response") or {}).get("result") or {}
+    results = payload.get("results") or []
+    first = results[0] if results and isinstance(results[0], dict) else {}
+    if first.get("type") == "error":
+        err_msg = str(((first.get("error") or {}).get("message")) or "Turso query failed.")
+        raise ConnectorError(f"Turso query failed: {err_msg[:220]}")
+    res_item = ((first.get("response") or {}).get("result") or {})
     cols = [str(c.get("name") or "") for c in res_item.get("cols", [])]
     out_rows: list[dict[str, Any]] = []
     for raw_r in res_item.get("rows", []):
@@ -700,14 +777,20 @@ def _cloudflare_d1_query(account_id: str, db_id: str, api_token: str, sql: str) 
     )
     with urllib.request.urlopen(req, timeout=12) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
+    if payload.get("success") is False or payload.get("errors"):
+        errors = payload.get("errors") or []
+        first_err = errors[0] if errors and isinstance(errors[0], dict) else {}
+        err_msg = str(first_err.get("message") or "Cloudflare D1 query failed.")
+        raise ConnectorError(f"Cloudflare D1 query failed: {err_msg[:220]}")
     first = (payload.get("result") or [{}])[0]
+    if isinstance(first, dict) and first.get("success") is False:
+        raise ConnectorError("Cloudflare D1 query did not succeed.")
     rows = list(first.get("results") or [])
     cols = list(rows[0].keys()) if rows else []
     return cols, rows
 
 
 def _databricks_query(host: str, http_path: str, token: str, catalog: str, schema_name: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
-    _ssrf_check_host(host)
     clean_host = _extract_hostname(host)
     wh_id = (http_path or "").strip().rstrip("/").split("/")[-1]
     if not wh_id:
@@ -720,19 +803,19 @@ def _databricks_query(host: str, http_path: str, token: str, catalog: str, schem
         "schema": schema_name or "default",
         "wait_timeout": "20s",
     }
-    req = urllib.request.Request(
+    payload = _pinned_http_post_json(
         url,
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
+        body=json.dumps(body).encode("utf-8"),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        timeout=25,
     )
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
     st_obj = payload.get("status") or {}
     st_state = str(st_obj.get("state") or "").upper()
     if st_state in ("FAILED", "CANCELED", "CLOSED"):
         err_msg = str(((st_obj.get("error") or {}).get("message")) or f"Databricks statement {st_state.lower()}.")
-        raise ValueError(err_msg[:220])
+        raise ConnectorError(err_msg[:220])
+    if st_state in ("PENDING", "RUNNING"):
+        raise ConnectorError(f"Databricks statement timed out in {st_state} state.")
     manifest = payload.get("manifest") or {}
     cols = [str(c.get("name") or "") for c in (manifest.get("schema") or {}).get("columns", [])]
     data_array = (payload.get("result") or {}).get("data_array") or []
@@ -789,6 +872,13 @@ def _bigquery_query(project_id: str, sa_json_str: str, sql: str) -> tuple[list[s
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
+    if payload.get("errors"):
+        errors = payload.get("errors") or []
+        first_err = errors[0] if errors and isinstance(errors[0], dict) else {}
+        err_msg = str(first_err.get("message") or "BigQuery query failed.")
+        raise ConnectorError(f"BigQuery query failed: {err_msg[:220]}")
+    if payload.get("jobComplete") is False:
+        raise ConnectorError("BigQuery query did not complete before timeout.")
     fields = (payload.get("schema") or {}).get("fields", [])
     cols = [str(f.get("name") or "") for f in fields]
     out_rows: list[dict[str, Any]] = []
@@ -1072,6 +1162,24 @@ def discover_connector_schema(
     return schema
 
 
+def _apply_max_rows_limit(ast: Any, max_rows: int) -> Any:
+    """Apply max_rows only when there is no limit or the existing literal limit exceeds max_rows."""
+    cap = max(1, int(max_rows))
+    if not hasattr(ast, "limit"):
+        return ast
+    existing = getattr(ast, "args", {}).get("limit") if hasattr(ast, "args") else None
+    if existing is not None:
+        # sqlglot uses Limit.expression for LIMIT/TOP and Fetch.count for FETCH FIRST.
+        limit_node = existing.args.get("expression") or existing.args.get("count")
+        if limit_node is not None and getattr(limit_node, "is_number", False):
+            try:
+                if int(limit_node.this) <= cap:
+                    return ast
+            except (TypeError, ValueError):
+                pass
+    return ast.limit(cap)
+
+
 def execute_connector_readonly_query(
     *,
     provider: str,
@@ -1097,7 +1205,7 @@ def execute_connector_readonly_query(
         )
 
     ast = parse_read_only_select(sql, allowed_tables=allowed_tables, dialect=dialect)
-    limited_ast = ast.limit(int(max_rows)) if hasattr(ast, "limit") else ast
+    limited_ast = _apply_max_rows_limit(ast, int(max_rows))
     wrapped_sql = limited_ast.sql(dialect=dialect)
 
     if provider in ("mysql", "mariadb"):
