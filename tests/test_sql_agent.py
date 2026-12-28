@@ -342,6 +342,55 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
         self.assertFalse(explain_query("EXPLAIN SELECT id FROM sales", None, self.sales_tables)["ok"])
         self.assertFalse(explain_query("SELECT * FROM sales ANALYZE", None, self.sales_tables)["ok"])
 
+    def test_sanitize_db_error_redacts_all_uri_schemes_spaces_and_escaped_quotes(self):
+        from services.ai_intelligence import sanitize_db_error_for_retry
+
+        uri_cases = [
+            ("mysql+pymysql://app:my secret pass@db.internal:3306/sales", "my secret pass"),
+            ("mssql+pyodbc://sa:p@ss word!@sql.corp:1433/app", "p@ss word!"),
+            ("oracle://admin:s3cr3t pw@ora.host:1521/orcl", "s3cr3t pw"),
+            ("postgresql+psycopg://u:pass with spaces@db.local:5432/prod", "pass with spaces"),
+        ]
+        for uri, secret in uri_cases:
+            with self.subTest(uri=uri):
+                sanitized = sanitize_db_error_for_retry(RuntimeError(f"failed connecting to {uri}"))
+                self.assertIn("[redacted-uri]", sanitized)
+                self.assertNotIn(secret, sanitized)
+
+        err_escaped = RuntimeError(
+            r"""auth failed: password='it\'s a secret'; passwd="my \"quoted\" pw"; pwd=plain_tok"""
+        )
+        sanitized_kv = sanitize_db_error_for_retry(err_escaped)
+        self.assertNotIn("secret", sanitized_kv)
+        self.assertNotIn("quoted", sanitized_kv)
+        self.assertNotIn("plain_tok", sanitized_kv)
+        self.assertIn("password=[redacted]", sanitized_kv)
+        self.assertIn("passwd=[redacted]", sanitized_kv)
+        self.assertIn("pwd=[redacted]", sanitized_kv)
+
+    def test_build_system_prompt_emits_dialect_specific_notes(self):
+        from backend import build_system_prompt
+
+        cases = [
+            ("SQLite", "DATE('now', '-2 years')"),
+            ("MySQL", "DATE_SUB(CURDATE(), INTERVAL 2 YEAR)"),
+            ("MSSQL", "DATEADD(year, -2, GETDATE())"),
+            ("Snowflake", "DATEADD(year, -2, CURRENT_DATE())"),
+            ("BigQuery", "DATE_SUB(CURRENT_DATE(), INTERVAL 2 YEAR)"),
+            ("Oracle", "ADD_MONTHS(SYSDATE, -24)"),
+            ("Databricks", "DATE_SUB(CURRENT_DATE(), 730)"),
+            ("ClickHouse", "today() - INTERVAL 2 YEAR"),
+            ("DuckDB", "CURRENT_DATE - INTERVAL '2 years'"),
+            ("Redshift", "DATEADD(year, -2, CURRENT_DATE)"),
+            ("PostgreSQL", "CURRENT_DATE - INTERVAL '2 years'"),
+        ]
+        for dialect, expected_note in cases:
+            with self.subTest(dialect=dialect):
+                prompt = build_system_prompt("Table t (id, created_at)", dialect=dialect)
+                self.assertIn(expected_note, prompt)
+                if dialect.lower() != "postgresql" and dialect.lower() != "duckdb":
+                    self.assertNotIn("CURRENT_DATE - INTERVAL '5 years'", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

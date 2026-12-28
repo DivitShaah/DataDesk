@@ -121,19 +121,54 @@ support_tickets(id INTEGER, customer_id INTEGER, assigned_employee_id INTEGER,
   when it is not NULL.
 """
 
+def _dialect_syntax_note(dialect: str) -> str:
+    """Return dialect-appropriate date and syntax guidance for SQL prompts."""
+    dialect_key = (dialect or "PostgreSQL").strip().lower()
+    if dialect_key == "sqlite":
+        return "Use SQLite SELECT syntax only (e.g. DATE('now', '-2 years'), strftime). Never use PostgreSQL-only syntax."
+    if dialect_key in ("mysql", "mariadb"):
+        return "Use MySQL SELECT syntax only (e.g. DATE_SUB(CURDATE(), INTERVAL 2 YEAR), DATE_FORMAT). Never use PostgreSQL-only syntax."
+    if dialect_key in ("tsql", "mssql", "sqlserver", "sql server"):
+        return "Use SQL Server (T-SQL) SELECT syntax only (e.g. DATEADD(year, -2, GETDATE()), TOP N). Never use PostgreSQL-only syntax."
+    if dialect_key == "snowflake":
+        return "Use Snowflake SELECT syntax only (e.g. DATEADD(year, -2, CURRENT_DATE()), TO_CHAR)."
+    if dialect_key == "bigquery":
+        return "Use BigQuery Standard SQL SELECT syntax only (e.g. DATE_SUB(CURRENT_DATE(), INTERVAL 2 YEAR), FORMAT_DATE)."
+    if dialect_key == "oracle":
+        return "Use Oracle SELECT syntax only (e.g. ADD_MONTHS(SYSDATE, -24), FETCH FIRST N ROWS ONLY)."
+    if dialect_key in ("databricks", "spark"):
+        return "Use Databricks SQL (Spark SQL) SELECT syntax only (e.g. DATE_SUB(CURRENT_DATE(), 730), ADD_MONTHS(CURRENT_DATE(), -24), DATE_TRUNC)."
+    if dialect_key == "clickhouse":
+        return "Use ClickHouse SELECT syntax only (e.g. today() - INTERVAL 2 YEAR, formatDateTime). Never use PostgreSQL-only syntax."
+    if dialect_key == "duckdb":
+        return "Use DuckDB SELECT syntax only (e.g. CURRENT_DATE - INTERVAL '2 years', strftime)."
+    if dialect_key == "redshift":
+        return "Use Amazon Redshift SELECT syntax only (e.g. DATEADD(year, -2, CURRENT_DATE), TO_CHAR)."
+    return "Use PostgreSQL SELECT syntax only (e.g. CURRENT_DATE - INTERVAL '2 years')."
+
+
 def build_system_prompt(schema_text: str, *, dialect: str = "PostgreSQL") -> str:
     """Build a schema-aware read-only SQL generation prompt for any supported target."""
-    if dialect.lower() == "sqlite":
+    dialect_key = (dialect or "PostgreSQL").strip().lower()
+    dialect_note = _dialect_syntax_note(dialect)
+    if dialect_key == "sqlite":
         dialect_rules = (
-            "- For dates, use SQLite syntax, for example DATE('now', '-2 years') or strftime('%Y', ...).\n"
+            f"- {dialect_note}\n"
             "- Write valid SQLite SELECT syntax only (do not use ILIKE, DATE_TRUNC, or :: casts)."
+        )
+    elif dialect_key in ("postgres", "postgresql"):
+        dialect_rules = (
+            "- For current employee office assignments if present, filter employee_location_history\n"
+            "  with end_date IS NULL. Include the date range when reporting past offices.\n"
+            "- Do not join sales and orders to sum revenue if both exist; orders mirror sales.\n"
+            f"- {dialect_note}"
         )
     else:
         dialect_rules = (
             "- For current employee office assignments if present, filter employee_location_history\n"
             "  with end_date IS NULL. Include the date range when reporting past offices.\n"
             "- Do not join sales and orders to sum revenue if both exist; orders mirror sales.\n"
-            "- For dates, use PostgreSQL syntax, for example CURRENT_DATE - INTERVAL '5 years'."
+            f"- {dialect_note}"
         )
 
     return f"""You turn questions about a database into one {dialect} query.
@@ -231,22 +266,7 @@ def build_intelligent_system_prompt(
 
     lang_name = language_display_name(language)
     dialect_key = (dialect or "PostgreSQL").strip().lower()
-    if dialect_key == "sqlite":
-        dialect_note = "Use SQLite SELECT syntax only (e.g. DATE('now', '-2 years'), strftime). Never use PostgreSQL-only syntax."
-    elif dialect_key in ("mysql", "mariadb"):
-        dialect_note = "Use MySQL SELECT syntax only (e.g. DATE_SUB(CURDATE(), INTERVAL 2 YEAR), DATE_FORMAT). Never use PostgreSQL-only syntax."
-    elif dialect_key in ("tsql", "mssql", "sqlserver", "sql server"):
-        dialect_note = "Use SQL Server (T-SQL) SELECT syntax only (e.g. DATEADD(year, -2, GETDATE()), TOP N). Never use PostgreSQL-only syntax."
-    elif dialect_key == "snowflake":
-        dialect_note = "Use Snowflake SELECT syntax only (e.g. DATEADD(year, -2, CURRENT_DATE()), TO_CHAR)."
-    elif dialect_key == "bigquery":
-        dialect_note = "Use BigQuery Standard SQL SELECT syntax only (e.g. DATE_SUB(CURRENT_DATE(), INTERVAL 2 YEAR), FORMAT_DATE)."
-    elif dialect_key == "oracle":
-        dialect_note = "Use Oracle SELECT syntax only (e.g. ADD_MONTHS(SYSDATE, -24), FETCH FIRST N ROWS ONLY)."
-    elif dialect_key in ("databricks", "spark"):
-        dialect_note = "Use Databricks SQL (Spark SQL) SELECT syntax only (e.g. DATE_SUB(CURRENT_DATE(), 730), ADD_MONTHS(CURRENT_DATE(), -24), DATE_TRUNC)."
-    else:
-        dialect_note = "Use PostgreSQL SELECT syntax only (e.g. CURRENT_DATE - INTERVAL '2 years')."
+    dialect_note = _dialect_syntax_note(dialect)
 
     if dialect_key in ("postgres", "postgresql", "snowflake", "databricks", "spark"):
         ci_filter_hint = "(e.g. `LOWER(col) = LOWER('completed')` or `col ILIKE 'completed'`)"
