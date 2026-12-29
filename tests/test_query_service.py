@@ -224,6 +224,51 @@ class QueryServiceTests(unittest.TestCase):
         clause, _ = executed_clauses[-1]
         self.assertIn("LIMIT 100", str(clause))
 
+    def test_execute_read_only_query_caps_limit_all_and_preserves_unbound_param(self):
+        from unittest.mock import MagicMock
+        from services.query_execution import execute_read_only_query
+
+        executed_driver_sqls: list[str] = []
+        fake_res = MagicMock()
+        fake_res.fetchall.return_value = [(1,)]
+        fake_res.keys.return_value = ["id"]
+
+        class _FakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def begin(self):
+                return self
+
+            def exec_driver_sql(self, sql, _params=None):
+                executed_driver_sqls.append(str(sql))
+                return fake_res
+
+        fake_engine = MagicMock()
+        fake_engine.connect.return_value = _FakeConn()
+
+        execute_read_only_query(
+            fake_engine,
+            "SELECT id FROM employees LIMIT ALL",
+            max_rows=100,
+        )
+        final_sql = executed_driver_sqls[-1]
+        self.assertNotIn("LIMIT ALL", final_sql)
+        self.assertIn("LIMIT 100", final_sql)
+
+        # Unbound valid :name parameter is still preserved (sqlglot emits %(name)s when params is empty).
+        execute_read_only_query(
+            fake_engine,
+            "SELECT id FROM employees LIMIT :row_limit",
+            None,
+            max_rows=100,
+        )
+        self.assertIn("LIMIT %(row_limit)s", executed_driver_sqls[-1])
+        self.assertNotIn("LIMIT 100", executed_driver_sqls[-1])
+
     def test_generate_sql_for_target_and_ai_plan_allow_solo_byok(self):
         from services.ai_gateway import reset_ai_request_context, set_ai_request_context
         from services.sql_generation import generate_ai_plan, generate_sql_for_target

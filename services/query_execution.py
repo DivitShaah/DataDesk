@@ -46,7 +46,11 @@ def execute_read_only_query(
                     keep_existing = 1 <= int(limit_expr.this) <= max_rows
                 except (TypeError, ValueError):
                     keep_existing = False
-            elif isinstance(limit_expr, (exp.Placeholder, exp.Var)):
+            elif isinstance(limit_expr, exp.Placeholder) or (
+                isinstance(limit_expr, exp.Var)
+                and isinstance(limit_expr.this, str)
+                and limit_expr.this.startswith(":")
+            ):
                 param_name = (
                     limit_expr.this.lstrip(":")
                     if isinstance(limit_expr.this, str)
