@@ -81,15 +81,41 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .sql-editor-status{font-size:12px;margin-top:6px;color:var(--muted)}
 .sql-editor-status.ok{color:#64d6a5}
 .sql-editor-status.err{color:#fca5a5}
-.dash-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.dash-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
 .dash-pills{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dash-pulse-badge{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface-elevated);font-size:12px;color:var(--muted)}
+.dash-pulse-dot{width:7px;height:7px;border-radius:50%;background:#10b981;box-shadow:0 0 0 0 rgba(16,185,129,.55);animation:dashPulse 2.2s infinite}
+@keyframes dashPulse{0%{box-shadow:0 0 0 0 rgba(16,185,129,.55)}70%{box-shadow:0 0 0 6px rgba(16,185,129,0)}100%{box-shadow:0 0 0 0 rgba(16,185,129,0)}}
 .dash-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 @media (max-width:780px){.dash-grid{grid-template-columns:1fr}}
-.dash-widget{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px}
-.dash-kpi-val{font-size:32px;font-weight:600;letter-spacing:-0.03em;line-height:1.1}
-.dash-bar-row{display:flex;align-items:center;gap:10px;font-size:12.5px}
+.dash-widget{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:12px;transition:border-color .18s,box-shadow .18s;position:relative}
+.dash-widget:hover{border-color:var(--muted)}
+.dash-widget.expanded{grid-column:1 / -1}
+.dash-w-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.dash-w-title{font-size:14.5px;font-weight:600;letter-spacing:-.01em;color:var(--text)}
+.dash-w-meta{font-size:11.5px;color:var(--muted);margin-top:2px}
+.dash-w-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dash-viz-seg{display:inline-flex;align-items:center;padding:2px;border-radius:8px;border:1px solid var(--border);background:var(--bg)}
+.dash-viz-seg button{border:0;background:transparent;color:var(--muted);padding:4px 8px;border-radius:6px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.2}
+.dash-viz-seg button:hover{color:var(--text)}
+.dash-viz-seg button.active{background:var(--btn-solid-bg);color:var(--btn-solid-fg)}
+.dash-icon-btn{width:28px;height:28px;padding:0;border-radius:8px;border:1px solid var(--border);background:var(--btn-ghost-bg);color:var(--muted);display:inline-flex;align-items:center;justify-content:center;font-size:12px;cursor:pointer;transition:color .15s,border-color .15s}
+.dash-icon-btn:hover{color:var(--text);border-color:var(--muted)}
+.dash-icon-btn.danger:hover{color:#f87171;border-color:rgba(239,68,68,.5)}
+.dash-kpi-wrap{display:flex;flex-direction:column;gap:8px;padding-top:4px}
+.dash-kpi-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.dash-kpi-val{font-size:34px;font-weight:600;letter-spacing:-0.03em;line-height:1.1;font-variant-numeric:tabular-nums}
+.dash-kpi-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:500;background:rgba(16,185,129,.12);color:#34d399;border:1px solid rgba(16,185,129,.28)}
+.dash-chart-box{position:relative;width:100%;padding-top:4px}
+.dash-tooltip{position:absolute;pointer-events:none;z-index:10;padding:6px 10px;border-radius:8px;background:var(--surface-elevated);border:1px solid var(--border);color:var(--text);font-size:12px;font-weight:500;box-shadow:0 8px 24px rgba(0,0,0,.35);white-space:nowrap;opacity:0;transition:opacity .12s;transform:translate(-50%,-115%)}
+.dash-tooltip.show{opacity:1}
+.dash-bar-list{display:flex;flex-direction:column;gap:8px}
+.dash-bar-row{display:flex;align-items:center;gap:10px;font-size:12.5px;padding:5px 7px;border-radius:8px;border:1px solid transparent;transition:background .15s,border-color .15s}
+.dash-bar-row:hover{background:var(--surface-elevated);border-color:var(--border-soft)}
 .dash-bar-track{flex:1;height:8px;background:rgba(255,255,255,.08);border-radius:999px;overflow:hidden}
-.dash-bar-fill{height:100%;background:linear-gradient(90deg,#34d399,#10b981);border-radius:999px}
+.dash-bar-fill{height:100%;background:linear-gradient(90deg,#10b981,#38bdf8);border-radius:999px;transition:width .3s ease}
+.dash-filter-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.dash-filter-input{max-width:220px;padding:6px 10px !important;font-size:12px !important;border-radius:8px !important}
 .dd-modal-title{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-.01em}
 .dd-modal-sub{margin:0 0 16px;font-size:13px;color:var(--muted,#9ca3af);line-height:1.45}
 .dd-modal-field{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
@@ -440,7 +466,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           <div class="dash-toolbar">
             <div class="dash-pills" id="dash-selector-bar"></div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <span class="muted" id="dash-refresh-meta" style="font-size:12px">0 AI tokens per refresh</span>
+              <span class="dash-pulse-badge" id="dash-refresh-meta"><span class="dash-pulse-dot"></span><span>0 AI tokens per refresh</span></span>
+              <select id="dash-autorefresh-pref" aria-label="Auto-refresh interval" style="width:auto;min-width:110px;padding:6px 10px;font-size:12px">
+                <option value="0">Auto: Off</option>
+                <option value="60000">Auto: 1m</option>
+                <option value="300000">Auto: 5m</option>
+              </select>
               <select id="dash-start-pref" aria-label="Default landing tab" style="width:auto;min-width:135px;padding:6px 10px;font-size:12px">
                 <option value="auto">Start: Smart (Auto)</option>
                 <option value="dashboards">Start: Dashboards</option>
@@ -3737,43 +3768,114 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       slot.innerHTML = '<div class="error-box" style="margin:0">'+esc((payload && payload.error) || "Could not refresh widget.")+'</div>';
       return;
     }
+    w._lastPayload = payload;
     var cols = payload.columns || [];
     var rows = payload.rows || [];
+    var viz = w._activeViz || w.viz_type || "table";
+    var cardEl = slot.closest(".dash-widget");
+    var metaEl = cardEl ? cardEl.querySelector(".dash-w-meta") : null;
+    if(metaEl){
+      var nowTxt = new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+      metaEl.textContent = rows.length + " row" + (rows.length === 1 ? "" : "s") + " \u00b7 Updated " + nowTxt;
+    }
     if(!rows.length || !cols.length){
       slot.innerHTML = '<p class="muted" style="font-size:12.5px;margin:0">No rows returned.</p>';
       return;
     }
-    if(w.viz_type === "kpi"){
-      var val = rows[0][cols[cols.length > 1 ? 1 : 0]];
-      var lbl = cols.length > 1 ? String(rows[0][cols[0]] || cols[1]) : cols[0];
-      slot.innerHTML = '<div class="dash-kpi-val">'+esc(val)+'</div><div class="muted" style="font-size:12px">'+esc(lbl)+'</div>';
+    if(viz === "kpi"){
+      var valIdx = cols.length > 1 ? 1 : 0;
+      var val = rows[0][cols[valIdx]];
+      var lbl = cols.length > 1 ? String(rows[0][cols[0]] || cols[valIdx]) : cols[0];
+      var sparkHtml = "";
+      if(rows.length > 1){
+        var sPts = rows.slice(0, 16).map(function(r){ return Number(r[cols[valIdx]]) || 0; });
+        var smx = Math.max.apply(null, sPts.concat([1])), smn = Math.min.apply(null, sPts.concat([0]));
+        var sspan = Math.max(1, smx - smn);
+        var scoords = sPts.map(function(v, i){
+          var x = (i / (sPts.length - 1)) * 280;
+          var y = 34 - ((v - smn) / sspan) * 28;
+          return x.toFixed(1) + "," + y.toFixed(1);
+        }).join(" L");
+        sparkHtml = '<svg viewBox="0 0 280 38" style="width:100%;height:40px;display:block"><path d="M'+scoords+' L280,38 L0,38 Z" fill="rgba(16,185,129,0.14)"/><path d="M'+scoords+'" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round"/></svg>';
+      }
+      slot.innerHTML = '<div class="dash-kpi-wrap"><div class="dash-kpi-top"><div class="dash-kpi-val">'+esc(val)+'</div><span class="dash-kpi-pill">'+esc(lbl)+'</span></div>'+sparkHtml+'</div>';
       return;
     }
-    if(w.viz_type === "bar" && cols.length >= 2){
+    if(viz === "bar" && cols.length >= 2){
       var labelCol = cols[0], valCol = cols[1];
-      var maxV = Math.max.apply(null, rows.slice(0, 6).map(function(r){ return Math.abs(Number(r[valCol]) || 0); }).concat([1]));
-      slot.innerHTML = rows.slice(0, 6).map(function(r){
+      var filterQ = (w._filterText || "").toLowerCase();
+      var filtered = filterQ ? rows.filter(function(r){ return String(r[labelCol] || "").toLowerCase().indexOf(filterQ) !== -1; }) : rows;
+      var shown = filtered.slice(0, 8);
+      var maxV = Math.max.apply(null, shown.map(function(r){ return Math.abs(Number(r[valCol]) || 0); }).concat([1]));
+      var filterBar = rows.length > 4 ? '<div class="dash-filter-bar"><input type="text" class="dash-filter-input" placeholder="Filter..." value="'+esc(w._filterText || "")+'"><span class="muted" style="font-size:11.5px">Showing '+shown.length+' of '+filtered.length+'</span></div>' : "";
+      var rowsHtml = shown.length ? shown.map(function(r){
         var num = Number(r[valCol]) || 0;
         var pct = Math.max(4, Math.min(100, Math.round((Math.abs(num) / maxV) * 100)));
-        return '<div class="dash-bar-row"><span style="width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(r[labelCol])+'</span><div class="dash-bar-track"><div class="dash-bar-fill" style="width:'+pct+'%"></div></div><span style="min-width:52px;text-align:right;font-variant-numeric:tabular-nums">'+esc(r[valCol])+'</span></div>';
-      }).join("");
+        return '<div class="dash-bar-row" title="'+esc(r[labelCol])+': '+esc(r[valCol])+'"><span style="width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500">'+esc(r[labelCol])+'</span><div class="dash-bar-track"><div class="dash-bar-fill" style="width:'+pct+'%"></div></div><span style="min-width:56px;text-align:right;font-variant-numeric:tabular-nums">'+esc(r[valCol])+'</span></div>';
+      }).join("") : '<p class="muted" style="font-size:12px;margin:4px 0">No matching rows.</p>';
+      slot.innerHTML = filterBar + '<div class="dash-bar-list">' + rowsHtml + '</div>';
+      var fInp = slot.querySelector(".dash-filter-input");
+      if(fInp){
+        fInp.addEventListener("input", function(){
+          w._filterText = fInp.value;
+          renderWidgetBody(slot, w, payload);
+          var nextInp = slot.querySelector(".dash-filter-input");
+          if(nextInp){ nextInp.focus(); nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length); }
+        });
+      }
       return;
     }
-    if(w.viz_type === "line" && cols.length >= 2){
+    if(viz === "line" && cols.length >= 2){
       var lCol = cols[0], vCol = cols[1];
-      var pts = rows.slice(0, 20).map(function(r){ return Number(r[vCol]) || 0; });
+      var sliceRows = rows.slice(0, 24);
+      var pts = sliceRows.map(function(r){ return Number(r[vCol]) || 0; });
       var mx = Math.max.apply(null, pts.concat([1])), mn = Math.min.apply(null, pts.concat([0]));
       var span = Math.max(1, mx - mn);
-      var coords = pts.map(function(v, i){
-        var x = pts.length > 1 ? (i / (pts.length - 1)) * 300 : 150;
-        var y = 74 - ((v - mn) / span) * 62;
-        return x.toFixed(1) + "," + y.toFixed(1);
+      var W = 360, H = 128, padT = 14, padB = 14;
+      var ptObjs = pts.map(function(v, i){
+        var x = pts.length > 1 ? 8 + (i / (pts.length - 1)) * (W - 16) : W / 2;
+        var y = (H - padB) - ((v - mn) / span) * (H - padT - padB);
+        return {x: x, y: y, label: sliceRows[i][lCol], val: sliceRows[i][vCol]};
       });
-      var pathD = "M" + coords.join(" L");
-      slot.innerHTML = '<svg viewBox="0 0 300 80" style="width:100%;height:84px"><path d="'+pathD+' L300,80 L0,80 Z" fill="rgba(52,211,153,0.16)"/><path d="'+pathD+'" fill="none" stroke="#34d399" stroke-width="2.2"/></svg><div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between"><span>'+esc(rows[0][lCol])+'</span><span>'+esc(rows[Math.min(rows.length-1,19)][lCol])+'</span></div>';
+      var pathD = "M" + ptObjs.map(function(p){ return p.x.toFixed(1)+","+p.y.toFixed(1); }).join(" L");
+      var areaD = pathD + " L" + ptObjs[ptObjs.length-1].x.toFixed(1) + "," + H + " L" + ptObjs[0].x.toFixed(1) + "," + H + " Z";
+      var dotsSvg = ptObjs.map(function(p, idx){
+        return '<circle class="dash-pt" data-idx="'+idx+'" cx="'+p.x.toFixed(1)+'" cy="'+p.y.toFixed(1)+'" r="4.5" fill="#10b981" stroke="var(--surface)" stroke-width="2" style="cursor:pointer"/>';
+      }).join("");
+      var gradId = "dg_" + String(w.id || "x").replace(/[^a-zA-Z0-9]/g, "");
+      slot.innerHTML = '<div class="dash-chart-box"><div class="dash-tooltip"></div><svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:142px;overflow:visible"><defs><linearGradient id="'+gradId+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#10b981" stop-opacity="0.32"/><stop offset="100%" stop-color="#10b981" stop-opacity="0.0"/></linearGradient></defs><line x1="0" y1="'+(H*0.25)+'" x2="'+W+'" y2="'+(H*0.25)+'" stroke="var(--border-soft)" stroke-dasharray="3 3"/><line x1="0" y1="'+(H*0.65)+'" x2="'+W+'" y2="'+(H*0.65)+'" stroke="var(--border-soft)" stroke-dasharray="3 3"/><path d="'+areaD+'" fill="url(#'+gradId+')"/><path d="'+pathD+'" fill="none" stroke="#10b981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'+dotsSvg+'</svg><div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between;margin-top:2px"><span>'+esc(sliceRows[0][lCol])+'</span><span>'+esc(sliceRows[sliceRows.length-1][lCol])+'</span></div></div>';
+      var tip = slot.querySelector(".dash-tooltip");
+      var box = slot.querySelector(".dash-chart-box");
+      slot.querySelectorAll(".dash-pt").forEach(function(dot){
+        dot.addEventListener("mouseenter", function(){
+          var p = ptObjs[Number(dot.getAttribute("data-idx"))];
+          if(!p || !tip || !box) return;
+          tip.textContent = String(p.label) + ": " + String(p.val);
+          tip.style.left = ((p.x / W) * 100).toFixed(1) + "%";
+          tip.style.top = ((p.y / H) * 142).toFixed(1) + "px";
+          tip.classList.add("show");
+          dot.setAttribute("r", "6.5");
+        });
+        dot.addEventListener("mouseleave", function(){
+          if(tip) tip.classList.remove("show");
+          dot.setAttribute("r", "4.5");
+        });
+      });
       return;
     }
-    slot.innerHTML = renderTableHtml(cols, rows, 8, 0);
+    var tblFilter = (w._filterText || "").toLowerCase();
+    var tblRows = tblFilter ? rows.filter(function(r){ return cols.some(function(c){ return String(r[c] == null ? "" : r[c]).toLowerCase().indexOf(tblFilter) !== -1; }); }) : rows;
+    var fHtml = rows.length > 4 ? '<div class="dash-filter-bar"><input type="text" class="dash-filter-input" placeholder="Search table..." value="'+esc(w._filterText || "")+'"><span class="muted" style="font-size:11.5px">'+tblRows.length+' row'+(tblRows.length===1?"":"s")+'</span></div>' : "";
+    slot.innerHTML = fHtml + renderTableHtml(cols, tblRows, 8, 0);
+    var tInp = slot.querySelector(".dash-filter-input");
+    if(tInp){
+      tInp.addEventListener("input", function(){
+        w._filterText = tInp.value;
+        renderWidgetBody(slot, w, payload);
+        var nextInp = slot.querySelector(".dash-filter-input");
+        if(nextInp){ nextInp.focus(); nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length); }
+      });
+    }
   }
   async function refreshDashboardWidget(w, slotEl){
     if(slotEl) slotEl.innerHTML = '<span class="muted" style="font-size:12px">Refreshing...</span>';
@@ -3808,30 +3910,97 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       grid.innerHTML = '<div class="dash-widget" style="grid-column:1/-1"><p class="muted" style="margin:0">This dashboard has no widgets yet. Pin a query result from <strong>Query Database</strong>.</p></div>';
       return;
     }
+    var vizOpts = [{id:"kpi",lbl:"KPI"},{id:"line",lbl:"Line"},{id:"bar",lbl:"Bar"},{id:"table",lbl:"Table"}];
     grid.innerHTML = widgets.map(function(w){
-      return '<div class="dash-widget" data-wid="'+esc(w.id)+'"><div class="row-between"><strong style="font-size:14px">'+esc(w.title)+'</strong><div style="display:flex;gap:6px"><button type="button" class="btn btn-ghost btn-sm dash-w-refresh">Refresh</button>'+(canEdit ? '<button type="button" class="btn btn-ghost btn-sm dash-w-del">Remove</button>' : '')+'</div></div><div class="dash-w-body"><span class="muted" style="font-size:12px">Click Refresh or Refresh All to load live data.</span></div></div>';
+      var curViz = w._activeViz || w.viz_type || "table";
+      var segHtml = '<div class="dash-viz-seg">' + vizOpts.map(function(v){
+        return '<button type="button" data-wviz="'+v.id+'" class="'+(v.id===curViz?"active":"")+'">'+v.lbl+'</button>';
+      }).join("") + '</div>';
+      return '<div class="dash-widget'+(w._expanded?" expanded":"")+'" data-wid="'+esc(w.id)+'">'
+        + '<div class="dash-w-head"><div><div class="dash-w-title">'+esc(w.title)+'</div><div class="dash-w-meta">Zero-AI live widget</div></div>'
+        + '<div class="dash-w-actions">' + segHtml
+        + '<button type="button" class="dash-icon-btn dash-w-refresh" title="Refresh widget">&#x21bb;</button>'
+        + '<button type="button" class="dash-icon-btn dash-w-expand" title="Toggle wide layout">&#x2922;</button>'
+        + '<button type="button" class="dash-icon-btn dash-w-sql" title="View SQL">&lt;/&gt;</button>'
+        + (canEdit ? '<button type="button" class="dash-icon-btn danger dash-w-del" title="Remove widget">&times;</button>' : '')
+        + '</div></div>'
+        + '<div class="dash-w-body"><span class="muted" style="font-size:12px">Click Refresh or Refresh All to load live data.</span></div></div>';
     }).join("");
     widgets.forEach(function(w){
       var card = grid.querySelector('[data-wid="'+w.id+'"]');
       var bodyEl = card.querySelector(".dash-w-body");
+      card.querySelectorAll("[data-wviz]").forEach(function(vb){
+        vb.addEventListener("click", function(){
+          w._activeViz = vb.getAttribute("data-wviz");
+          card.querySelectorAll("[data-wviz]").forEach(function(x){ x.classList.remove("active"); });
+          vb.classList.add("active");
+          if(w._lastPayload) renderWidgetBody(bodyEl, w, w._lastPayload);
+        });
+      });
       card.querySelector(".dash-w-refresh").addEventListener("click", function(){ refreshDashboardWidget(w, bodyEl); });
+      card.querySelector(".dash-w-expand").addEventListener("click", function(){
+        w._expanded = !w._expanded;
+        card.classList.toggle("expanded", !!w._expanded);
+      });
+      card.querySelector(".dash-w-sql").addEventListener("click", function(){
+        openDdModal({
+          title: w.title || "Widget SQL",
+          sub: "Saved read-only query executed on refresh (0 AI tokens).",
+          confirmText: "Copy SQL",
+          html: '<pre class="sql-box" style="margin:0;max-height:260px;overflow:auto">' + esc(w.saved_sql || "") + '</pre>',
+          onConfirm: async function(){
+            if(navigator.clipboard) navigator.clipboard.writeText(w.saved_sql || "");
+            return true;
+          }
+        });
+      });
       var rmBtn = card.querySelector(".dash-w-del");
-      if(rmBtn) rmBtn.addEventListener("click", async function(){
-        var dr = await api("/api/dashboards/widgets/" + encodeURIComponent(w.id), {method:"DELETE"});
-        if(!dr.ok){ alert((dr.data && dr.data.error) || "Could not remove widget."); return; }
-        loadDashboards(true);
+      if(rmBtn) rmBtn.addEventListener("click", function(){
+        openDdModal({
+          title: "Remove Widget",
+          sub: "Remove \"" + (w.title || "this widget") + "\" from the dashboard?",
+          confirmText: "Remove",
+          danger: true,
+          onConfirm: async function(){
+            var dr = await api("/api/dashboards/widgets/" + encodeURIComponent(w.id), {method:"DELETE"});
+            if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not remove widget."); return false; }
+            loadDashboards(true);
+            return true;
+          }
+        });
       });
       if(autoRefresh) refreshDashboardWidget(w, bodyEl);
     });
     if(autoRefresh){
       var meta = document.getElementById("dash-refresh-meta");
-      if(meta) meta.textContent = "Refreshed just now \u00b7 0 AI tokens";
+      if(meta) meta.innerHTML = '<span class="dash-pulse-dot"></span><span>Refreshed just now \u00b7 0 AI tokens</span>';
     }
   }
   async function loadDashboards(autoRefresh){
     var res = await api("/api/dashboards");
     state.dashboards = (res.ok && res.data && res.data.dashboards) ? res.data.dashboards : [];
     renderDashboardsView(!!autoRefresh);
+  }
+  var dashAutoTimer = null;
+  function applyDashAutoRefresh(msVal){
+    if(dashAutoTimer){ clearInterval(dashAutoTimer); dashAutoTimer = null; }
+    var ms = Number(msVal) || 0;
+    localStorage.setItem("datadesk_dash_autorefresh", String(ms));
+    if(ms > 0){
+      dashAutoTimer = setInterval(function(){
+        var dashTab = document.getElementById("cust-tab-dashboards");
+        if(!document.hidden && dashTab && !dashTab.classList.contains("hidden")){
+          renderDashboardsView(true);
+        }
+      }, ms);
+    }
+  }
+  var autoRefSel = document.getElementById("dash-autorefresh-pref");
+  if(autoRefSel){
+    var savedAuto = localStorage.getItem("datadesk_dash_autorefresh") || "0";
+    autoRefSel.value = savedAuto;
+    applyDashAutoRefresh(savedAuto);
+    autoRefSel.addEventListener("change", function(e){ applyDashAutoRefresh(e.target.value); });
   }
   document.getElementById("dash-start-pref").addEventListener("change", function(e){
     localStorage.setItem("datadesk_start_tab", e.target.value);
