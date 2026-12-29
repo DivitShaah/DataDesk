@@ -738,9 +738,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 </div>
               </div>
               <div id="ai-byok-pane">
-                <label class="field-label">Select AI Provider</label>
-                <div id="ai-provider-chips" class="ai-chips"></div>
-                <select id="ai-key-provider" class="hidden"></select>
+                <label class="field-label" for="ai-key-provider">Select AI Provider</label>
+                <select id="ai-key-provider" style="margin-bottom:12px"></select>
                 <div style="margin-bottom:10px">
                   <label class="field-label" for="ai-key-secret">API Key (encrypted at rest)</label>
                   <div class="key-reveal-field" id="ai-key-reveal-wrap" data-visible="false">
@@ -3487,22 +3486,6 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     if(pTab) pTab.classList.toggle("active", !isByok);
     if(bTab) bTab.classList.toggle("active", isByok);
   }
-  function _renderAiProviderChips(){
-    var sel = document.getElementById("ai-key-provider");
-    var box = document.getElementById("ai-provider-chips");
-    if(!sel || !box) return;
-    box.innerHTML = _aiProvidersCache.map(function(p){
-      var act = (p.provider === sel.value) ? " active" : "";
-      return '<button type="button" class="ai-chip'+act+'" data-ai-prov="'+esc(p.provider)+'">'+esc(p.display_name)+'</button>';
-    }).join("");
-    box.querySelectorAll("[data-ai-prov]").forEach(function(btn){
-      btn.addEventListener("click", function(){
-        sel.value = btn.dataset.aiProv;
-        _renderAiProviderChips();
-        _syncAiBaseUrlVisibility();
-      });
-    });
-  }
   var aiTabPlatform = document.getElementById("ai-mode-tab-platform");
   var aiTabByok = document.getElementById("ai-mode-tab-byok");
   if(aiTabPlatform) aiTabPlatform.addEventListener("click", function(){ _setAiModeTab("platform"); });
@@ -3515,6 +3498,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var p = _aiProvidersCache.find(function(x){ return x.provider === sel.value; });
     wrap.classList.toggle("hidden", !(p && p.supports_custom_base_url));
   }
+  var aiProvSelEl = document.getElementById("ai-key-provider");
+  if(aiProvSelEl) aiProvSelEl.addEventListener("change", _syncAiBaseUrlVisibility);
   async function loadTenantAiKeyPanel(){
     var provSel = document.getElementById("ai-key-provider");
     if(!provSel) return;
@@ -3529,7 +3514,6 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         provSel.innerHTML = _aiProvidersCache.map(function(p){
           return '<option value="'+esc(p.provider)+'">'+esc(p.display_name)+' ('+esc(p.default_model)+')</option>';
         }).join("");
-        _renderAiProviderChips();
       }
     }
     var kr = await api("/api/tenant/ai-key");
@@ -3540,7 +3524,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       if(kr.data.has_key){
         if(badge) badge.textContent = "Own API Key (" + (kr.data.provider || "") + ")";
         if(info) info.textContent = "Active key: " + (kr.data.provider || "") + " " + (kr.data.masked_key || "") + (kr.data.model_override ? (" · Model: " + kr.data.model_override) : "");
-        if(kr.data.provider){ provSel.value = kr.data.provider; _renderAiProviderChips(); }
+        if(kr.data.provider){ provSel.value = kr.data.provider; }
         if(delBtn) delBtn.classList.remove("hidden");
       } else {
         if(badge) badge.textContent = "Platform Key (Groq)";
