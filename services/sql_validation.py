@@ -478,6 +478,17 @@ def parse_read_only_select(
                 raise SQLValidationError(
                     "Positional or non-named placeholders are not allowed in query text."
                 )
+        for column in query.find_all(exp.Column):
+            # SQLite `$name` / `$1` bound placeholders parse as unquoted identifiers starting with `$`.
+            if (
+                not column.table
+                and isinstance(column.this, exp.Identifier)
+                and not column.this.quoted
+                and column.this.name.startswith("$")
+            ):
+                raise SQLValidationError(
+                    "Positional or non-named placeholders are not allowed in query text."
+                )
 
     for select in query.find_all(exp.Select):
         if select.args.get("into") or select.args.get("locks"):

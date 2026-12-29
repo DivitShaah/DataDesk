@@ -259,14 +259,15 @@ class QueryServiceTests(unittest.TestCase):
         self.assertNotIn("LIMIT ALL", final_sql)
         self.assertIn("LIMIT 100", final_sql)
 
-        # Unbound valid :name parameter is still preserved (sqlglot emits %(name)s when params is empty).
+        # Unbound valid :name parameter is preserved as :name even when params is empty/None.
         execute_read_only_query(
             fake_engine,
             "SELECT id FROM employees LIMIT :row_limit",
             None,
             max_rows=100,
         )
-        self.assertIn("LIMIT %(row_limit)s", executed_driver_sqls[-1])
+        self.assertIn("LIMIT :row_limit", executed_driver_sqls[-1])
+        self.assertNotIn("%(row_limit)s", executed_driver_sqls[-1])
         self.assertNotIn("LIMIT 100", executed_driver_sqls[-1])
 
     def test_generate_sql_for_target_and_ai_plan_allow_solo_byok(self):
@@ -517,6 +518,81 @@ class QueryServiceTests(unittest.TestCase):
                 },
             )
         self.assertNotIn("params", plan_no_params["items"][0])
+
+    def test_execute_read_only_query_preserves_named_placeholders_when_params_empty_or_none(self):
+        from unittest.mock import MagicMock
+        from services.query_execution import execute_read_only_query
+
+        executed_driver_sqls: list[str] = []
+        fake_res = MagicMock()
+        fake_res.fetchall.return_value = []
+        fake_res.keys.return_value = ["name"]
+
+        class _FakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def begin(self):
+                return self
+
+            def exec_driver_sql(self, sql, _params=None):
+                executed_driver_sqls.append(str(sql))
+                return fake_res
+
+        fake_engine = MagicMock()
+        fake_engine.connect.return_value = _FakeConn()
+
+        for params in (None, {}):
+            with self.subTest(params=params):
+                executed_driver_sqls.clear()
+                execute_read_only_query(
+                    fake_engine,
+                    "SELECT name FROM departments WHERE name = :department_name",
+                    params,
+                )
+                final_sql = executed_driver_sqls[-1]
+                self.assertIn(":department_name", final_sql)
+                self.assertNotIn("%(department_name)s", final_sql)
+
+    def test_has_active_byok_checks_solo_scope_and_required_fields(self):
+        from services.sql_generation import _has_active_byok
+
+        with patch("services.ai_gateway.is_tenant_byok_active", return_value=False), patch(
+            "services.ai_gateway.get_ai_request_context",
+            return_value={"user_id": "u-1", "tenant_id": "", "workspace_scope": "public_demo"},
+        ), patch("services.ai_key_service.get_decrypted_user_ai_key") as m_get_key:
+            self.assertFalse(_has_active_byok())
+            m_get_key.assert_not_called()
+
+        with patch("services.ai_gateway.is_tenant_byok_active", return_value=False), patch(
+            "services.ai_gateway.get_ai_request_context",
+            return_value={"user_id": "u-1", "tenant_id": "", "workspace_scope": "solo"},
+        ), patch(
+            "services.ai_key_service.get_decrypted_user_ai_key",
+            return_value={"api_key": "sk-test", "provider": ""},
+        ):
+            self.assertFalse(_has_active_byok())
+
+        with patch("services.ai_gateway.is_tenant_byok_active", return_value=False), patch(
+            "services.ai_gateway.get_ai_request_context",
+            return_value={"user_id": "u-1", "tenant_id": "", "workspace_scope": "solo"},
+        ), patch(
+            "services.ai_key_service.get_decrypted_user_ai_key",
+            return_value={"api_key": "", "provider": "groq"},
+        ):
+            self.assertFalse(_has_active_byok())
+
+        with patch("services.ai_gateway.is_tenant_byok_active", return_value=False), patch(
+            "services.ai_gateway.get_ai_request_context",
+            return_value={"user_id": "u-1", "tenant_id": "", "workspace_scope": "solo"},
+        ), patch(
+            "services.ai_key_service.get_decrypted_user_ai_key",
+            return_value={"api_key": "sk-test", "provider": "groq"},
+        ):
+            self.assertTrue(_has_active_byok())
 
 
 if __name__ == "__main__":

@@ -145,12 +145,12 @@ def _has_active_byok() -> bool:
         return True
     req_ctx = get_ai_request_context() or {}
     uid = str(req_ctx.get("user_id") or "")
-    tid = str(req_ctx.get("tenant_id") or "")
     scope = str(req_ctx.get("workspace_scope") or "")
-    if uid and (scope == "solo" or not tid):
+    if uid and scope == "solo":
         from services.ai_key_service import get_decrypted_user_ai_key
 
-        return bool(get_decrypted_user_ai_key(uid))
+        solo_key = get_decrypted_user_ai_key(uid)
+        return bool(solo_key and solo_key.get("api_key") and solo_key.get("provider"))
     return False
 
 

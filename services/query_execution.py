@@ -80,15 +80,14 @@ def execute_read_only_query(
             .from_(query.subquery("_nl2sql_result"))
             .limit(max_rows)
         )
-    if params:
-        # Preserve :name syntax for sqlalchemy.text(); sqlglot emits %(name)s for Postgres.
-        limited_query = limited_query.transform(
-            lambda node: exp.Var(this=f":{node.this}")
-            if isinstance(node, exp.Placeholder)
-            and isinstance(node.this, str)
-            and node.this.isidentifier()
-            else node
-        )
+    # Preserve :name syntax even when params is empty/None; sqlglot emits %(name)s for Postgres.
+    limited_query = limited_query.transform(
+        lambda node: exp.Var(this=f":{node.this}")
+        if isinstance(node, exp.Placeholder)
+        and isinstance(node.this, str)
+        and node.this.isidentifier()
+        else node
+    )
     statement = limited_query.sql(dialect="postgres")
 
     with engine.connect() as connection:

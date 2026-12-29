@@ -457,6 +457,29 @@ class SQLValidationTests(unittest.TestCase):
                 allow_placeholders=True,
             )
         )
+        # SQLite $name / $1 bound placeholders are rejected by default and allowed on opt-in.
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = $name",
+                allowed_tables=departments_only,
+                dialect="sqlite",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = $1",
+                allowed_tables=departments_only,
+                dialect="sqlite",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT id FROM departments WHERE name = $name",
+                allowed_tables=departments_only,
+                dialect="sqlite",
+                allow_placeholders=True,
+            )
+        )
 
 
 if __name__ == "__main__":

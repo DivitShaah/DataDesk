@@ -262,6 +262,7 @@ def _has_explain_or_analyze_keyword(sql: str, dialect: str) -> bool:
         sqlglot.TokenType.NATIONAL_STRING,
         sqlglot.TokenType.BYTE_STRING,
         sqlglot.TokenType.RAW_STRING,
+        sqlglot.TokenType.HEREDOC_STRING,
     }
     for tok in tokens:
         if tok.token_type in ignored:

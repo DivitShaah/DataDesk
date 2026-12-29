@@ -405,6 +405,14 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
                 if dialect.lower() != "postgresql" and dialect.lower() != "duckdb":
                     self.assertNotIn("CURRENT_DATE - INTERVAL '5 years'", prompt)
 
+    def test_has_explain_or_analyze_keyword_ignores_dollar_quoted_heredoc_strings(self):
+        from services.sql_agent import _has_explain_or_analyze_keyword
+
+        self.assertFalse(_has_explain_or_analyze_keyword("SELECT $$EXPLAIN$$ AS label", "postgres"))
+        self.assertFalse(_has_explain_or_analyze_keyword("SELECT $tag$ANALYZE$tag$ AS label", "postgres"))
+        self.assertTrue(_has_explain_or_analyze_keyword("EXPLAIN SELECT 1", "postgres"))
+        self.assertTrue(_has_explain_or_analyze_keyword("SELECT * FROM sales ANALYZE", "postgres"))
+
 
 if __name__ == "__main__":
     unittest.main()
