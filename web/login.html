@@ -495,6 +495,9 @@ button,input{font-family:inherit;color:inherit}
       });
       var data = await res.json().catch(function(){return {};});
       if(!res.ok){
+        if(data.account_created && data.onboarding_pending_recovery){
+          sessionStorage.setItem("nl2sql_onboarding_warning", String(data.warning || data.error || ""));
+        }
         fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign up failed.")+'</div>';
       } else if(data.user){
         sessionStorage.removeItem("nl2sql_onboarding_warning");
