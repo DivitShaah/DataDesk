@@ -30,10 +30,7 @@ a{color:inherit;text-decoration:none}
 button,input,select,textarea{font-family:inherit;color:inherit}
 
 .grain{position:fixed;inset:0;z-index:100;pointer-events:none;opacity:0}
-.hero-photo{position:fixed;inset:0;z-index:0;background:#000;overflow:hidden;pointer-events:none}
-.hero-photo video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.34;pointer-events:none}
-.hero-photo video::-webkit-media-controls,.hero-photo video::-webkit-media-controls-start-playback-button{display:none!important;-webkit-appearance:none}
-.hero-photo::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 50% 0%,rgba(0,0,0,.45) 0%,rgba(0,0,0,.88) 75%,#000 100%);pointer-events:none}
+.hero-photo{position:fixed;inset:0;z-index:0;background:radial-gradient(ellipse 80% 50% at 50% -10%,rgba(255,255,255,.06),transparent 70%),#000;overflow:hidden;pointer-events:none}
 .page{position:relative;z-index:1;min-height:100vh;display:flex;flex-direction:column}
 
 .header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:22px 40px 14px;z-index:50;position:relative}
@@ -41,7 +38,7 @@ button,input,select,textarea{font-family:inherit;color:inherit}
 .logo svg{width:22px;height:22px}
 .logo-suffix{font-weight:400}
 #site-nav{display:flex;align-items:center;gap:8px;justify-self:center}
-#site-nav a,#site-nav button.nav-pill{height:40px;padding:0 18px;border-radius:7px;display:inline-flex;align-items:center;border:1px solid rgba(255,255,255,.16);background:rgba(12,12,14,.48);backdrop-filter:blur(12px);color:#efefef;font-size:14px;cursor:pointer;white-space:nowrap;transition:border-color .2s,background .2s,color .2s}
+#site-nav a,#site-nav button.nav-pill{height:40px;padding:0 18px;border-radius:7px;display:inline-flex;align-items:center;border:1px solid rgba(255,255,255,.16);background:rgba(12,12,14,.72);color:#efefef;font-size:14px;cursor:pointer;white-space:nowrap;transition:border-color .15s,background .15s,color .15s}
 #site-nav a:hover,#site-nav button.nav-pill:hover{border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.09);color:#fff}
 #site-nav button.nav-pill.active{border-color:rgba(255,255,255,.6);background:rgba(255,255,255,.12);color:#fff}
 .header-right{justify-self:end;display:flex;align-items:center;gap:10px}
@@ -383,7 +380,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
 <a class="skip-link" href="#main-content">Skip to workspace</a>
 <div class="ws-loader" id="ws-loader"><div><span class="spinner"></span>Loading workspace</div></div>
 <div class="grain"></div>
-<div class="hero-photo"><video autoplay muted loop playsinline webkit-playsinline preload="auto" disablePictureInPicture aria-hidden="true" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
+<div class="hero-photo" aria-hidden="true"></div>
 <div class="page">
   <header class="header">
     <a class="logo" href="/workspace" aria-label="DataDesk">
@@ -943,34 +940,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
 
 <script>
 (function(){
-  (function(){
-    var v1 = document.querySelector('.hero-photo video');
-    if(!v1) return;
-    var v2 = v1.cloneNode(true);
-    v2.removeAttribute('autoplay');
-    v2.style.opacity = '0';
-    v1.style.transition = 'opacity 1.15s ease-in-out';
-    v2.style.transition = 'opacity 1.15s ease-in-out';
-    v1.parentNode.insertBefore(v2, v1.nextSibling);
-    [v1, v2].forEach(function(v){ v.muted=true; v.defaultMuted=true; v.playsInline=true; v.loop=false; });
-    var cur = v1, nxt = v2, fading = false, targetOp = getComputedStyle(v1).opacity || '0.34';
-    var kick = function(v){ try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
-    kick(cur);
-    cur.addEventListener('canplay', function(){ kick(cur); }, {once:true});
-    document.addEventListener('touchstart', function(){ kick(cur); }, {once:true, passive:true});
-    function onTick(){
-      if(fading || !cur.duration || isNaN(cur.duration)) return;
-      if(cur.currentTime >= cur.duration - 1.2){
-        fading = true; nxt.currentTime = 0; kick(nxt);
-        nxt.style.opacity = targetOp; cur.style.opacity = '0';
-        setTimeout(function(){ cur.pause(); cur.currentTime = 0; var t = cur; cur = nxt; nxt = t; fading = false; }, 1150);
-      }
-    }
-    v1.addEventListener('timeupdate', onTick); v2.addEventListener('timeupdate', onTick);
-    v1.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
-    v2.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
-  })();
   var state = { user: null, connections: [], datasets: [], adminData: null, adminTab: "users", panel: "workspace" };
+  var _tabCache = { dashAt: 0, dashPayloads: {}, historyAt: 0, rbacAt: 0 };
 
   function setTokens(_access, _refresh){
     localStorage.removeItem("nl2sql_access_token");
@@ -2751,7 +2722,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       });
     });
   }
-  function loadHistory(){ return loadHistoryFor("history-body", "cust-question", '[data-cust-tab="query"]'); }
+  function loadHistory(force){
+    if(!force && _tabCache.historyAt && (Date.now() - _tabCache.historyAt) < 30000 && state.historyRows) return Promise.resolve();
+    return loadHistoryFor("history-body", "cust-question", '[data-cust-tab="query"]').then(function(){ _tabCache.historyAt = Date.now(); });
+  }
   function loadPresHistory(){ return loadHistoryFor("pres-history-body", "pres-question", '[data-pres-tab="query"]'); }
 
   async function runCustomerQuery(questionText){
@@ -2777,6 +2751,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       sourceId: selVal.slice(3)
     };
     try{
+      _tabCache.historyAt = 0;
       var res = await api(endpoint, {method:"POST", body: JSON.stringify({question: qEl.value, target_language: targetLang})});
       renderOutcome(document.getElementById("cust-output"), res.data, function(opt){ runCustomerQuery(opt); }, execEndpoint, sourceMeta);
     } catch(_err){
@@ -2924,7 +2899,11 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           }
           if(targetTab){
             var tabBtn = document.querySelector('[data-cust-tab="' + targetTab + '"]');
-            if(tabBtn && !tabBtn.classList.contains("hidden")) tabBtn.click();
+            if(tabBtn && !tabBtn.classList.contains("hidden")){
+              tabBtn.dataset.skipOnce = "1";
+              tabBtn.click();
+              if(targetTab === "dashboards") renderDashboardsView(true);
+            }
           }
         });
       }
@@ -3177,11 +3156,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     });
   }
 
-  async function loadRbacOverview(){
+  async function loadRbacOverview(force){
     var noT = document.getElementById("rbac-no-tenant");
     var admV = document.getElementById("rbac-admin-view");
     var aiSub = document.getElementById("rbac-subtab-ai");
     var tInfo = state.user && state.user.tenant;
+    if(!force && _tabCache.rbacAt && (Date.now() - _tabCache.rbacAt) < 45000 && rbacState.overview){
+      if(tInfo && tInfo.is_admin && admV) admV.classList.remove("hidden");
+      return;
+    }
     if(!tInfo){
       if(noT) noT.classList.remove("hidden");
       if(admV) admV.classList.add("hidden");
@@ -3201,6 +3184,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((res.data && res.data.error) || "Could not load company RBAC.")+'</div>';
       return;
     }
+    _tabCache.rbacAt = Date.now();
     var ov = res.data;
     rbacState.overview = ov;
     document.getElementById("rbac-co-title").textContent = ov.tenant.tenant_name;
@@ -3348,7 +3332,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     });
   });
   var rbacRefreshBtn = document.getElementById("rbac-refresh-btn");
-  if(rbacRefreshBtn) rbacRefreshBtn.addEventListener("click", loadRbacOverview);
+  if(rbacRefreshBtn) rbacRefreshBtn.addEventListener("click", function(){ loadRbacOverview(true); });
   var rbacAddRoleBtn = document.getElementById("rbac-add-role-btn");
   if(rbacAddRoleBtn) rbacAddRoleBtn.addEventListener("click", async function(){
     var editId = (document.getElementById("rbac-edit-role-id") || {}).value || "";
@@ -3753,6 +3737,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       return;
     }
     w._lastPayload = payload;
+    _tabCache.dashPayloads[w.id] = payload;
     var cols = payload.columns || [];
     var rows = payload.rows || [];
     var viz = w._activeViz || w.viz_type || "table";
@@ -3948,21 +3933,32 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           onConfirm: async function(){
             var dr = await api("/api/dashboards/widgets/" + encodeURIComponent(w.id), {method:"DELETE"});
             if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not remove widget."); return false; }
-            loadDashboards(true);
+            loadDashboards(true, true);
             return true;
           }
         });
       });
-      if(autoRefresh) refreshDashboardWidget(w, bodyEl);
+      if(autoRefresh){
+        refreshDashboardWidget(w, bodyEl);
+      } else if(_tabCache.dashPayloads[w.id]){
+        w._lastPayload = _tabCache.dashPayloads[w.id];
+        renderWidgetBody(bodyEl, w, w._lastPayload);
+      }
     });
     if(autoRefresh){
+      _tabCache.dashAt = Date.now();
       var meta = document.getElementById("dash-refresh-meta");
       if(meta) meta.innerHTML = '<span class="dash-pulse-dot"></span><span>Refreshed just now \u00b7 0 AI tokens</span>';
     }
   }
-  async function loadDashboards(autoRefresh){
+  async function loadDashboards(autoRefresh, forceFetch){
+    if(!forceFetch && state.dashboards && _tabCache.dashAt && (Date.now() - _tabCache.dashAt) < 60000){
+      renderDashboardsView(false);
+      return;
+    }
     var res = await api("/api/dashboards");
     state.dashboards = (res.ok && res.data && res.data.dashboards) ? res.data.dashboards : [];
+    _tabCache.dashAt = Date.now();
     renderDashboardsView(!!autoRefresh);
   }
   var dashAutoTimer = null;
@@ -4063,7 +4059,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         var r = await api("/api/dashboards", {method:"POST", body: JSON.stringify({name: nm})});
         if(!r.ok){ showDdModalError((r.data && r.data.error) || "Could not create dashboard."); return false; }
         state.activeDashboardId = r.data.dashboard.id;
-        loadDashboards(false);
+        loadDashboards(false, true);
         return true;
       }
     });
@@ -4082,7 +4078,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         var r = await api("/api/dashboards/" + encodeURIComponent(state.activeDashboardId), {method:"DELETE"});
         if(!r.ok){ showDdModalError((r.data && r.data.error) || "Could not delete dashboard."); return false; }
         state.activeDashboardId = null;
-        loadDashboards(false);
+        loadDashboards(false, true);
         return true;
       }
     });
@@ -4139,7 +4135,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           triggerBtn.textContent = "Pinned!";
           setTimeout(function(){ triggerBtn.textContent = "+ Pin to Dashboard"; }, 1600);
         }
-        loadDashboards(false);
+        loadDashboards(false, true);
         return true;
       }
     });
@@ -4174,9 +4170,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       document.getElementById("cust-tab-connections").classList.toggle("hidden", btn.dataset.custTab !== "connections");
       document.getElementById("cust-tab-history").classList.toggle("hidden", btn.dataset.custTab !== "history");
       document.getElementById("cust-tab-rbac").classList.toggle("hidden", btn.dataset.custTab !== "rbac");
-      if(btn.dataset.custTab === "dashboards") loadDashboards(true);
-      if(btn.dataset.custTab === "history") loadHistory();
-      if(btn.dataset.custTab === "rbac") loadRbacOverview();
+      if(btn.dataset.skipOnce === "1"){ delete btn.dataset.skipOnce; return; }
+      if(btn.dataset.custTab === "dashboards") loadDashboards(!_tabCache.dashAt || (Date.now() - _tabCache.dashAt) >= 60000, false);
+      if(btn.dataset.custTab === "history") loadHistory(false);
+      if(btn.dataset.custTab === "rbac") loadRbacOverview(false);
     });
   });
 
