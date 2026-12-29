@@ -308,6 +308,19 @@ class UserDatasetServiceTests(unittest.TestCase):
         with self.assertRaises(ds_svc.DatasetServiceError):
             ds_svc._safe_user_dir("...")
 
+    def test_safe_user_dir_avoids_case_insensitive_collisions(self):
+        d_lower = ds_svc._safe_user_dir("usera")
+        d_mixed = ds_svc._safe_user_dir("UserA")
+        d_upper = ds_svc._safe_user_dir("USERA")
+        d_uuid = ds_svc._safe_user_dir("550e8400-e29b-41d4-a716-446655440000")
+
+        self.assertEqual(d_lower.name, "usera")
+        self.assertEqual(d_uuid.name, "550e8400-e29b-41d4-a716-446655440000")
+        self.assertNotEqual(d_mixed, d_lower)
+        self.assertNotEqual(d_mixed.name.lower(), d_lower.name.lower())
+        self.assertNotEqual(d_mixed.name.lower(), d_upper.name.lower())
+        self.assertEqual(d_mixed, ds_svc._safe_user_dir("UserA"))
+
     def test_validate_xlsx_zip_rejects_oversized_workbook_xml(self):
         import zipfile
 
