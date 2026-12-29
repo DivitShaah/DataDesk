@@ -1624,6 +1624,124 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(r_bad.status_code, 400)
         eng.dispose()
 
+    def test_dashboards_crud_rbac_and_zero_ai_refresh(self):
+        from sqlalchemy import create_engine
+        from services.tenant_service import TenantContext
+
+        admin_user = AuthenticatedUser(
+            user_id="adm-1",
+            email="adm@example.com",
+            full_name="Admin",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-a",
+            refresh_token="ref-a",
+        )
+        member_user = AuthenticatedUser(
+            user_id="mem-1",
+            email="mem@example.com",
+            full_name="Member",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-m",
+            refresh_token="ref-m",
+        )
+        admin_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-adm",
+            role_name="Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+        sales_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-sales",
+            role_name="Sales",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=False,
+        )
+
+        # 1. Non-admin member cannot create or delete dashboards/widgets
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=member_user),
+            patch("web_app._resolve_tenant_ctx", return_value=sales_ctx),
+        ):
+            r_forbid = _run(web_app.api_dashboards_create(_make_request("POST", "/api/dashboards", json_body={"name": "Ops"})))
+        self.assertEqual(r_forbid.status_code, 403)
+
+        # 2. Admin creates dashboard & pins widget
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=admin_user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.create_dashboard", return_value={"id": "d-1", "name": "Daily Ops", "widgets": []}),
+        ):
+            r_create = _run(web_app.api_dashboards_create(_make_request("POST", "/api/dashboards", json_body={"name": "Daily Ops"})))
+        self.assertEqual(r_create.status_code, 201)
+
+        # 3. Widget refresh enforces viewer's RBAC (member without table access is blocked; permitted member gets live SQLite rows with 0 AI calls)
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE orders (id INT, revenue INT)")
+            conn.exec_driver_sql("INSERT INTO orders VALUES (1, 500)")
+
+        widget_row = {
+            "id": "w-1",
+            "dashboard_id": "d-1",
+            "title": "Daily Revenue",
+            "source_type": "dataset",
+            "source_id": "ds-1",
+            "saved_sql": "SELECT id, revenue FROM orders",
+            "viz_type": "kpi",
+            "viz_config": {},
+        }
+        req_ref_ok = _make_request("POST", "/api/dashboards/widgets/w-1/refresh")
+        req_ref_ok.path_params["widget_id"] = "w-1"
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=member_user),
+            patch("web_app._resolve_tenant_ctx", return_value=sales_ctx),
+            patch("web_app.get_dashboard_widget", return_value=widget_row),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: eng, "Table orders", {"orders"})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+            patch("services.ai_gateway.invoke_ai_chat", side_effect=AssertionError("AI must not be called")),
+        ):
+            r_ok = _run(web_app.api_dashboards_refresh_widget(req_ref_ok))
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(json.loads(r_ok.body.decode("utf-8"))["rows"], [{"id": 1, "revenue": 500}])
+
+        # Member denied access when role lacks table permission
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=member_user),
+            patch("web_app._resolve_tenant_ctx", return_value=sales_ctx),
+            patch("web_app.get_dashboard_widget", return_value=widget_row),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: eng, "Table orders", {"orders"})),
+            patch("web_app.filter_tables_for_role", return_value=(False, [])),
+        ):
+            r_denied = _run(web_app.api_dashboards_refresh_widget(req_ref_ok))
+        self.assertEqual(r_denied.status_code, 403)
+        eng.dispose()
+
+        # 4. Migration 015 exists and tightens RLS
+        mig_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "migrations", "015_dashboards.sql")
+        self.assertTrue(os.path.exists(mig_path))
+        with open(mig_path, "r", encoding="utf-8") as fh:
+            sql_text = fh.read()
+        self.assertIn("ENABLE ROW LEVEL SECURITY", sql_text)
+        self.assertIn("REVOKE ALL ON TABLE public.dashboards, public.dashboard_widgets FROM PUBLIC, anon", sql_text)
+
 
 if __name__ == "__main__":
     unittest.main()

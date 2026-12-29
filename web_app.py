@@ -100,6 +100,15 @@ from services.query_service import (
 from services.security import SlidingWindowRateLimiter
 from services.sql_generation import generate_sql_demo
 from services.sql_validation import SQLValidationError
+from services.dashboard_service import (
+    DashboardServiceError,
+    add_dashboard_widget,
+    create_dashboard,
+    delete_dashboard,
+    delete_dashboard_widget,
+    get_dashboard_widget,
+    list_dashboards,
+)
 from services.sql_validation import ALLOWED_TABLES, format_sql_for_display
 from services.supabase_client import SupabaseConfigError
 from services.tenant_service import (
@@ -1929,6 +1938,215 @@ async def api_datasets_execute_sql(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
+def _require_dashboard_editor(tenant_ctx: TenantContext | None) -> JSONResponse | None:
+    """In company workspaces, only Company Admins can create/delete dashboards or widgets."""
+    if tenant_ctx is not None and not tenant_ctx.is_admin:
+        return JSONResponse({"error": "Company Admin privileges required to modify dashboards."}, status_code=403)
+    return None
+
+
+async def api_dashboards_list(request: Request) -> JSONResponse:
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    try:
+        dashboards = list_dashboards(
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+        )
+    except Exception as exc:
+        logger.warning("List dashboards failed: %s", exc.__class__.__name__)
+        return JSONResponse({"dashboards": [], "warning": "Dashboards unavailable (check migration 015)."})
+    return JSONResponse({"dashboards": dashboards})
+
+
+async def api_dashboards_create(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="dash_create")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    denied = _require_dashboard_editor(tenant_ctx)
+    if denied is not None:
+        return denied
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    try:
+        dash = create_dashboard(
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            name=str(body.get("name") or ""),
+        )
+    except DashboardServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"dashboard": dash}, status_code=201)
+
+
+async def api_dashboards_delete(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="dash_del")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    denied = _require_dashboard_editor(tenant_ctx)
+    if denied is not None:
+        return denied
+    try:
+        delete_dashboard(
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            dashboard_id=request.path_params["dashboard_id"],
+        )
+    except DashboardServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"status": "ok"})
+
+
+async def api_dashboards_add_widget(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="dash_add_w")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    denied = _require_dashboard_editor(tenant_ctx)
+    if denied is not None:
+        return denied
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    try:
+        widget = add_dashboard_widget(
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            dashboard_id=request.path_params["dashboard_id"],
+            title=str(body.get("title") or ""),
+            source_type=str(body.get("source_type") or ""),
+            source_id=str(body.get("source_id") or ""),
+            saved_sql=str(body.get("saved_sql") or ""),
+            viz_type=str(body.get("viz_type") or "table"),
+            viz_config=body.get("viz_config") if isinstance(body.get("viz_config"), dict) else {},
+        )
+    except DashboardServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"widget": widget}, status_code=201)
+
+
+async def api_dashboards_delete_widget(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="dash_del_w")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    denied = _require_dashboard_editor(tenant_ctx)
+    if denied is not None:
+        return denied
+    try:
+        delete_dashboard_widget(
+            user_id=user.user_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            widget_id=request.path_params["widget_id"],
+        )
+    except DashboardServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"status": "ok"})
+
+
+async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
+    """Re-run a pinned widget's saved SQL for the current viewer with full RBAC + AST (0 AI tokens)."""
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="dash_refresh")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    if tenant_ctx is not None and not tenant_ctx.can_query:
+        return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
+    tenant_id = tenant_ctx.tenant_id if tenant_ctx else None
+    try:
+        widget = get_dashboard_widget(
+            user_id=user.user_id,
+            tenant_id=tenant_id,
+            widget_id=request.path_params["widget_id"],
+        )
+    except DashboardServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    source_type = widget["source_type"]
+    source_id = widget["source_id"]
+    raw_sql = widget["saved_sql"]
+
+    if source_type == "connection":
+        try:
+            summary, engine, secret, extra = get_owned_connection_context(
+                user_id=user.user_id,
+                connection_id=source_id,
+                tenant_id=tenant_id,
+            )
+        except ConnectionServiceError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        base_permitted = summary.selected_tables or list(summary.cached_schema.keys())
+        has_access, permitted = filter_tables_for_role(
+            tenant_ctx,
+            source_type="connection",
+            source_id=summary.id,
+            source_tables=base_permitted,
+        )
+        if not has_access or not permitted:
+            return JSONResponse({"error": "Access denied for your role on this data source."}, status_code=403)
+        try:
+            payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
+        except (SQLValidationError, ConnectorError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            logger.warning("Dashboard widget refresh failed (%s): %s", summary.provider, exc.__class__.__name__)
+            return JSONResponse({"error": "Widget query failed."}, status_code=400)
+        return JSONResponse(payload)
+
+    owner_key = tenant_id if tenant_id else user.user_id
+    try:
+        _ef, _sp, base_tables = get_owned_dataset_context(owner_key, source_id)
+    except DatasetServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    has_access, role_tables = filter_tables_for_role(
+        tenant_ctx,
+        source_type="dataset",
+        source_id=source_id,
+        source_tables=sorted(base_tables),
+    )
+    if not has_access or not role_tables:
+        return JSONResponse({"error": "Access denied for your role on this dataset."}, status_code=403)
+    engine_factory, _sp2, _allowed = get_owned_dataset_context(
+        owner_key,
+        source_id,
+        allowed_tables_filter=set(role_tables),
+    )
+    try:
+        payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
+    except SQLValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:
+        logger.warning("Dashboard dataset widget refresh failed: %s", exc.__class__.__name__)
+        return JSONResponse({"error": "Widget query failed."}, status_code=400)
+    return JSONResponse(payload)
+
+
 def _require_tenant_admin(request: Request) -> tuple[AuthenticatedUser, TenantContext]:
     user = _require_verified_user(request)
     ctx = _resolve_tenant_ctx(user, request)
@@ -2622,6 +2840,12 @@ routes = [
     Route("/api/datasets/{dataset_id}", api_datasets_delete, methods=["DELETE"]),
     Route("/api/datasets/{dataset_id}/query", api_datasets_query, methods=["POST"]),
     Route("/api/datasets/{dataset_id}/execute-sql", api_datasets_execute_sql, methods=["POST"]),
+    Route("/api/dashboards", api_dashboards_list, methods=["GET"]),
+    Route("/api/dashboards", api_dashboards_create, methods=["POST"]),
+    Route("/api/dashboards/{dashboard_id}", api_dashboards_delete, methods=["DELETE"]),
+    Route("/api/dashboards/{dashboard_id}/widgets", api_dashboards_add_widget, methods=["POST"]),
+    Route("/api/dashboards/widgets/{widget_id}", api_dashboards_delete_widget, methods=["DELETE"]),
+    Route("/api/dashboards/widgets/{widget_id}/refresh", api_dashboards_refresh_widget, methods=["POST"]),
     Route("/api/tenant/create", api_tenant_create, methods=["POST"]),
     Route("/api/tenant/join", api_tenant_join, methods=["POST"]),
     Route("/api/tenant/overview", api_tenant_overview, methods=["GET"]),
