@@ -350,6 +350,8 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
             ("mssql+pyodbc://sa:p@ss word!@sql.corp:1433/app", "p@ss word!"),
             ("oracle://admin:s3cr3t pw@ora.host:1521/orcl", "s3cr3t pw"),
             ("postgresql+psycopg://u:pass with spaces@db.local:5432/prod", "pass with spaces"),
+            ("postgres://u:pa'ss@db.local:5432/prod", "db.local"),
+            ('mysql://u:p"w@host/db', "host/db"),
         ]
         for uri, secret in uri_cases:
             with self.subTest(uri=uri):
@@ -367,6 +369,18 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
         self.assertIn("password=[redacted]", sanitized_kv)
         self.assertIn("passwd=[redacted]", sanitized_kv)
         self.assertIn("pwd=[redacted]", sanitized_kv)
+
+        err_sql_doubled = RuntimeError(
+            "auth failed: password='it''s a secret'; passwd='a''b''c'; pwd='x''y'; tail=ok"
+        )
+        sanitized_doubled = sanitize_db_error_for_retry(err_sql_doubled)
+        self.assertNotIn("secret", sanitized_doubled)
+        self.assertNotIn("b''c", sanitized_doubled)
+        self.assertNotIn("x''y", sanitized_doubled)
+        self.assertIn("password=[redacted]", sanitized_doubled)
+        self.assertIn("passwd=[redacted]", sanitized_doubled)
+        self.assertIn("pwd=[redacted]", sanitized_doubled)
+        self.assertIn("tail=ok", sanitized_doubled)
 
     def test_build_system_prompt_emits_dialect_specific_notes(self):
         from backend import build_system_prompt

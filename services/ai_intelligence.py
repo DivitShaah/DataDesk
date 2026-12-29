@@ -157,13 +157,13 @@ def sanitize_db_error_for_retry(error: Exception) -> str:
     """Extract a short, credential-free SQL error hint for bounded LLM retry."""
     raw = str(error).splitlines()[0] if str(error) else error.__class__.__name__
     redacted = re.sub(
-        r"\b[a-z][a-z0-9+.\-]*://(?:[^'\"\r\n]*@)?[^\s'\"<>]+",
+        r"\b[a-z][a-z0-9+.\-]*://(?:[^\r\n]*@)?[^\s'\"<>]+",
         "[redacted-uri]",
         raw,
         flags=re.IGNORECASE,
     )
     redacted = re.sub(
-        r"""(?i)\b(password|passwd|pwd)\s*=\s*(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s;]+)""",
+        r"""(?i)\b(password|passwd|pwd)\s*=\s*(?:'(?:''|\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s;]+)""",
         r"\1=[redacted]",
         redacted,
     )
