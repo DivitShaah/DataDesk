@@ -98,7 +98,7 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .dd-modal-field input:focus,.dd-modal-field select:focus{border-color:var(--text,#f4f4f5)}
 .dd-viz-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .dd-viz-opt{padding:9px 6px;border-radius:10px;border:1px solid var(--border,rgba(255,255,255,.12));background:var(--bg,#0b0c0e);color:var(--text,#f4f4f5);font-size:12px;font-weight:500;cursor:pointer;text-align:center;transition:border-color .15s,background .15s}
-.dd-viz-opt.active{background:var(--btn-solid-bg,#fff);color:var(--btn-solid-text,#09090b);border-color:var(--btn-solid-bg,#fff)}
+.dd-viz-opt.active{background:var(--btn-solid-bg,#fff);color:var(--btn-solid-fg,#09090b);border-color:var(--btn-solid-bg,#fff)}
 .dd-modal-error{display:none;margin-bottom:12px;padding:9px 12px;border-radius:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#f87171;font-size:12px}
 .dd-modal-error.show{display:block}
 .dd-modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
@@ -3939,7 +3939,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var dashes = state.dashboards || [];
     var optionsHtml = dashes.map(function(d){
       var sel = d.id === state.activeDashboardId ? ' selected' : '';
-      return '<option value="' + escapeHtml(d.id) + '"' + sel + '>' + escapeHtml(d.name) + '</option>';
+      return '<option value="' + esc(d.id) + '"' + sel + '>' + esc(d.name) + '</option>';
     }).join("") + '<option value="__new__">+ Create new dashboard...</option>';
     var vizList = [{id:"kpi",label:"KPI"},{id:"line",label:"Line"},{id:"bar",label:"Bar"},{id:"table",label:"Table"}];
     var vizBtns = vizList.map(function(v){
@@ -3951,7 +3951,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       confirmText: "Pin Widget",
       html: '<div class="dd-modal-field"><label for="dd-pin-dash-sel">Dashboard</label><select id="dd-pin-dash-sel">' + optionsHtml + '</select></div>'
         + '<div class="dd-modal-field" id="dd-pin-new-wrap" style="display:' + (dashes.length ? 'none' : 'flex') + '"><label for="dd-pin-new-name">New Dashboard Name</label><input id="dd-pin-new-name" type="text" maxlength="80" value="Daily Ops" placeholder="e.g. Daily Ops"></div>'
-        + '<div class="dd-modal-field"><label for="dd-pin-title">Widget Title</label><input id="dd-pin-title" type="text" maxlength="100" value="' + escapeHtml(defaultTitle) + '"></div>'
+        + '<div class="dd-modal-field"><label for="dd-pin-title">Widget Title</label><input id="dd-pin-title" type="text" maxlength="100" value="' + esc(defaultTitle) + '"></div>'
         + '<div class="dd-modal-field"><label>Visualization</label><div class="dd-viz-grid" id="dd-pin-viz-grid">' + vizBtns + '</div></div>',
       onConfirm: async function(){
         var selEl = document.getElementById("dd-pin-dash-sel");
