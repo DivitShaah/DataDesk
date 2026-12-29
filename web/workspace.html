@@ -90,6 +90,23 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .dash-bar-row{display:flex;align-items:center;gap:10px;font-size:12.5px}
 .dash-bar-track{flex:1;height:8px;background:rgba(255,255,255,.08);border-radius:999px;overflow:hidden}
 .dash-bar-fill{height:100%;background:linear-gradient(90deg,#34d399,#10b981);border-radius:999px}
+.dd-modal-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:20px}
+.dd-modal-backdrop.open{display:flex}
+.dd-modal{width:100%;max-width:440px;background:var(--surface,#121417);color:var(--text,#f4f4f5);border:1px solid var(--border,rgba(255,255,255,.12));border-radius:16px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.dd-modal-title{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-.01em}
+.dd-modal-sub{margin:0 0 16px;font-size:13px;color:var(--muted,#9ca3af);line-height:1.45}
+.dd-modal-field{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
+.dd-modal-field label{font-size:12px;font-weight:500;color:var(--muted,#9ca3af)}
+.dd-modal-field input,.dd-modal-field select{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--border,rgba(255,255,255,.14));background:var(--bg,#0b0c0e);color:var(--text,#f4f4f5);font-size:13px;outline:none}
+.dd-modal-field input:focus,.dd-modal-field select:focus{border-color:var(--text,#f4f4f5)}
+.dd-viz-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.dd-viz-opt{padding:9px 6px;border-radius:10px;border:1px solid var(--border,rgba(255,255,255,.12));background:var(--bg,#0b0c0e);color:var(--text,#f4f4f5);font-size:12px;font-weight:500;cursor:pointer;text-align:center;transition:border-color .15s,background .15s}
+.dd-viz-opt.active{background:var(--btn-solid-bg,#fff);color:var(--btn-solid-text,#09090b);border-color:var(--btn-solid-bg,#fff)}
+.dd-modal-error{display:none;margin-bottom:12px;padding:9px 12px;border-radius:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#f87171;font-size:12px}
+.dd-modal-error.show{display:block}
+.dd-modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+.btn-danger{padding:9px 16px;border-radius:10px;border:1px solid rgba(239,68,68,.4);background:rgba(239,68,68,.16);color:#f87171;font-size:13px;font-weight:600;cursor:pointer}
+.btn-danger:hover{background:rgba(239,68,68,.26)}
 .theme-seg{display:inline-flex;align-items:center;padding:2px;border-radius:8px;border:1px solid var(--border);background:var(--surface)}
 .theme-seg button{border:0;background:transparent;color:var(--muted);padding:4px 9px;border-radius:6px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.2}
 .theme-seg button.active{background:var(--btn-solid-bg);color:var(--btn-solid-fg)}
@@ -438,6 +455,18 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             </div>
           </div>
           <div id="dash-widgets-grid" class="dash-grid"></div>
+        </div>
+      </div>
+      <div id="dd-modal-backdrop" class="dd-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dd-modal-title">
+        <div class="dd-modal">
+          <h3 id="dd-modal-title" class="dd-modal-title"></h3>
+          <p id="dd-modal-sub" class="dd-modal-sub"></p>
+          <div id="dd-modal-error" class="dd-modal-error"></div>
+          <div id="dd-modal-body"></div>
+          <div class="dd-modal-actions">
+            <button type="button" id="dd-modal-cancel" class="btn-ghost">Cancel</button>
+            <button type="button" id="dd-modal-confirm" class="btn-solid">Confirm</button>
+          </div>
         </div>
       </div>
 
@@ -2192,36 +2221,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           if(!state.dashboards || !state.dashboards.length){
             await loadDashboards(false);
           }
-          var dashId = state.activeDashboardId;
-          if(!dashId){
-            var dName = prompt("Create your first dashboard (name):", "Daily Ops");
-            if(!dName || !dName.trim()) return;
-            var cd = await api("/api/dashboards", {method:"POST", body: JSON.stringify({name: dName.trim()})});
-            if(!cd.ok || !cd.data.dashboard){ alert((cd.data && cd.data.error) || "Could not create dashboard."); return; }
-            state.dashboards = (state.dashboards || []).concat([cd.data.dashboard]);
-            dashId = cd.data.dashboard.id;
-            state.activeDashboardId = dashId;
-          }
-          var wTitle = prompt("Widget title:", (item.sub_question || document.getElementById("cust-question").value || "Pinned Metric").slice(0, 80));
-          if(!wTitle || !wTitle.trim()) return;
-          var wViz = prompt("Visualization type (kpi, line, bar, or table):", (item.rows && item.rows.length === 1 && item.columns && item.columns.length <= 2) ? "kpi" : "table");
-          if(!wViz) return;
-          wViz = wViz.trim().toLowerCase();
-          if(["kpi","line","bar","table"].indexOf(wViz) === -1) wViz = "table";
-          var pr = await api("/api/dashboards/" + encodeURIComponent(dashId) + "/widgets", {
-            method:"POST",
-            body: JSON.stringify({
-              title: wTitle.trim(),
-              source_type: sourceMeta.sourceType,
-              source_id: sourceMeta.sourceId,
-              saved_sql: curSql,
-              viz_type: wViz
-            })
-          });
-          if(!pr.ok){ alert((pr.data && pr.data.error) || "Could not pin widget."); return; }
-          pinDashBtn.textContent = "Pinned!";
-          setTimeout(function(){ pinDashBtn.textContent = "+ Pin to Dashboard"; }, 1600);
-          loadDashboards(false);
+          var defaultTitle = (item.sub_question || document.getElementById("cust-question").value || "Pinned Metric").slice(0, 80);
+          var defaultViz = (item.rows && item.rows.length === 1 && item.columns && item.columns.length <= 2) ? "kpi" : "table";
+          openPinWidgetModal(defaultTitle, defaultViz, sourceMeta, curSql, pinDashBtn);
         });
       }
       card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
@@ -3837,21 +3839,177 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   document.getElementById("dash-start-pref").addEventListener("change", function(e){
     localStorage.setItem("datadesk_start_tab", e.target.value);
   });
-  document.getElementById("dash-new-btn").addEventListener("click", async function(){
-    var nm = prompt("New dashboard name (e.g. Daily Ops, Sales KPIs):", "");
-    if(!nm || !nm.trim()) return;
-    var r = await api("/api/dashboards", {method:"POST", body: JSON.stringify({name: nm.trim()})});
-    if(!r.ok){ alert((r.data && r.data.error) || "Could not create dashboard."); return; }
-    state.activeDashboardId = r.data.dashboard.id;
-    loadDashboards(false);
+  var ddModalBackdrop = document.getElementById("dd-modal-backdrop");
+  var ddModalTitle = document.getElementById("dd-modal-title");
+  var ddModalSub = document.getElementById("dd-modal-sub");
+  var ddModalErr = document.getElementById("dd-modal-error");
+  var ddModalBody = document.getElementById("dd-modal-body");
+  var ddModalCancel = document.getElementById("dd-modal-cancel");
+  var ddModalConfirm = document.getElementById("dd-modal-confirm");
+  var ddModalOnConfirm = null;
+
+  function closeDdModal(){
+    ddModalBackdrop.classList.remove("open");
+    ddModalBody.innerHTML = "";
+    ddModalErr.textContent = "";
+    ddModalErr.classList.remove("show");
+    ddModalConfirm.className = "btn-solid";
+    ddModalConfirm.disabled = false;
+    ddModalOnConfirm = null;
+  }
+  function showDdModalError(msg){
+    ddModalErr.textContent = msg || "Something went wrong.";
+    ddModalErr.classList.add("show");
+  }
+  function openDdModal(opts){
+    ddModalTitle.textContent = opts.title || "";
+    ddModalSub.textContent = opts.sub || "";
+    ddModalSub.style.display = opts.sub ? "block" : "none";
+    ddModalErr.textContent = "";
+    ddModalErr.classList.remove("show");
+    ddModalBody.innerHTML = opts.html || "";
+    ddModalConfirm.textContent = opts.confirmText || "Save";
+    ddModalConfirm.className = opts.danger ? "btn-danger" : "btn-solid";
+    ddModalConfirm.disabled = false;
+    ddModalOnConfirm = opts.onConfirm || null;
+    ddModalBackdrop.classList.add("open");
+    var firstInput = ddModalBody.querySelector("input, select");
+    if(firstInput) setTimeout(function(){ firstInput.focus(); if(firstInput.select) firstInput.select(); }, 20);
+  }
+  ddModalCancel.addEventListener("click", closeDdModal);
+  ddModalBackdrop.addEventListener("click", function(e){ if(e.target === ddModalBackdrop) closeDdModal(); });
+  document.addEventListener("keydown", function(e){
+    if(e.key === "Escape" && ddModalBackdrop.classList.contains("open")) closeDdModal();
+    if(e.key === "Enter" && ddModalBackdrop.classList.contains("open") && ddModalOnConfirm){
+      if(document.activeElement && document.activeElement.tagName === "INPUT"){
+        e.preventDefault();
+        ddModalConfirm.click();
+      }
+    }
   });
-  document.getElementById("dash-del-btn").addEventListener("click", async function(){
-    if(!state.activeDashboardId || !confirm("Delete this dashboard and all its pinned widgets?")) return;
-    var r = await api("/api/dashboards/" + encodeURIComponent(state.activeDashboardId), {method:"DELETE"});
-    if(!r.ok){ alert((r.data && r.data.error) || "Could not delete dashboard."); return; }
-    state.activeDashboardId = null;
-    loadDashboards(false);
+  ddModalConfirm.addEventListener("click", async function(){
+    if(!ddModalOnConfirm) return;
+    ddModalErr.classList.remove("show");
+    ddModalConfirm.disabled = true;
+    try{
+      var shouldClose = await ddModalOnConfirm();
+      if(shouldClose !== false) closeDdModal();
+    } finally {
+      ddModalConfirm.disabled = false;
+    }
   });
+
+  function openNewDashboardModal(){
+    openDdModal({
+      title: "Create Dashboard",
+      sub: "Organize pinned queries into a zero-AI live dashboard.",
+      confirmText: "Create Dashboard",
+      html: '<div class="dd-modal-field"><label for="dd-new-dash-name">Dashboard Name</label><input id="dd-new-dash-name" type="text" maxlength="80" placeholder="e.g. Daily Ops, Sales KPIs"></div>',
+      onConfirm: async function(){
+        var inp = document.getElementById("dd-new-dash-name");
+        var nm = inp ? inp.value.trim() : "";
+        if(!nm){ showDdModalError("Please enter a dashboard name."); return false; }
+        var r = await api("/api/dashboards", {method:"POST", body: JSON.stringify({name: nm})});
+        if(!r.ok){ showDdModalError((r.data && r.data.error) || "Could not create dashboard."); return false; }
+        state.activeDashboardId = r.data.dashboard.id;
+        loadDashboards(false);
+        return true;
+      }
+    });
+  }
+
+  function openConfirmDeleteDashboardModal(){
+    if(!state.activeDashboardId) return;
+    var activeDash = (state.dashboards || []).find(function(d){ return d.id === state.activeDashboardId; });
+    var dashLabel = activeDash ? activeDash.name : "this dashboard";
+    openDdModal({
+      title: "Delete Dashboard",
+      sub: "Delete \"" + dashLabel + "\" and all of its pinned widgets? This cannot be undone.",
+      confirmText: "Delete Dashboard",
+      danger: true,
+      onConfirm: async function(){
+        var r = await api("/api/dashboards/" + encodeURIComponent(state.activeDashboardId), {method:"DELETE"});
+        if(!r.ok){ showDdModalError((r.data && r.data.error) || "Could not delete dashboard."); return false; }
+        state.activeDashboardId = null;
+        loadDashboards(false);
+        return true;
+      }
+    });
+  }
+
+  function openPinWidgetModal(defaultTitle, defaultViz, sourceMeta, curSql, triggerBtn){
+    var dashes = state.dashboards || [];
+    var optionsHtml = dashes.map(function(d){
+      var sel = d.id === state.activeDashboardId ? ' selected' : '';
+      return '<option value="' + escapeHtml(d.id) + '"' + sel + '>' + escapeHtml(d.name) + '</option>';
+    }).join("") + '<option value="__new__">+ Create new dashboard...</option>';
+    var vizList = [{id:"kpi",label:"KPI"},{id:"line",label:"Line"},{id:"bar",label:"Bar"},{id:"table",label:"Table"}];
+    var vizBtns = vizList.map(function(v){
+      return '<button type="button" class="dd-viz-opt' + (v.id === defaultViz ? ' active' : '') + '" data-viz="' + v.id + '">' + v.label + '</button>';
+    }).join("");
+    openDdModal({
+      title: "Pin to Dashboard",
+      sub: "Save this SQL query as a live widget that refreshes with zero AI tokens.",
+      confirmText: "Pin Widget",
+      html: '<div class="dd-modal-field"><label for="dd-pin-dash-sel">Dashboard</label><select id="dd-pin-dash-sel">' + optionsHtml + '</select></div>'
+        + '<div class="dd-modal-field" id="dd-pin-new-wrap" style="display:' + (dashes.length ? 'none' : 'flex') + '"><label for="dd-pin-new-name">New Dashboard Name</label><input id="dd-pin-new-name" type="text" maxlength="80" value="Daily Ops" placeholder="e.g. Daily Ops"></div>'
+        + '<div class="dd-modal-field"><label for="dd-pin-title">Widget Title</label><input id="dd-pin-title" type="text" maxlength="100" value="' + escapeHtml(defaultTitle) + '"></div>'
+        + '<div class="dd-modal-field"><label>Visualization</label><div class="dd-viz-grid" id="dd-pin-viz-grid">' + vizBtns + '</div></div>',
+      onConfirm: async function(){
+        var selEl = document.getElementById("dd-pin-dash-sel");
+        var dashId = selEl ? selEl.value : "__new__";
+        if(dashId === "__new__" || !dashId){
+          var newNmEl = document.getElementById("dd-pin-new-name");
+          var newNm = newNmEl ? newNmEl.value.trim() : "";
+          if(!newNm){ showDdModalError("Please enter a name for the new dashboard."); return false; }
+          var cd = await api("/api/dashboards", {method:"POST", body: JSON.stringify({name: newNm})});
+          if(!cd.ok || !cd.data.dashboard){ showDdModalError((cd.data && cd.data.error) || "Could not create dashboard."); return false; }
+          state.dashboards = (state.dashboards || []).concat([cd.data.dashboard]);
+          dashId = cd.data.dashboard.id;
+          state.activeDashboardId = dashId;
+        }
+        var titleEl = document.getElementById("dd-pin-title");
+        var wTitle = titleEl ? titleEl.value.trim() : "";
+        if(!wTitle){ showDdModalError("Please enter a widget title."); return false; }
+        var activeVizEl = ddModalBody.querySelector(".dd-viz-opt.active");
+        var wViz = activeVizEl ? activeVizEl.getAttribute("data-viz") : defaultViz;
+        var pr = await api("/api/dashboards/" + encodeURIComponent(dashId) + "/widgets", {
+          method:"POST",
+          body: JSON.stringify({
+            title: wTitle,
+            source_type: sourceMeta.sourceType,
+            source_id: sourceMeta.sourceId,
+            saved_sql: curSql,
+            viz_type: wViz
+          })
+        });
+        if(!pr.ok){ showDdModalError((pr.data && pr.data.error) || "Could not pin widget."); return false; }
+        if(triggerBtn){
+          triggerBtn.textContent = "Pinned!";
+          setTimeout(function(){ triggerBtn.textContent = "+ Pin to Dashboard"; }, 1600);
+        }
+        loadDashboards(false);
+        return true;
+      }
+    });
+    var selEl = document.getElementById("dd-pin-dash-sel");
+    var newWrap = document.getElementById("dd-pin-new-wrap");
+    if(selEl && newWrap){
+      if(!dashes.length) selEl.value = "__new__";
+      selEl.addEventListener("change", function(){
+        newWrap.style.display = selEl.value === "__new__" ? "flex" : "none";
+      });
+    }
+    ddModalBody.querySelectorAll(".dd-viz-opt").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        ddModalBody.querySelectorAll(".dd-viz-opt").forEach(function(b){ b.classList.remove("active"); });
+        btn.classList.add("active");
+      });
+    });
+  }
+
+  document.getElementById("dash-new-btn").addEventListener("click", openNewDashboardModal);
+  document.getElementById("dash-del-btn").addEventListener("click", openConfirmDeleteDashboardModal);
   document.getElementById("dash-refresh-all-btn").addEventListener("click", function(){
     renderDashboardsView(true);
   });
