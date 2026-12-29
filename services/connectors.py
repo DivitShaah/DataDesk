@@ -1193,13 +1193,17 @@ def _apply_max_rows_limit(ast: Any, max_rows: int) -> Any:
     cap = max(1, int(max_rows))
     if not hasattr(ast, "limit"):
         return ast
-    existing = getattr(ast, "args", {}).get("limit") if hasattr(ast, "args") else None
+    args = getattr(ast, "args", {}) if hasattr(ast, "args") else {}
+    existing = args.get("limit")
+    offset = args.get("offset")
+    has_offset_by = bool(offset and offset.args.get("expressions"))
     if existing is not None:
-        # Enforce cap if PERCENT, WITH TIES, or ClickHouse LIMIT n BY col is used.
+        # Enforce cap if PERCENT, WITH TIES, or ClickHouse LIMIT [offset,] n BY col is used.
         limit_opts = existing.args.get("limit_options")
         has_modifiers = bool(
             (limit_opts and (limit_opts.args.get("percent") or limit_opts.args.get("with_ties")))
             or existing.args.get("expressions")
+            or has_offset_by
         )
         if not has_modifiers:
             # sqlglot uses Limit.expression for LIMIT/TOP and Fetch.count for FETCH FIRST.
@@ -1210,7 +1214,13 @@ def _apply_max_rows_limit(ast: Any, max_rows: int) -> Any:
                         return ast
                 except (TypeError, ValueError):
                     pass
-    return ast.limit(cap)
+    if has_offset_by:
+        offset.set("expressions", None)
+    result = ast.limit(cap)
+    result_limit = getattr(result, "args", {}).get("limit") if hasattr(result, "args") else None
+    if result_limit is not None and result_limit.args.get("expressions"):
+        result_limit.set("expressions", None)
+    return result
 
 
 def execute_connector_readonly_query(

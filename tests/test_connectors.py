@@ -680,6 +680,9 @@ class ConnectorsTests(unittest.TestCase):
             ("oracle", "SELECT id FROM orders ORDER BY id FETCH FIRST 5 PERCENT ROWS ONLY", "SELECT id FROM orders ORDER BY id FETCH FIRST 100 ROWS ONLY"),
             ("oracle", "SELECT id FROM orders ORDER BY id FETCH FIRST 5 ROWS WITH TIES", "SELECT id FROM orders ORDER BY id FETCH FIRST 100 ROWS ONLY"),
             ("clickhouse", "SELECT id, cat FROM orders LIMIT 5 BY cat", "SELECT id, cat FROM orders LIMIT 100"),
+            ("clickhouse", "SELECT id, cat FROM orders LIMIT 5, 5000 BY cat", "SELECT id, cat FROM orders LIMIT 100 OFFSET 5"),
+            ("clickhouse", "SELECT id, cat FROM orders LIMIT 5, 10 BY cat", "SELECT id, cat FROM orders LIMIT 100 OFFSET 5"),
+            ("clickhouse", "SELECT id, cat FROM orders LIMIT 5000 OFFSET 5 BY cat", "SELECT id, cat FROM orders LIMIT 100 OFFSET 5"),
         ]
         for dialect, sql, expected in cases:
             with self.subTest(dialect=dialect, sql=sql):
