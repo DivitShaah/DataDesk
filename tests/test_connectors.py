@@ -818,6 +818,9 @@ class ConnectorsTests(unittest.TestCase):
             json.dumps({"collection": "orders", "pipeline": ["$match"]}),
             json.dumps({"collection": "orders", "pipeline": [None]}),
             json.dumps({"collection": "orders", "pipeline": [{"$match": {}}, 42]}),
+            json.dumps({"collection": "orders", "pipeline": {"$match": {}}}),
+            json.dumps({"collection": "orders", "pipeline": "match"}),
+            json.dumps({"collection": "orders", "pipeline": 123}),
         ]
         with patch("services.connectors._mongo_client") as mock_client:
             for raw_q in bad_inputs:
@@ -833,6 +836,59 @@ class ConnectorsTests(unittest.TestCase):
                             allowed_collections=frozenset({"orders"}),
                         )
             mock_client.assert_not_called()
+
+    def test_turso_databricks_and_mongo_ipv6_brackets_and_case_insensitive_srv(self) -> None:
+        import sys
+        from unittest.mock import MagicMock
+        from services.connectors import _databricks_query, _mongo_client, _turso_query
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"results": []}) as mock_post:
+            _turso_query("libsql://[2001:db8::1]/", "tok", "SELECT 1")
+            self.assertEqual(mock_post.call_args[0][0], "https://[2001:db8::1]/v2/pipeline")
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"manifest": {}, "result": {}}) as mock_post:
+            _databricks_query("2001:db8::2", "/sql/1.0/warehouses/wh1", "tok", "dev", "default", "SELECT 1")
+            self.assertEqual(mock_post.call_args[0][0], "https://[2001:db8::2]/api/2.0/sql/statements")
+
+            _databricks_query("[2001:db8::2]", "/sql/1.0/warehouses/wh1", "tok", "dev", "default", "SELECT 1")
+            self.assertEqual(mock_post.call_args[0][0], "https://[2001:db8::2]/api/2.0/sql/statements")
+
+        fake_pymongo = MagicMock()
+        with patch.dict(sys.modules, {"pymongo": fake_pymongo}), \
+             patch("services.connectors._ssrf_check_host", return_value=["2001:db8::3"]):
+            _mongo_client("mongo.example.com", 27017, "u", "p")
+            self.assertTrue(fake_pymongo.MongoClient.call_args[0][0].startswith("mongodb://u:p@[2001:db8::3]:27017/"))
+
+            _mongo_client("Cluster0.ABCDE.MongoDB.NET", 27017, "u", "p")
+            self.assertTrue(
+                fake_pymongo.MongoClient.call_args[0][0].startswith(
+                    "mongodb+srv://u:p@Cluster0.ABCDE.MongoDB.NET/"
+                )
+            )
+
+    def test_mysql_and_mssql_reject_unrecognized_sslmode(self) -> None:
+        import sys
+        from unittest.mock import MagicMock
+        from services.connectors import ConnectorError, _mssql_connect, _mysql_connect
+
+        fake_pymysql = MagicMock()
+        fake_pymysql.cursors.Cursor = object
+        with patch.dict(sys.modules, {"pymysql": fake_pymysql}), \
+             patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]):
+            for bad_mode in ("disable", "allow", "bogus"):
+                with self.subTest(driver="mysql", sslmode=bad_mode):
+                    with self.assertRaises(ConnectorError):
+                        _mysql_connect("mysql.example.com", 3306, "app", "ro", "pw", bad_mode)
+            fake_pymysql.connect.assert_not_called()
+
+        fake_pytds = MagicMock()
+        with patch.dict(sys.modules, {"pytds": fake_pytds}), \
+             patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]):
+            for bad_mode in ("disable", "allow", "bogus"):
+                with self.subTest(driver="mssql", sslmode=bad_mode):
+                    with self.assertRaises(ConnectorError):
+                        _mssql_connect("sql.example.com", 1433, "dw", "ro", "pw", bad_mode)
+            fake_pytds.connect.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -543,7 +543,7 @@ def save_user_connection(
     client = service_client_factory()
     existing_rows: list[dict[str, Any]] = []
     try:
-        dup_query = client.table("user_connections").select("id,tenant_id")
+        dup_query = client.table("user_connections").select("id,tenant_id,user_id")
         dup_query = dup_query.eq("tenant_id", tenant_id) if tenant_id else dup_query.eq("user_id", user_id)
         existing_res = dup_query.eq("name", validated["name"]).limit(1).execute()
         existing_rows = getattr(existing_res, "data", None) or []
@@ -557,8 +557,14 @@ def save_user_connection(
                 f"A connection named '{validated['name']}' already exists in another workspace. Choose a different Connection Name."
             )
         conn_id = str(existing["id"])
+        # Preserve the original creator's user_id when another tenant admin updates the connection.
+        update_payload = dict(payload)
+        if existing.get("user_id"):
+            update_payload["user_id"] = existing["user_id"]
+        else:
+            update_payload.pop("user_id", None)
         try:
-            update_query = client.table("user_connections").update(payload).eq("id", conn_id)
+            update_query = client.table("user_connections").update(update_payload).eq("id", conn_id)
             update_query = update_query.eq("tenant_id", tenant_id) if tenant_id else update_query.eq("user_id", user_id)
             response = update_query.execute()
         except Exception as exc:

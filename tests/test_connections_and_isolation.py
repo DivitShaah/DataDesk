@@ -420,6 +420,7 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
             )
         self.assertEqual(first.id, second.id)
         self.assertEqual(len(self.svc.connections), 1)
+        self.assertEqual(self.svc.connections[0]["user_id"], "admin-a")
         self.assertEqual(self.svc.audits[-1]["event_type"], "connection_updated")
 
     def test_delete_user_connection_raises_when_missing_or_unowned_without_dispose_or_audit(self):

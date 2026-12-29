@@ -578,6 +578,13 @@ def _default_cafile() -> str:
     raise RuntimeError("No CA certificate bundle available for TLS verification.")
 
 
+def _bracket_ipv6_host(host: str) -> str:
+    """Wrap bare IPv6 literals in brackets for URL/URI authority components."""
+    if ":" in host and not (host.startswith("[") and host.endswith("]")):
+        return f"[{host}]"
+    return host
+
+
 def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: str, sslmode: str):
     import pymysql
 
@@ -589,6 +596,8 @@ def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: st
         ssl_ctx = ssl.create_default_context()
         ssl_ctx.check_hostname = mode != "verify-ca"
         ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+    elif mode != "preferred":
+        raise ConnectorError(f"Unsupported SSL mode: '{sslmode}'.")
     return pymysql.connect(
         host=clean_host,
         port=int(port),
@@ -621,6 +630,8 @@ def _mssql_connect(
     if mode in ("require", "verify-ca", "verify-full"):
         cafile = _default_cafile()
         validate_host = mode != "verify-ca"
+    elif mode != "preferred":
+        raise ConnectorError(f"Unsupported SSL mode: '{sslmode}'.")
     return pytds.connect(
         server=clean_host,
         port=int(port),
@@ -724,11 +735,7 @@ def _clickhouse_query(host: str, port: int, dbname: str, db_user: str, password:
     scheme = "http" if int(port) in (80, 8123) else "https"
     qs = urllib.parse.urlencode({"database": dbname, "default_format": "JSON"})
     clean_host = _extract_hostname(host)
-    url_host = (
-        f"[{clean_host}]"
-        if ":" in clean_host and not (clean_host.startswith("[") and clean_host.endswith("]"))
-        else clean_host
-    )
+    url_host = _bracket_ipv6_host(clean_host)
     url = f"{scheme}://{url_host}:{int(port)}/?{qs}"
     auth = base64.b64encode(f"{db_user}:{password}".encode("utf-8")).decode("ascii")
     payload = _pinned_http_post_json(
@@ -747,7 +754,7 @@ def _turso_query(db_url: str, auth_token: str, sql: str) -> tuple[list[str], lis
     host = parsed.hostname or ""
     if not host:
         raise ConnectorError("Turso database URL hostname is required.")
-    https_url = f"https://{host}/v2/pipeline"
+    https_url = f"https://{_bracket_ipv6_host(host)}/v2/pipeline"
     body = json.dumps({"requests": [{"type": "execute", "stmt": {"sql": sql}}, {"type": "close"}]}).encode("utf-8")
     payload = _pinned_http_post_json(
         https_url,
@@ -807,7 +814,7 @@ def _databricks_query(host: str, http_path: str, token: str, catalog: str, schem
     wh_id = (http_path or "").strip().rstrip("/").split("/")[-1]
     if not wh_id:
         raise ValueError("Databricks HTTP Path must end with the SQL Warehouse ID.")
-    url = f"https://{clean_host}/api/2.0/sql/statements"
+    url = f"https://{_bracket_ipv6_host(clean_host)}/api/2.0/sql/statements"
     body = {
         "statement": sql,
         "warehouse_id": wh_id,
@@ -924,11 +931,12 @@ def _mongo_client(host: str, port: int, db_user: str, password: str):
 
     clean_host = _extract_hostname(host)
     resolved = _ssrf_check_host(clean_host)
-    if clean_host.endswith(".mongodb.net"):
+    if clean_host.lower().endswith(".mongodb.net"):
         uri = f"mongodb+srv://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{clean_host}/?retryWrites=true&w=majority"
     else:
         target = resolved[0] if resolved else clean_host
-        uri = f"mongodb://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{target}:{int(port)}/"
+        url_host = _bracket_ipv6_host(target)
+        uri = f"mongodb://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{url_host}:{int(port)}/"
     return pymongo.MongoClient(uri, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000)
 
 
@@ -1374,6 +1382,8 @@ def execute_mongodb_readonly(
             raise ConnectorError("MongoDB query 'limit' must be an integer.")
         limit = max(1, min(raw_limit, cap))
 
+    if "pipeline" in spec and spec["pipeline"] is not None and not isinstance(spec["pipeline"], list):
+        raise ConnectorError("MongoDB query 'pipeline' must be a JSON array.")
     use_pipeline = "pipeline" in spec and isinstance(spec["pipeline"], list)
     if use_pipeline:
         if not all(isinstance(stage, dict) for stage in spec["pipeline"]):
