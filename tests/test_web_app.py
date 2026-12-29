@@ -1554,6 +1554,76 @@ class WebAppTests(unittest.TestCase):
         self.assertTrue(any("nl2sql_access_token=new-access-tok" in c for c in cookies), cookies)
         self.assertTrue(any("nl2sql_refresh_token=new-refresh-tok" in c for c in cookies), cookies)
 
+    def test_manual_execute_sql_endpoints_enforce_rbac_ast_and_zero_ai(self):
+        import pandas as pd
+        from types import SimpleNamespace
+
+        solo_user = AuthenticatedUser(
+            user_id="u-solo",
+            email="solo@example.com",
+            full_name="Solo",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-s",
+            refresh_token="ref-s",
+        )
+        summary = SimpleNamespace(
+            id="c-1",
+            provider="postgresql",
+            host="db.example.com",
+            port=5432,
+            dbname="appdb",
+            db_user="ro",
+            sslmode="require",
+            selected_tables=["orders"],
+            cached_schema={"orders": ["id", "total"], "secrets": ["key"]},
+        )
+
+        # 1. Connection manual SQL: permitted SELECT succeeds, disallowed table / DML blocked, zero AI calls
+        req_ok = _make_request("POST", "/api/connections/c-1/execute-sql", json_body={"sql": "SELECT id, total FROM orders LIMIT 5"})
+        req_ok.path_params["conn_id"] = "c-1"
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=solo_user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+            patch("web_app.get_owned_connection_context", return_value=(summary, MagicMock(), "pw", {})),
+            patch("web_app.execute_read_only_query", return_value=pd.DataFrame([{"id": 1, "total": 99}])) as mock_exec,
+            patch("services.ai_gateway.invoke_ai_chat", side_effect=AssertionError("AI must not be called")),
+        ):
+            res = _run(web_app.api_connections_execute_sql(req_ok))
+        self.assertEqual(res.status_code, 200)
+        body = json.loads(res.body.decode("utf-8"))
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["row_count"], 1)
+        mock_exec.assert_called_once()
+        self.assertEqual(mock_exec.call_args.kwargs["allowed_tables"], frozenset({"orders"}))
+
+        # 2. Dataset manual SQL: real SQLite read-only execution succeeds on SELECT, blocks DELETE
+        from sqlalchemy import create_engine
+
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE sales (id INT, amount INT)")
+            conn.exec_driver_sql("INSERT INTO sales VALUES (1, 250)")
+
+        req_ds_ok = _make_request("POST", "/api/datasets/d-1/execute-sql", json_body={"sql": "SELECT id, amount FROM sales"})
+        req_ds_ok.path_params["dataset_id"] = "d-1"
+        req_ds_bad = _make_request("POST", "/api/datasets/d-1/execute-sql", json_body={"sql": "DELETE FROM sales"})
+        req_ds_bad.path_params["dataset_id"] = "d-1"
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=solo_user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: eng, "Table sales", {"sales"})),
+        ):
+            r_ok = _run(web_app.api_datasets_execute_sql(req_ds_ok))
+            r_bad = _run(web_app.api_datasets_execute_sql(req_ds_bad))
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(json.loads(r_ok.body.decode("utf-8"))["rows"], [{"id": 1, "amount": 250}])
+        self.assertEqual(r_bad.status_code, 400)
+        eng.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

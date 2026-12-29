@@ -69,6 +69,7 @@ from services.connectors import (
     CONNECTOR_CATALOG,
     DATASET_QUERY_LANGUAGES,
     POSTGRES_WIRE_PROVIDERS,
+    ConnectorError,
     execute_connector_readonly_query,
     execute_mongodb_readonly,
     resolve_target_language,
@@ -90,7 +91,7 @@ from services.export_service import (
     recommend_chart_spec,
     sanitize_filename,
 )
-from services.query_execution import MAX_RETURNED_ROWS
+from services.query_execution import MAX_RETURNED_ROWS, execute_read_only_query
 from services.query_service import (
     process_custom_postgres_question,
     process_demo_question,
@@ -98,6 +99,7 @@ from services.query_service import (
 )
 from services.security import SlidingWindowRateLimiter
 from services.sql_generation import generate_sql_demo
+from services.sql_validation import SQLValidationError
 from services.sql_validation import ALLOWED_TABLES, format_sql_for_display
 from services.supabase_client import SupabaseConfigError
 from services.tenant_service import (
@@ -1006,6 +1008,49 @@ async def api_presentation_query(request: Request) -> JSONResponse:
     return JSONResponse(serialized, background=bg_task)
 
 
+async def api_presentation_execute_sql(request: Request) -> JSONResponse:
+    """Execute user-edited read-only SQL against the presentation demo DB (zero AI tokens)."""
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    if user.role != "demo":
+        return JSONResponse(
+            {"error": "Presentation Demo workspace requires a demo account."},
+            status_code=403,
+        )
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="pres_sql")
+    if limited is not None:
+        return limited
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    raw_sql = str(body.get("sql") or "").strip()
+    if not raw_sql:
+        return JSONResponse({"error": "SQL query is required."}, status_code=400)
+    try:
+        df = execute_read_only_query(
+            _get_company_engine(),
+            raw_sql,
+            allowed_tables=ALLOWED_TABLES,
+            max_rows=MAX_RETURNED_ROWS,
+        )
+    except SQLValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:
+        logger.warning("Presentation manual SQL failed: %s", exc.__class__.__name__)
+        return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
+    table = _serialize_dataframe(df)
+    return JSONResponse({
+        "status": "ok",
+        "sql": raw_sql,
+        "truncated": table["row_count"] >= MAX_RETURNED_ROWS,
+        "row_cap": MAX_RETURNED_ROWS,
+        "query_language_label": "PostgreSQL",
+        **table,
+    })
+
+
 async def api_connectors_catalog(_request: Request) -> JSONResponse:
     return JSONResponse({"connectors": CONNECTOR_CATALOG, "dataset_languages": DATASET_QUERY_LANGUAGES})
 
@@ -1464,6 +1509,111 @@ async def api_connections_query(request: Request) -> JSONResponse:
     return JSONResponse(serialized, background=bg_task)
 
 
+def _execute_connection_manual_sql(
+    summary: Any,
+    engine: Any,
+    secret: str,
+    extra: dict[str, Any],
+    raw_sql: str,
+    permitted: list[str],
+) -> tuple[dict[str, Any], str]:
+    """Validate and execute user-edited read-only SQL/Mongo query on a connection."""
+    allowed_frozenset = frozenset(permitted)
+    meta = CONNECTOR_BY_ID.get(summary.provider) or {}
+    label = str(meta.get("label") or meta.get("dialect") or "SQL")
+    if summary.provider in POSTGRES_WIRE_PROVIDERS and engine is not None:
+        df = execute_read_only_query(
+            engine,
+            raw_sql,
+            allowed_tables=allowed_frozenset,
+            max_rows=MAX_RETURNED_ROWS,
+        )
+    elif summary.provider == "mongodb":
+        df = execute_mongodb_readonly(
+            host=summary.host,
+            port=summary.port,
+            dbname=summary.dbname,
+            db_user=summary.db_user,
+            password=secret,
+            query_json=raw_sql,
+            allowed_collections=allowed_frozenset,
+            max_rows=MAX_RETURNED_ROWS,
+        )
+        label = "MongoDB"
+    else:
+        df = execute_connector_readonly_query(
+            provider=summary.provider,
+            host=summary.host,
+            port=summary.port,
+            dbname=summary.dbname,
+            db_user=summary.db_user,
+            password=secret,
+            sslmode=summary.sslmode,
+            extra=extra,
+            sql=raw_sql,
+            allowed_tables=allowed_frozenset,
+            max_rows=MAX_RETURNED_ROWS,
+        )
+    table = _serialize_dataframe(df)
+    return {
+        "status": "ok",
+        "sql": raw_sql,
+        "truncated": table["row_count"] >= MAX_RETURNED_ROWS,
+        "row_cap": MAX_RETURNED_ROWS,
+        "query_language_label": label,
+        **table,
+    }, label
+
+
+async def api_connections_execute_sql(request: Request) -> JSONResponse:
+    """Execute user-edited read-only SQL on a permitted connection without AI tokens."""
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="conn_sql")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    if tenant_ctx is not None and not tenant_ctx.can_query:
+        return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
+    conn_id = request.path_params["conn_id"]
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    raw_sql = str(body.get("sql") or "").strip()
+    if not raw_sql:
+        return JSONResponse({"error": "SQL query is required."}, status_code=400)
+    try:
+        summary, engine, secret, extra = get_owned_connection_context(
+            user_id=user.user_id,
+            connection_id=conn_id,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+        )
+    except ConnectionServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    base_permitted = summary.selected_tables or list(summary.cached_schema.keys())
+    has_access, permitted = filter_tables_for_role(
+        tenant_ctx,
+        source_type="connection",
+        source_id=summary.id,
+        source_tables=base_permitted,
+    )
+    if not has_access or not permitted:
+        return JSONResponse(
+            {"error": "Access denied: your department role does not have permission for this database."},
+            status_code=403,
+        )
+    try:
+        payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
+    except (SQLValidationError, ConnectorError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:
+        logger.warning("Connection manual SQL failed (%s): %s", summary.provider, exc.__class__.__name__)
+        return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
+    return JSONResponse(payload)
+
+
 async def api_datasets_list(request: Request) -> JSONResponse:
     try:
         user = _require_verified_user(request)
@@ -1702,6 +1852,81 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             )
         bg_task = BackgroundTask(_log_ds_query)
     return JSONResponse(serialized, background=bg_task)
+
+
+def _execute_dataset_manual_sql(
+    engine_factory: Any,
+    raw_sql: str,
+    role_tables: list[str],
+) -> dict[str, Any]:
+    """Validate and execute user-edited read-only SQLite SQL on an uploaded dataset."""
+    allowed_frozenset = frozenset(role_tables)
+    df = execute_readonly_sqlite_query(
+        engine_factory(),
+        raw_sql,
+        None,
+        allowed_tables=allowed_frozenset,
+        max_rows=MAX_RETURNED_ROWS,
+    )
+    table = _serialize_dataframe(df)
+    return {
+        "status": "ok",
+        "sql": raw_sql,
+        "truncated": table["row_count"] >= MAX_RETURNED_ROWS,
+        "row_cap": MAX_RETURNED_ROWS,
+        "query_language_label": "SQLite",
+        **table,
+    }
+
+
+async def api_datasets_execute_sql(request: Request) -> JSONResponse:
+    """Execute user-edited read-only SQL on a permitted uploaded dataset without AI tokens."""
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="ds_sql")
+    if limited is not None:
+        return limited
+    try:
+        user = _require_verified_user(request)
+        tenant_ctx = _resolve_tenant_ctx(user, request)
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    if tenant_ctx is not None and not tenant_ctx.can_query:
+        return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
+    owner_key = tenant_ctx.tenant_id if tenant_ctx else user.user_id
+    dataset_id = request.path_params["dataset_id"]
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    raw_sql = str(body.get("sql") or "").strip()
+    if not raw_sql:
+        return JSONResponse({"error": "SQL query is required."}, status_code=400)
+    try:
+        _ef, _sp, base_tables = get_owned_dataset_context(owner_key, dataset_id)
+    except DatasetServiceError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    has_access, role_tables = filter_tables_for_role(
+        tenant_ctx,
+        source_type="dataset",
+        source_id=dataset_id,
+        source_tables=sorted(base_tables),
+    )
+    if not has_access or not role_tables:
+        return JSONResponse(
+            {"error": "Access denied: your department role does not have permission for this dataset."},
+            status_code=403,
+        )
+    engine_factory, _sp2, _allowed = get_owned_dataset_context(
+        owner_key,
+        dataset_id,
+        allowed_tables_filter=set(role_tables),
+    )
+    try:
+        payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
+    except SQLValidationError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:
+        logger.warning("Dataset manual SQL failed: %s", exc.__class__.__name__)
+        return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
+    return JSONResponse(payload)
 
 
 def _require_tenant_admin(request: Request) -> tuple[AuthenticatedUser, TenantContext]:
@@ -2381,6 +2606,7 @@ routes = [
     Route("/api/auth/oauth/{provider}", api_auth_oauth_start, methods=["GET"]),
     Route("/api/workspace/history", api_workspace_history, methods=["GET"]),
     Route("/api/workspace/presentation/query", api_presentation_query, methods=["POST"]),
+    Route("/api/workspace/presentation/execute-sql", api_presentation_execute_sql, methods=["POST"]),
     Route("/api/connectors", api_connectors_catalog, methods=["GET"]),
     Route("/api/connections", api_connections_list, methods=["GET"]),
     Route("/api/connections/test", api_connections_test, methods=["POST"]),
@@ -2389,11 +2615,13 @@ routes = [
     Route("/api/connections/{conn_id}/refresh", api_connections_refresh, methods=["POST"]),
     Route("/api/connections/{conn_id}", api_connections_delete, methods=["DELETE"]),
     Route("/api/connections/{conn_id}/query", api_connections_query, methods=["POST"]),
+    Route("/api/connections/{conn_id}/execute-sql", api_connections_execute_sql, methods=["POST"]),
     Route("/api/datasets", api_datasets_list, methods=["GET"]),
     Route("/api/datasets/upload", api_datasets_upload, methods=["POST"]),
     Route("/api/datasets/import-url", api_datasets_import_url, methods=["POST"]),
     Route("/api/datasets/{dataset_id}", api_datasets_delete, methods=["DELETE"]),
     Route("/api/datasets/{dataset_id}/query", api_datasets_query, methods=["POST"]),
+    Route("/api/datasets/{dataset_id}/execute-sql", api_datasets_execute_sql, methods=["POST"]),
     Route("/api/tenant/create", api_tenant_create, methods=["POST"]),
     Route("/api/tenant/join", api_tenant_join, methods=["POST"]),
     Route("/api/tenant/overview", api_tenant_overview, methods=["GET"]),

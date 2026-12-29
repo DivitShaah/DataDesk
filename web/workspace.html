@@ -70,6 +70,11 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .metric-label{font-size:12px;color:var(--muted);margin-bottom:4px}
 .metric-val{font-size:24px;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
 .sql-box{background:rgba(5,5,7,.92);border:1px solid var(--border);border-radius:8px;padding:14px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;color:#e9eef8;white-space:pre-wrap;overflow-wrap:anywhere}
+.sql-editor{width:100%;min-height:96px;background:rgba(5,5,7,.92);border:1px solid var(--border);border-radius:8px;padding:12px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;color:#e9eef8;resize:vertical;outline:none;transition:border-color .15s}
+.sql-editor:focus{border-color:rgba(255,255,255,.38)}
+.sql-editor-status{font-size:12px;margin-top:6px;color:var(--muted)}
+.sql-editor-status.ok{color:#64d6a5}
+.sql-editor-status.err{color:#fca5a5}
 .summary-box{background:rgba(186,208,255,.08);border:1px solid rgba(186,208,255,.28);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.55;color:#eef3ff}
 .error-box{background:rgba(190,55,45,.14);border:1px solid rgba(255,115,105,.45);border-radius:8px;padding:12px 14px;color:#ffd5d1;font-size:13.5px}
 .ok-box{background:rgba(60,180,120,.14);border:1px solid rgba(90,220,150,.4);border-radius:8px;padding:11px 14px;color:#d6ffe7;font-size:13.5px}
@@ -1963,7 +1968,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     return '<div class="table-wrap"><table>'+thead+tbody+"</table></div>";
   }
 
-  function renderOutcome(containerEl, outcome, rerunFn){
+  function renderOutcome(containerEl, outcome, rerunFn, execEndpoint){
     containerEl.innerHTML = "";
     if(!outcome) return;
     if(outcome.status === "clarify"){
@@ -2013,12 +2018,17 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         ? 'Results (showing 1\u2013'+Math.min(pageSize, totalRows)+' of '+totalRows+' rows)'
         : 'Results ('+totalRows+' row'+(totalRows===1?"":"s")+')';
       var canExport = !(state.user && state.user.tenant && state.user.tenant.can_export === false);
+      var originalSql = item.sql || "";
+      var canEditSql = !!execEndpoint;
       card.innerHTML = header + summaryHtml +
-        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated '+esc(qLangLabel)+'</span><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        '<div class="row-between" style="margin-top:14px"><span class="section-label" style="margin:0">Generated '+esc(qLangLabel)+(canEditSql ? ' &middot; Editable' : '')+'</span><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        (canEditSql ? '<button type="button" class="btn btn-ghost btn-sm reset-sql-btn">Reset</button><button type="button" class="btn btn-solid btn-sm run-sql-btn" title="Run edited query (0 AI tokens • Ctrl+Enter)">Run Edited SQL</button>' : '') +
         '<button type="button" class="btn btn-ghost btn-sm copy-sql-btn">Copy Query</button>' +
         (canExport ? '<button type="button" class="btn btn-ghost btn-sm export-pdf-btn">Export PDF (Query + Output)</button>' : '') +
         '</div></div>' +
-        '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>' +
+        (canEditSql
+          ? '<textarea class="sql-editor" spellcheck="false" aria-label="Editable query" style="margin-top:6px">'+esc(item.sql)+'</textarea><div class="sql-editor-status">Read-only AST verified &middot; Edit and press Ctrl+Enter or Run Edited SQL (0 AI tokens).</div>'
+          : '<pre class="sql-box" style="margin-top:6px">'+esc(item.sql)+'</pre>') +
         (item.explanation ? '<div class="section-label">How it works</div><p class="muted">'+esc(item.explanation)+'</p>' : "") +
         '<div class="row-between" style="margin-top:14px"><span class="section-label res-count-lbl" style="margin:0">'+countLabel+'</span>' +
         (canExport ? '<div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-ghost btn-sm export-csv-btn">Export Data (CSV)</button><button type="button" class="btn btn-ghost btn-sm export-xlsx-btn">Export Data (Excel)</button></div>' : '') +
@@ -2052,8 +2062,62 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           if(targetPage !== curPage) renderPage(targetPage);
         };
       }
+      var sqlEditorEl = card.querySelector(".sql-editor");
+      var sqlStatusEl = card.querySelector(".sql-editor-status");
+      var resetSqlBtn = card.querySelector(".reset-sql-btn");
+      var runSqlBtn = card.querySelector(".run-sql-btn");
+      if(resetSqlBtn && sqlEditorEl){
+        resetSqlBtn.addEventListener("click", function(){
+          sqlEditorEl.value = originalSql;
+          if(sqlStatusEl){ sqlStatusEl.className = "sql-editor-status"; sqlStatusEl.textContent = "Reset to original AI-generated query."; }
+        });
+      }
+      if(runSqlBtn && sqlEditorEl){
+        async function executeEditedSql(){
+          var edited = sqlEditorEl.value.trim();
+          if(!edited){
+            if(sqlStatusEl){ sqlStatusEl.className = "sql-editor-status err"; sqlStatusEl.textContent = "Query cannot be empty."; }
+            return;
+          }
+          runSqlBtn.disabled = true; runSqlBtn.textContent = "Running...";
+          if(sqlStatusEl){ sqlStatusEl.className = "sql-editor-status"; sqlStatusEl.textContent = "Validating and executing read-only query..."; }
+          var t0 = performance.now();
+          try{
+            var r = await api(execEndpoint, {method:"POST", body: JSON.stringify({sql: edited})});
+            if(!r.ok || r.data.status !== "ok"){
+              if(sqlStatusEl){ sqlStatusEl.className = "sql-editor-status err"; sqlStatusEl.textContent = (r.data && r.data.error) || "Query blocked or failed."; }
+              return;
+            }
+            var ms = Math.max(1, Math.round(performance.now() - t0));
+            item.sql = r.data.sql || edited;
+            item.columns = r.data.columns || [];
+            item.rows = r.data.rows || [];
+            item.row_count = r.data.row_count || 0;
+            item.truncated = !!r.data.truncated;
+            totalRows = item.rows.length;
+            totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+            curPage = 0;
+            var slot = card.querySelector(".res-table-slot");
+            if(slot) slot.innerHTML = renderTableHtml(item.columns, item.rows, pageSize, 0);
+            var cntLbl = card.querySelector(".res-count-lbl");
+            if(cntLbl) cntLbl.textContent = totalRows > pageSize
+              ? "Results (showing 1\u2013" + Math.min(pageSize, totalRows) + " of " + totalRows + " rows)"
+              : "Results (" + totalRows + " row" + (totalRows === 1 ? "" : "s") + ")";
+            if(sqlStatusEl){ sqlStatusEl.className = "sql-editor-status ok"; sqlStatusEl.textContent = "Executed in " + ms + "ms \u00b7 Read-Only Verified \u00b7 0 AI tokens used."; }
+          } catch(_e){
+            if(sqlStatusEl){ sqlStatusEl.className = "sql-editor-status err"; sqlStatusEl.textContent = "Network error while executing query."; }
+          } finally {
+            runSqlBtn.disabled = false; runSqlBtn.textContent = "Run Edited SQL";
+          }
+        }
+        runSqlBtn.addEventListener("click", executeEditedSql);
+        sqlEditorEl.addEventListener("keydown", function(e){
+          if((e.ctrlKey || e.metaKey) && e.key === "Enter"){ e.preventDefault(); executeEditedSql(); }
+        });
+      }
       card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
-        navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
+        var curSql = sqlEditorEl ? sqlEditorEl.value : (item.sql || "");
+        navigator.clipboard && navigator.clipboard.writeText(curSql);
         e.target.textContent = "Copied"; setTimeout(function(){ e.target.textContent = "Copy Query"; }, 1200);
       });
       var pdfBtn = card.querySelector(".export-pdf-btn");
@@ -2109,7 +2173,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     btn.disabled = true; btn.textContent = "Generating SQL...";
     try{
       var res = await api("/api/workspace/presentation/query", {method:"POST", body: JSON.stringify({question: qEl.value})});
-      renderOutcome(document.getElementById("pres-output"), res.data, function(opt){ runPresentation(opt); });
+      renderOutcome(document.getElementById("pres-output"), res.data, function(opt){ runPresentation(opt); }, "/api/workspace/presentation/execute-sql");
     } catch(_err){
       document.getElementById("pres-output").innerHTML = '<div class="panel"><div class="error-box">Network error while contacting server. Please try again.</div></div>';
     } finally {
@@ -2567,9 +2631,12 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var endpoint = selVal.indexOf("ds:") === 0
       ? "/api/datasets/" + selVal.slice(3) + "/query"
       : "/api/connections/" + selVal.slice(3) + "/query";
+    var execEndpoint = selVal.indexOf("ds:") === 0
+      ? "/api/datasets/" + selVal.slice(3) + "/execute-sql"
+      : "/api/connections/" + selVal.slice(3) + "/execute-sql";
     try{
       var res = await api(endpoint, {method:"POST", body: JSON.stringify({question: qEl.value, target_language: targetLang})});
-      renderOutcome(document.getElementById("cust-output"), res.data, function(opt){ runCustomerQuery(opt); });
+      renderOutcome(document.getElementById("cust-output"), res.data, function(opt){ runCustomerQuery(opt); }, execEndpoint);
     } catch(_err){
       document.getElementById("cust-output").innerHTML = '<div class="panel"><div class="error-box">Network error while contacting server. Please try again.</div></div>';
     } finally {
