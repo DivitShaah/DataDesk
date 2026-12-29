@@ -862,7 +862,15 @@ class LowBillingSecurityRegressionTests(unittest.TestCase):
     def test_validate_https_url_rejects_empty_and_invalid_port(self):
         from services.ai_providers import _validate_and_resolve_https_url
 
-        for bad_url in ("", "   ", "https://api.example.com:notaport/v1", "https://api.example.com:99999/v1"):
+        for bad_url in (
+            "",
+            "   ",
+            "https://api.example.com:notaport/v1",
+            "https://api.example.com:99999/v1",
+            "https://93.184.216.34:notaport/v1",
+            "https://93.184.216.34:99999/v1",
+            "https://[2606:4700:4700::1111]:99999/v1",
+        ):
             with self.subTest(bad_url=bad_url):
                 with self.assertRaises(ProviderCallError) as ctx:
                     _validate_and_resolve_https_url(bad_url)

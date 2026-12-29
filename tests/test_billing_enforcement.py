@@ -1425,6 +1425,59 @@ class Milestone2BillingTests(unittest.TestCase):
         with self.assertRaises(BillingAccessError):
             reconcile_tenant_credit_balance("t-1", service_client_factory=lambda: svc)
 
+    def test_commit_deferred_trial_unit_keeps_inflight_slot_on_retryable_failure(self):
+        from services import ai_gateway
+
+        tok = set_ai_request_context(
+            tenant_id="t-retry",
+            user_id="u-retry",
+            workspace_scope="tenant",
+            defer_trial_unit=True,
+        )
+        key = ("tenant", "t-retry")
+        try:
+            req_ctx = ai_gateway.get_ai_request_context()
+            req_ctx["_deferred_trial_pending"] = {
+                "scope": "tenant",
+                "tenant_id": "t-retry",
+                "user_id": "u-retry",
+                "provider": "groq",
+                "model": "llama-3.3-70b-versatile",
+                "question_id": "q-retry-1",
+            }
+            self.assertTrue(
+                ai_gateway._acquire_deferred_trial_inflight(
+                    req_ctx,
+                    scope="tenant",
+                    entity_id="t-retry",
+                    remaining=1,
+                    error_code="free_quota_exhausted",
+                    error_message="exhausted",
+                )
+            )
+            self.assertEqual(ai_gateway._DEFERRED_TRIAL_INFLIGHT.get(key), 1)
+
+            # Transient reserve failure keeps _deferred_trial_pending and must keep the in-flight slot
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.reserve_tenant_usage",
+                side_effect=RuntimeError("transient db error"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    ai_gateway.commit_deferred_trial_unit()
+            self.assertIsNotNone(req_ctx.get("_deferred_trial_pending"))
+            self.assertEqual(ai_gateway._DEFERRED_TRIAL_INFLIGHT.get(key), 1)
+
+            # Retry succeeds -> clears pending and releases in-flight slot
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.reserve_tenant_usage"
+            ), patch("services.ai_gateway.settle_tenant_usage"):
+                self.assertTrue(ai_gateway.commit_deferred_trial_unit())
+            self.assertIsNone(req_ctx.get("_deferred_trial_pending"))
+            self.assertNotIn(key, ai_gateway._DEFERRED_TRIAL_INFLIGHT)
+        finally:
+            reset_ai_request_context(tok)
+        self.assertNotIn(key, ai_gateway._DEFERRED_TRIAL_INFLIGHT)
+
 
 if __name__ == "__main__":
     unittest.main()

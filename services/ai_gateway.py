@@ -186,8 +186,9 @@ def commit_deferred_trial_unit() -> bool:
             return True
         return False
     finally:
-        # Release only after settle completes so concurrent callers see the updated DB count.
-        _release_deferred_trial_inflight(req_ctx)
+        # Keep the in-flight slot while pending stays set for retry; reset_ai_request_context cleans up.
+        if not req_ctx.get("_deferred_trial_pending"):
+            _release_deferred_trial_inflight(req_ctx)
 
 
 def get_ai_request_context() -> dict[str, Any] | None:

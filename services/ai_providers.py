@@ -103,6 +103,13 @@ def _validate_and_resolve_https_url(base_url: str) -> tuple[str, list[str]]:
             "Custom provider endpoint cannot target localhost or internal hosts.",
         )
     try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider endpoint contains an invalid port.",
+        ) from exc
+    try:
         ipaddress.ip_address(host)
         if not _is_public_ip(host):
             raise ProviderCallError(
@@ -112,14 +119,6 @@ def _validate_and_resolve_https_url(base_url: str) -> tuple[str, list[str]]:
         return cleaned, [host]
     except ValueError:
         pass
-
-    try:
-        port = parsed.port or 443
-    except ValueError as exc:
-        raise ProviderCallError(
-            "bad_request",
-            "Custom provider endpoint contains an invalid port.",
-        ) from exc
     try:
         addr_info = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
