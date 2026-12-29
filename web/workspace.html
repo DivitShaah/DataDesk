@@ -10,15 +10,21 @@
 <link rel="prefetch" href="/">
 <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet">
 <style>
-html,body{background:#000000 !important;color:#ffffff;min-height:100%}
+:root,[data-theme="dark"]{
+  --bg:#000000;--text:#ffffff;--muted:#9a9a9a;--border:rgba(255,255,255,.16);--border-soft:rgba(255,255,255,.10);
+  --surface:rgba(12,12,15,.80);--surface-elevated:rgba(20,20,25,.88);--input-bg:rgba(6,6,8,.9);--sql-bg:rgba(5,5,7,.92);--sql-text:#e9eef8;
+  --btn-solid-bg:#f4f4f6;--btn-solid-fg:#111113;--btn-ghost-bg:rgba(255,255,255,.06);--btn-ghost-fg:#ffffff;
+}
+[data-theme="light"]{
+  --bg:#f6f7f9;--text:#141417;--muted:#5c5c68;--border:rgba(20,20,23,.14);--border-soft:rgba(20,20,23,.09);
+  --surface:#ffffff;--surface-elevated:#f0f1f5;--input-bg:#ffffff;--sql-bg:#f3f5f8;--sql-text:#141417;
+  --btn-solid-bg:#141417;--btn-solid-fg:#ffffff;--btn-ghost-bg:rgba(20,20,23,.05);--btn-ghost-fg:#141417;
+}
+html,body{background:var(--bg) !important;color:var(--text);min-height:100%;transition:background .18s,color .18s}
 *{box-sizing:border-box;margin:0;padding:0}
 :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 .skip-link{position:absolute;left:-9999px;top:12px;background:#fff;color:#000;padding:8px 14px;border-radius:6px;font-weight:600;z-index:200;text-decoration:none}
 .skip-link:focus{left:16px}
-:root{
-  --bg:#000000;--text:#ffffff;--muted:#9a9a9a;--border:rgba(255,255,255,.16);--border-soft:rgba(255,255,255,.10);
-  --surface:rgba(12,12,15,.80);--surface-elevated:rgba(20,20,25,.88);
-}
 body{font-family:"Inter",system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;overflow-x:hidden;position:relative}
 a{color:inherit;text-decoration:none}
 button,input,select,textarea{font-family:inherit;color:inherit}
@@ -42,10 +48,10 @@ button,input,select,textarea{font-family:inherit;color:inherit}
 
 .btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 16px;border-radius:8px;font-size:13.5px;font-weight:500;letter-spacing:0;cursor:pointer;white-space:nowrap;transition:background-color .18s,border-color .18s,opacity .18s}
 .btn:disabled{opacity:.55;cursor:not-allowed}
-.btn-solid{background:#f4f4f6;color:#111113;border:1px solid #f4f4f6}
-.btn-solid:hover:not(:disabled){background:#ffffff;border-color:#ffffff}
-.btn-ghost{background:rgba(255,255,255,.06);color:#fff;border:1px solid rgba(255,255,255,.16)}
-.btn-ghost:hover:not(:disabled){border-color:rgba(255,255,255,.36);background:rgba(255,255,255,.12)}
+.btn-solid{background:var(--btn-solid-bg);color:var(--btn-solid-fg);border:1px solid var(--btn-solid-bg)}
+.btn-solid:hover:not(:disabled){opacity:.9}
+.btn-ghost{background:var(--btn-ghost-bg);color:var(--btn-ghost-fg);border:1px solid var(--border)}
+.btn-ghost:hover:not(:disabled){border-color:var(--muted);background:var(--surface-elevated)}
 .btn-sm{height:32px;padding:0 12px;font-size:12.5px}
 
 .shell{width:100%;max-width:1100px;margin:0 auto;padding:20px 24px 72px;flex:1}
@@ -53,25 +59,25 @@ button,input,select,textarea{font-family:inherit;color:inherit}
 .page-title{font-size:32px;font-weight:500;letter-spacing:-.035em;line-height:1.15;margin-bottom:16px}
 .page-title em{font-family:"Instrument Serif","Times New Roman",Times,serif;font-style:italic;font-weight:400;font-size:1.08em;color:#dcdce2}
 .muted{color:var(--muted);font-size:14px;line-height:1.55}
-.field-label{display:block;font-size:13px;font-weight:500;color:#d8d8d8;margin-bottom:8px}
-textarea,input[type="text"],input[type="email"],input[type="password"],input[type="number"],select{width:100%;background:rgba(6,6,8,.9);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:14px;color:#fff;outline:none;transition:border-color .18s,box-shadow .18s}
-textarea:focus,input:focus,select:focus{border-color:rgba(255,255,255,.55);box-shadow:0 0 0 3px rgba(255,255,255,.08)}
+.field-label{display:block;font-size:13px;font-weight:500;color:var(--text);opacity:.86;margin-bottom:8px}
+textarea,input[type="text"],input[type="email"],input[type="password"],input[type="number"],select{width:100%;background:var(--input-bg);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:14px;color:var(--text);outline:none;transition:border-color .18s,box-shadow .18s}
+textarea:focus,input:focus,select:focus{border-color:var(--muted);box-shadow:0 0 0 3px rgba(128,128,128,.14)}
 textarea{min-height:92px;resize:vertical;line-height:1.5}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 16px}
 .chip{background:rgba(255,255,255,.05);border:1px solid var(--border-soft);border-radius:6px;padding:7px 11px;font-size:12.5px;color:#d8d8d8;cursor:pointer;text-align:left}
 .chip:hover{border-color:rgba(255,255,255,.5);background:rgba(255,255,255,.1);color:#fff}
 .tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--border-soft);padding-bottom:12px}
 .tab-btn{background:transparent;border:1px solid transparent;border-radius:6px;padding:8px 14px;font-size:13.5px;color:var(--muted);cursor:pointer}
-.tab-btn.active{background:rgba(255,255,255,.1);border-color:var(--border);color:#fff}
+.tab-btn.active{background:var(--surface-elevated);border-color:var(--border);color:var(--text)}
 .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
 .metric-card{background:var(--surface-elevated);border:1px solid var(--border-soft);border-radius:10px;padding:14px 16px}
 .metric-label{font-size:12px;color:var(--muted);margin-bottom:4px}
 .metric-val{font-size:24px;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
-.sql-box{background:rgba(5,5,7,.92);border:1px solid var(--border);border-radius:8px;padding:14px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;color:#e9eef8;white-space:pre-wrap;overflow-wrap:anywhere}
-.sql-editor{width:100%;min-height:96px;background:rgba(5,5,7,.92);border:1px solid var(--border);border-radius:8px;padding:12px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;color:#e9eef8;resize:vertical;outline:none;transition:border-color .15s}
-.sql-editor:focus{border-color:rgba(255,255,255,.38)}
+.sql-box{background:var(--sql-bg);border:1px solid var(--border);border-radius:8px;padding:14px 16px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;color:var(--sql-text);white-space:pre-wrap;overflow-wrap:anywhere}
+.sql-editor{width:100%;min-height:96px;background:var(--sql-bg);border:1px solid var(--border);border-radius:8px;padding:12px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;color:var(--sql-text);resize:vertical;outline:none;transition:border-color .15s}
+.sql-editor:focus{border-color:var(--muted)}
 .sql-editor-status{font-size:12px;margin-top:6px;color:var(--muted)}
 .sql-editor-status.ok{color:#64d6a5}
 .sql-editor-status.err{color:#fca5a5}
@@ -84,6 +90,24 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .dash-bar-row{display:flex;align-items:center;gap:10px;font-size:12.5px}
 .dash-bar-track{flex:1;height:8px;background:rgba(255,255,255,.08);border-radius:999px;overflow:hidden}
 .dash-bar-fill{height:100%;background:linear-gradient(90deg,#34d399,#10b981);border-radius:999px}
+.theme-seg{display:inline-flex;align-items:center;padding:2px;border-radius:8px;border:1px solid var(--border);background:var(--surface)}
+.theme-seg button{border:0;background:transparent;color:var(--muted);padding:4px 9px;border-radius:6px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.2}
+.theme-seg button.active{background:var(--btn-solid-bg);color:var(--btn-solid-fg)}
+[data-theme="light"] .hero-photo{display:none}
+[data-theme="light"] .logo{color:#141417}
+[data-theme="light"] #site-nav a,[data-theme="light"] #site-nav button.nav-pill{background:#ffffff;border-color:var(--border);color:#4b4b55}
+[data-theme="light"] #site-nav button.nav-pill.active{background:#141417;border-color:#141417;color:#ffffff}
+[data-theme="light"] .page-title em{color:#3f3f46}
+[data-theme="light"] .chip{background:#ffffff;color:#27272a}
+[data-theme="light"] .chip:hover{background:#f0f1f5;color:#141417}
+[data-theme="light"] .dash-bar-track{background:rgba(20,20,23,.10)}
+[data-theme="light"] .ws-loader{background:rgba(246,247,249,.95);color:#141417}
+[data-theme="light"] .sql-editor-status.ok{color:#059669}
+[data-theme="light"] .sql-editor-status.err{color:#dc2626}
+[data-theme="light"] .error-box{background:rgba(220,38,38,.08);color:#b91c1c;border-color:rgba(220,38,38,.3)}
+[data-theme="light"] .summary-box{background:rgba(37,99,235,.06);color:#1e3a8a;border-color:rgba(37,99,235,.22)}
+[data-theme="light"] th{color:#52525b}
+[data-theme="light"] td,[data-theme="light"] th{border-color:var(--border-soft)}
 .summary-box{background:rgba(186,208,255,.08);border:1px solid rgba(186,208,255,.28);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.55;color:#eef3ff}
 .error-box{background:rgba(190,55,45,.14);border:1px solid rgba(255,115,105,.45);border-radius:8px;padding:12px 14px;color:#ffd5d1;font-size:13.5px}
 .ok-box{background:rgba(60,180,120,.14);border:1px solid rgba(90,220,150,.4);border-radius:8px;padding:11px 14px;color:#d6ffe7;font-size:13.5px}
@@ -305,8 +329,17 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   textarea,input[type="text"],input[type="email"],input[type="password"],input[type="number"],select{font-size:16px}
 }
 </style>
+<script>
+(function(){
+  try{
+    var t = localStorage.getItem("datadesk_theme") || "system";
+    var r = t === "system" ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : t;
+    document.documentElement.setAttribute("data-theme", r === "light" ? "light" : "dark");
+  }catch(_e){}
+})();
+</script>
 </head>
-<body style="background:#000;color:#fff">
+<body>
 <a class="skip-link" href="#main-content">Skip to workspace</a>
 <div class="ws-loader" id="ws-loader"><div><span class="spinner"></span>Loading workspace</div></div>
 <div class="grain"></div>
@@ -322,6 +355,11 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       <button type="button" class="nav-pill hidden" id="nav-admin-btn">Admin</button>
     </nav>
     <div class="header-right">
+      <div class="theme-seg" id="ws-theme-toggle" role="group" aria-label="Theme mode">
+        <button type="button" data-theme-opt="system">System</button>
+        <button type="button" data-theme-opt="dark">Dark</button>
+        <button type="button" data-theme-opt="light">Light</button>
+      </div>
       <span id="header-user-pill" class="muted" style="font-size:12.5px">Verifying session</span>
       <button type="button" id="header-signout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
     </div>
@@ -4047,6 +4085,36 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       btn.disabled = false; btn.textContent = "Save & Discover Schema";
     }
   });
+
+  (function initThemeToggle(){
+    function applyTheme(mode){
+      var m = (mode === "light" || mode === "dark" || mode === "system") ? mode : "system";
+      try{ localStorage.setItem("datadesk_theme", m); }catch(_e){}
+      var resolved = m === "system"
+        ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+        : m;
+      document.documentElement.setAttribute("data-theme", resolved);
+      document.querySelectorAll("#ws-theme-toggle [data-theme-opt]").forEach(function(b){
+        b.classList.toggle("active", b.dataset.themeOpt === m);
+      });
+    }
+    var saved = "system";
+    try{ saved = localStorage.getItem("datadesk_theme") || "system"; }catch(_e){}
+    applyTheme(saved);
+    document.querySelectorAll("#ws-theme-toggle [data-theme-opt]").forEach(function(btn){
+      btn.addEventListener("click", function(){ applyTheme(btn.dataset.themeOpt); });
+    });
+    if(window.matchMedia){
+      var mq = window.matchMedia("(prefers-color-scheme: light)");
+      if(mq.addEventListener){
+        mq.addEventListener("change", function(){
+          var cur = "system";
+          try{ cur = localStorage.getItem("datadesk_theme") || "system"; }catch(_e){}
+          if(cur === "system") applyTheme("system");
+        });
+      }
+    }
+  })();
 
   init();
 })();

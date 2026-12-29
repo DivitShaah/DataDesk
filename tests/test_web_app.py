@@ -1742,6 +1742,19 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("ENABLE ROW LEVEL SECURITY", sql_text)
         self.assertIn("REVOKE ALL ON TABLE public.dashboards, public.dashboard_widgets FROM PUBLIC, anon", sql_text)
 
+    def test_workspace_contains_editable_sql_dashboards_and_theme_modes(self):
+        ws_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "workspace.html")
+        with open(ws_path, "r", encoding="utf-8") as fh:
+            html = fh.read()
+        self.assertIn('id="ws-theme-toggle"', html)
+        self.assertIn('data-theme-opt="system"', html)
+        self.assertIn('data-theme-opt="dark"', html)
+        self.assertIn('data-theme-opt="light"', html)
+        self.assertIn('[data-theme="light"]', html)
+        self.assertIn('datadesk_theme', html)
+        self.assertIn('id="cust-dash-tab-btn"', html)
+        self.assertIn('run-sql-btn', html)
+
 
 if __name__ == "__main__":
     unittest.main()
