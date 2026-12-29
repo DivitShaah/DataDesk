@@ -48,11 +48,12 @@ def _safe_user_dir(user_id: str) -> Path:
     cleaned = re.sub(r"[^A-Za-z0-9_-]", "", raw)
     if not cleaned:
         raise DatasetServiceError("Invalid user identity.")
-    if cleaned != raw:
+    # Hash any ID outside [A-Za-z0-9-] so synthetic "_<hash>" suffixes cannot collide with literal IDs.
+    if not re.fullmatch(r"[A-Za-z0-9-]+", raw):
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
         dirname = f"{cleaned[:40]}_{digest}"
     else:
-        dirname = cleaned
+        dirname = raw
     path = USER_DATASETS_DIR / dirname
     path.mkdir(parents=True, exist_ok=True)
     return path

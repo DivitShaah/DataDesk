@@ -167,7 +167,7 @@ class UserDatasetServiceTests(unittest.TestCase):
 
         listed = ds_svc.list_user_datasets("user_conc")
         self.assertEqual({r["id"] for r in listed}, {r["id"] for r in recs})
-        self.assertEqual(list((self.tmp_dir / "user_conc").glob(".datasets_*.tmp")), [])
+        self.assertEqual(list(ds_svc._safe_user_dir("user_conc").glob(".datasets_*.tmp")), [])
 
     def test_url_import_google_sheets_redirects_ssrf_and_direct_csv(self):
         from services.ai_providers import ProviderCallError, _http_post_json, pinned_https_get_bytes
@@ -299,9 +299,10 @@ class UserDatasetServiceTests(unittest.TestCase):
         d_dot = ds_svc._safe_user_dir("user.a")
         d_slash = ds_svc._safe_user_dir("user/a")
         d_colon = ds_svc._safe_user_dir("user:a")
+        d_literal_hash = ds_svc._safe_user_dir(d_dot.name)
 
         self.assertEqual(d_plain.name, "usera")
-        self.assertEqual(len({d_plain, d_dot, d_slash, d_colon}), 4)
+        self.assertEqual(len({d_plain, d_dot, d_slash, d_colon, d_literal_hash}), 5)
         self.assertEqual(d_dot, ds_svc._safe_user_dir("user.a"))
 
         with self.assertRaises(ds_svc.DatasetServiceError):
