@@ -973,17 +973,22 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       fetch("/api/auth/session", {
         method: "POST",
         credentials: "same-origin",
-        headers: {"Content-Type": "application/json"},
+        headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
         body: JSON.stringify({access_token: ht, refresh_token: hr})
       }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
         if(d && d.user){
           saveUserHint(d.user);
           window.location.replace("/workspace");
+        } else {
+          bootLandingPage();
         }
+      }).catch(function(){
+        bootLandingPage();
       });
       return;
     }
   }
+  function bootLandingPage(){
   // Animated How It Works showcase controller
   (function initHowItWorks(){
     var promptStr = "Sales mein sabse zyada salary kiski hai?";
@@ -1117,6 +1122,8 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   })();
 
   init();
+  }
+  bootLandingPage();
 })();
 </script>
 </body>
