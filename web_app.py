@@ -2286,9 +2286,12 @@ async def api_admin_overview(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="admin_overview")
     if limited is not None:
         return limited
-    access_token, refresh_token = _extract_bearer_tokens(request)
     try:
-        overview = get_admin_overview(access_token, refresh_token=refresh_token)
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
+    try:
+        overview = get_admin_overview(user.access_token, refresh_token=user.refresh_token)
         return JSONResponse(
             {
                 "metrics": overview["metrics"],
@@ -2311,7 +2314,10 @@ async def api_admin_user_active(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="admin_user_active")
     if limited is not None:
         return limited
-    access_token, refresh_token = _extract_bearer_tokens(request)
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
     target_id = request.path_params["user_id"]
     body, err = await _read_json_object(request)
     if err is not None:
@@ -2319,7 +2325,7 @@ async def api_admin_user_active(request: Request) -> JSONResponse:
     if "is_active" not in body or not isinstance(body["is_active"], bool):
         return JSONResponse({"error": "is_active must be an explicit boolean."}, status_code=400)
     try:
-        admin_set_user_active(access_token, target_id, body["is_active"], refresh_token=refresh_token)
+        admin_set_user_active(user.access_token, target_id, body["is_active"], refresh_token=user.refresh_token)
         return JSONResponse({"status": "ok"})
     except AdminAuthenticationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)
@@ -2333,13 +2339,16 @@ async def api_admin_user_role(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="admin_user_role")
     if limited is not None:
         return limited
-    access_token, refresh_token = _extract_bearer_tokens(request)
+    try:
+        user = _require_verified_user(request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
     target_id = request.path_params["user_id"]
     body, err = await _read_json_object(request)
     if err is not None:
         return err
     try:
-        admin_set_user_role(access_token, target_id, str(body.get("role") or ""), refresh_token=refresh_token)
+        admin_set_user_role(user.access_token, target_id, str(body.get("role") or ""), refresh_token=user.refresh_token)
         return JSONResponse({"status": "ok"})
     except AdminAuthenticationError as exc:
         return JSONResponse({"error": str(exc)}, status_code=401)

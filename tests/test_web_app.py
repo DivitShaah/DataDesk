@@ -161,9 +161,22 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(forbidden.status_code, 403)
 
     def test_admin_endpoint_enforces_server_side_rbac(self):
-        with patch(
-            "web_app.get_admin_overview",
-            side_effect=AdminAuthorizationError("Administrator privileges are required."),
+        non_admin = AuthenticatedUser(
+            user_id="u-1",
+            email="user@example.com",
+            full_name="User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="not-admin",
+            refresh_token="",
+        )
+        with (
+            patch("web_app._require_verified_user", return_value=non_admin),
+            patch(
+                "web_app.get_admin_overview",
+                side_effect=AdminAuthorizationError("Administrator privileges are required."),
+            ),
         ):
             res = _run(
                 web_app.api_admin_overview(
@@ -606,7 +619,20 @@ class WebAppTests(unittest.TestCase):
             self.assertTrue(any("nl2sql_company_slug=beta-corp" in c for c in cookies))
 
     def test_admin_user_active_requires_explicit_boolean(self):
-        with patch("web_app.admin_set_user_active") as mock_set:
+        admin_user = AuthenticatedUser(
+            user_id="adm-1",
+            email="admin@example.com",
+            full_name="Admin",
+            role="admin",
+            is_active=True,
+            email_verified=True,
+            access_token="adm-tok",
+            refresh_token="",
+        )
+        with (
+            patch("web_app._require_verified_user", return_value=admin_user),
+            patch("web_app.admin_set_user_active") as mock_set,
+        ):
             for bad_body in ({}, {"is_active": None}, {"is_active": "false"}, {"is_active": 0}, {"is_active": 1}):
                 res = _run(
                     web_app.api_admin_user_active(
@@ -930,8 +956,21 @@ class WebAppTests(unittest.TestCase):
     def test_admin_routes_pass_refresh_token_and_return_401_vs_403(self):
         from services.admin_service import AdminAuthenticationError
 
+        admin_user = AuthenticatedUser(
+            user_id="adm-1",
+            email="admin@example.com",
+            full_name="Admin",
+            role="admin",
+            is_active=True,
+            email_verified=True,
+            access_token="exp-tok",
+            refresh_token="ref-tok",
+        )
         cookie_headers = {"cookie": "nl2sql_access_token=exp-tok; nl2sql_refresh_token=ref-tok"}
-        with patch("web_app._rate_limit_response", return_value=None):
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=admin_user),
+        ):
             with patch(
                 "web_app.get_admin_overview",
                 side_effect=AdminAuthenticationError("Valid administrator session is required."),
@@ -1476,6 +1515,44 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(mock_rl.call_count, 6)
         for call in mock_rl.call_args_list:
             self.assertIs(call.args[0], web_app._MUTATION_RATE_LIMITER)
+
+    def test_admin_overview_rotated_tokens_emit_set_cookie(self):
+        rotated_user = AuthenticatedUser(
+            user_id="adm-1",
+            email="admin@example.com",
+            full_name="Admin",
+            role="admin",
+            is_active=True,
+            email_verified=True,
+            access_token="new-access-tok",
+            refresh_token="new-refresh-tok",
+        )
+        overview_payload = {
+            "metrics": {},
+            "users": [],
+            "connections": [],
+            "audit_logs": [],
+            "query_logs": [],
+        }
+        req = _make_request(
+            "GET",
+            "/api/admin/overview",
+            headers={"cookie": "nl2sql_access_token=old-access-tok; nl2sql_refresh_token=old-refresh-tok"},
+        )
+        mw = web_app.SecurityHeadersMiddleware(app=MagicMock())
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app.verify_session", return_value=rotated_user) as mock_verify,
+            patch("web_app.get_admin_overview", return_value=overview_payload) as mock_overview,
+        ):
+            res = _run(mw.dispatch(req, web_app.api_admin_overview))
+
+        self.assertEqual(res.status_code, 200)
+        mock_verify.assert_called_once_with("old-access-tok", refresh_token="old-refresh-tok")
+        mock_overview.assert_called_once_with("new-access-tok", refresh_token="new-refresh-tok")
+        cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
+        self.assertTrue(any("nl2sql_access_token=new-access-tok" in c for c in cookies), cookies)
+        self.assertTrue(any("nl2sql_refresh_token=new-refresh-tok" in c for c in cookies), cookies)
 
 
 if __name__ == "__main__":
