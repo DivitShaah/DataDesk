@@ -36,10 +36,16 @@ uvicorn web_app:app --host 127.0.0.1 --port 8000
 
 Open `http://127.0.0.1:8000` (on macOS/Linux, activate with `source .venv/bin/activate`).
 
-### Required Environment Variables (`.env`)
+### Environment Variables (`.env`)
+
+Copy [`.env.example`](.env.example) to `.env` and populate your own values:
+
+- **Application & Logging:** `APP_BASE_URL` (default `http://127.0.0.1:8000`), `LOG_LEVEL` (default `INFO`)
+- **Read-Only Demo DB Role:** `APP_DB_USER` (`nl2sql_app`), `APP_DB_PASSWORD`
 - **Supabase Auth & Storage:** `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
-- **Encryption:** `DB_CREDENTIAL_KEY`, `AI_KEY_MASTER_KEY` (Fernet keys)
-- **Platform AI:** `GROQ_API_KEY` (optional `GEMINI_API_KEY` with `ENABLE_GEMINI_FALLBACK=1`)
+- **Encryption (Fernet keys):** `DB_CREDENTIAL_KEY`, `AI_KEY_MASTER_KEY`
+- **Platform AI:** `GROQ_API_KEY`; optional Gemini fallback via `ENABLE_GEMINI_FALLBACK=1`, `GEMINI_API_KEY`, and `GEMINI_MODEL`
+- **Billing & Safety Controls:** `BILLING_FAIL_CLOSED` (`1` by default), `PLATFORM_AI_KILL_SWITCH` (`0` by default)
 
 ---
 

@@ -58,13 +58,13 @@ All notable project milestones from Day 1 of the internship project through the 
 
 - **Status:** Implemented; Tested (initial suite)
 - **What was done:**
-  1. Authored [`scale_sample_data.py`](scale_sample_data.py) and scaled Supabase fact/history tables to **1,520,828 rows** (`220.7`–`220.8 MB`), with a 460 MB storage guard.
+  1. Authored `scale_sample_data.py` *(historical, removed)* and scaled Supabase fact/history tables to **1,520,828 rows** (`220.7`–`220.8 MB`), with a 460 MB storage guard.
   2. Conducted a read-only database health audit ([`audit/REPORT.md`](audit/REPORT.md)), identifying that the runtime connection used the privileged `postgres` role (`BYPASSRLS`, `CREATEDB`, `CREATEROLE`, `REPLICATION`) while RLS was enabled without policies.
   3. Refactored query generation, validation, execution, and orchestration out of `app.py` into [`services/`](services/__init__.py):
      - [`services/sql_validation.py`](services/sql_validation.py): PostgreSQL AST validation (`sqlglot>=26.0`) enforcing one `SELECT`/set-op over 23 `ALLOWED_TABLES` and 42 `ALLOWED_FUNCTIONS`.
      - [`services/query_execution.py`](services/query_execution.py): Re-validation, outer `LIMIT 1000`, `SET TRANSACTION READ ONLY`, `5000ms` statement timeout, `search_path = pg_catalog, public`, and bound `:params`.
      - [`services/sql_generation.py`](services/sql_generation.py) and [`services/query_service.py`](services/query_service.py): Unified generation routing and safe UI status mapping.
-  4. Split `db.py` into least-privilege `create_database_engine()` (`APP_DB_USER` / `APP_DB_PASSWORD`, `nl2sql_app`) and `create_admin_database_engine()` (`user` / `password`), and authored [`migrations/001_readonly_app_role.sql`](migrations/001_readonly_app_role.sql) and [`docs/PHASE_1_SECURITY.md`](docs/PHASE_1_SECURITY.md).
+  4. Split `db.py` into least-privilege `create_database_engine()` (`APP_DB_USER` / `APP_DB_PASSWORD`, `nl2sql_app`) and `create_admin_database_engine()` (`user` / `password`), and authored [`migrations/001_readonly_app_role.sql`](migrations/001_readonly_app_role.sql) and `docs/PHASE_1_SECURITY.md` *(historical, consolidated into `docs/SECURITY.md`)*.
   5. Added the automated test suite in `tests/` (`test_database_config.py`, `test_query_service.py`, `test_sql_validation.py`, `test_query_execution.py`).
 - **Why:** Replace regex SQL checking (`is_single_select`) with AST-level allowlisting, eliminate privileged `postgres` credentials from app runtime, and establish regression tests.
 - **Outcome:** Core security refactoring implemented; live `nl2sql_app` role setup awaited manual database-owner approval, so `test_query_execution.py` initially used `create_admin_database_engine()`.
@@ -83,10 +83,10 @@ All notable project milestones from Day 1 of the internship project through the 
   4. Hardened [`db.py`](db.py) with explicit `connect_timeout = 10` and independent `APP_DB_USER` validation (no longer fails when maintenance `user` is omitted in runtime-only `.env`).
   5. Updated stale `salary_history` cardinality text in [`backend.py`](backend.py) (`SCHEMA_TEXT`) from `"one or two records"` to `"2 to 21 per employee in the scaled dataset"`.
   6. Expanded tests: added `db.py` timeout/validation tests in [`tests/test_database_config.py`](tests/test_database_config.py), added [`tests/test_backend.py`](tests/test_backend.py), and added `RestrictedAppRoleExecutionTests` in [`tests/test_query_execution.py`](tests/test_query_execution.py) testing actual `nl2sql_app` role privileges (including write rejection without `SET TRANSACTION READ ONLY` and non-`public` schema denial).
-  7. Created `CHANGELOG.md`, [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md), [`docs/SECURITY.md`](docs/SECURITY.md), and [`docs/TESTING.md`](docs/TESTING.md); updated [`README.md`](README.md) and [`docs/TECHNICAL.md`](docs/TECHNICAL.md); explicitly documented `company.db` as a legacy synthetic SQLite snapshot never to be used for Public Demo.
+  7. Created `CHANGELOG.md`, `docs/DEVELOPMENT_PLAN.md` *(historical, removed)*, [`docs/SECURITY.md`](docs/SECURITY.md), and `docs/TESTING.md` *(historical, removed)*; updated [`README.md`](README.md) and [`docs/TECHNICAL.md`](docs/TECHNICAL.md); explicitly documented `company.db` as a legacy synthetic SQLite snapshot never to be used for Public Demo.
 - **Why:** Establish a clean, verified, well-documented, and strictly separated baseline before implementing the 3-block multi-user SaaS roadmap.
 - **Outcome:** All Phase 0 code, test, and documentation deliverables completed; baseline commit staged/pushed only after explicit user review.
-- **Tests performed:** Separate offline unit test suite and live Supabase integration test suite (including restricted `nl2sql_app` role verification); exact results recorded in [`docs/TESTING.md`](docs/TESTING.md).
+- **Tests performed:** Separate offline unit test suite and live Supabase integration test suite (including restricted `nl2sql_app` role verification); exact results recorded in `docs/TESTING.md` *(historical, removed)*.
 
 ---
 
@@ -100,11 +100,11 @@ All notable project milestones from Day 1 of the internship project through the 
   3. Added Block 1 SaaS security & configuration modules: [`services/config.py`](services/config.py) (`.env` + Streamlit `st.secrets` support, also wired into [`db.py`](db.py)), [`services/security.py`](services/security.py) (`Fernet` credential encryption, DNS-resolving SSRF/private-IP validation, and `SlidingWindowRateLimiter`), and [`services/demo_db.py`](services/demo_db.py) (isolated 3-table SQLite `data/public_demo.db` for guests, never touching `company.db`).
   4. Extended [`backend.py`](backend.py), [`services/sql_validation.py`](services/sql_validation.py), [`services/sql_generation.py`](services/sql_generation.py), [`services/query_execution.py`](services/query_execution.py), and [`services/query_service.py`](services/query_service.py) with schema/dialect injection (`process_demo_question`, `process_custom_postgres_question`) while preserving `process_question()` backward compatibility.
   5. Added [`services/supabase_client.py`](services/supabase_client.py), [`services/auth_service.py`](services/auth_service.py) (Signup, Login, Logout, server-side JWT verify/refresh, password reset, `auth_audit_logs` & `query_logs`), [`services/connection_service.py`](services/connection_service.py) (PostgreSQL/Supabase test, `information_schema` discovery, `Fernet` persistence, tenant-isolated `(user_id, connection_id)` engine cache), and [`services/admin_service.py`](services/admin_service.py) (server-side RBAC overview & user role/status controls).
-  6. Modularized the Streamlit frontend across [`app.py`](app.py) and [`ui/`](ui/__init__.py) ([`ui/shared.py`](ui/shared.py), [`ui/public_demo.py`](ui/public_demo.py), [`ui/workspace.py`](ui/workspace.py), [`ui/admin_dashboard.py`](ui/admin_dashboard.py)) into the 3-block navigation: **Public Demo**, **User Workspace** (`demo` 23-table account vs customer DB workspace), and **Admin Dashboard**.
+  6. Modularized the Streamlit frontend across `app.py` and `ui/` (`ui/shared.py`, `ui/public_demo.py`, `ui/workspace.py`, `ui/admin_dashboard.py` — *historical Streamlit UI, removed*) into the 3-block navigation: **Public Demo**, **User Workspace** (`demo` 23-table account vs customer DB workspace), and **Admin Dashboard**.
   7. Added 23 offline unit tests across 5 new test files ([`tests/test_public_demo.py`](tests/test_public_demo.py), [`tests/test_security_and_ssrf.py`](tests/test_security_and_ssrf.py), [`tests/test_auth_service.py`](tests/test_auth_service.py), [`tests/test_connections_and_isolation.py`](tests/test_connections_and_isolation.py), [`tests/test_admin_service.py`](tests/test_admin_service.py)) and populated [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
 - **Why:** Transition the single-user internal prototype into a tenant-isolated SaaS platform where unauthenticated visitors can explore a safe 3-table demo, registered users query their own PostgreSQL/Supabase databases, the 23-table company dataset is gated behind an administrator-configured Presentation Demo account, and admins monitor users, auth/query logs, and connection health.
 - **Outcome:** Block 1 code, SQL migration, offline unit tests (`45/45` PASS), and live 23-table regression tests (`10/10` PASS) complete; ready for user to apply `migrations/002_saas_auth_and_connections.sql` and add Supabase Auth + `DB_CREDENTIAL_KEY` credentials.
-- **Tests performed:** `compileall` across all modules, `45` offline unit tests (`2.829s`), and `10` live Supabase `nl2sql_app` integration tests (`23.631s`); full breakdown recorded in [`docs/TESTING.md`](docs/TESTING.md).
+- **Tests performed:** `compileall` across all modules, `45` offline unit tests (`2.829s`), and `10` live Supabase `nl2sql_app` integration tests (`23.631s`); full breakdown recorded in `docs/TESTING.md` *(historical, removed)*.
 
 ---
 
@@ -115,11 +115,11 @@ All notable project milestones from Day 1 of the internship project through the 
 - **What was done:**
   1. Added [`services/ai_intelligence.py`](services/ai_intelligence.py) with language detection (`en`, `hi`, `mr`, `hinglish`), heuristic multi-question splitting for offline fallback, retryable vs non-retryable SQL error classification (`is_retryable_sql_error`, `sanitize_db_error_for_retry`), and strict aggregate-only 2-sentence summary generation (`compute_aggregate_summary_stats`, `summarize_aggregates` — zero raw PII rows ever sent to Groq).
   2. Extended [`backend.py`](backend.py) (`build_intelligent_system_prompt`, `parse_intelligent_reply`, `analyze_and_generate_queries`, `correct_sql_with_error`), [`services/sql_generation.py`](services/sql_generation.py) (`generate_ai_plan`, `retry_sql_for_error`), and [`services/query_service.py`](services/query_service.py) (`process_intelligent_question`) with up to 4 independent sub-queries per prompt, interactive clarifying questions, and bounded SQL correction (`MAX_SQL_RETRIES = 2`) with mandatory `parse_read_only_select()` revalidation on every retry.
-  3. Updated [`ui/shared.py`](ui/shared.py), [`ui/public_demo.py`](ui/public_demo.py), and [`ui/workspace.py`](ui/workspace.py) to display detected language badges, selectable clarification option buttons, multi-question result blocks, auto-correction notices, and 2-sentence AI summaries.
+  3. Updated `ui/shared.py`, `ui/public_demo.py`, and `ui/workspace.py` *(historical Streamlit UI, removed)* to display detected language badges, selectable clarification option buttons, multi-question result blocks, auto-correction notices, and 2-sentence AI summaries.
   4. Added 5 unit tests in [`tests/test_ai_intelligence.py`](tests/test_ai_intelligence.py) and updated [`tests/test_connections_and_isolation.py`](tests/test_connections_and_isolation.py).
 - **Why:** Support natural multilingual queries across English, Hindi, Marathi, and Hinglish, handle compound prompts and ambiguous requests cleanly, recover from minor SQL syntax/column errors safely, and give non-technical users privacy-preserving aggregate summaries.
 - **Outcome:** Block 2 backend, UI, and tests complete (`50/50` offline unit tests PASS in `3.320s`; `10/10` live Supabase integration tests PASS in `21.112s`).
-- **Tests performed:** `compileall`, `50` offline unit tests, and `10` live Supabase `nl2sql_app` integration tests; details recorded in [`docs/TESTING.md`](docs/TESTING.md).
+- **Tests performed:** `compileall`, `50` offline unit tests, and `10` live Supabase `nl2sql_app` integration tests; details recorded in `docs/TESTING.md` *(historical, removed)*.
 
 ---
 
@@ -128,10 +128,10 @@ All notable project milestones from Day 1 of the internship project through the 
 
 - **Status:** Implemented; Tested
 - **What was done:**
-  1. Built [`web_app.py`](web_app.py) on Starlette + Uvicorn serving `/` ([`web/index.html`](web/index.html)), `/app` ([`web/app.html`](web/app.html)), and REST APIs backed by all existing `services/` modules (`demo_db`, `auth_service`, `connection_service`, `admin_service`, `ai_intelligence`, `query_service`).
+  1. Built [`web_app.py`](web_app.py) on Starlette + Uvicorn serving `/` ([`web/index.html`](web/index.html)), `/app` (`web/workspace.html`, formerly `web/app.html`), and REST APIs backed by all existing `services/` modules (`demo_db`, `auth_service`, `connection_service`, `admin_service`, `ai_intelligence`, `query_service`).
   2. Implemented [`web/index.html`](web/index.html) matching the exact pure-black `#000000` single-viewport landing specification: `Inter` + `Instrument Serif` italic hero typography, `.grain` noise overlay, ambient `.hero-photo` video backdrop, 3-column header with liquid-metal nav pills, mobile `.burger` drawer, sparkle `.badge`, liquid-glass `.btn-solid` / `.btn-ghost` buttons, entrance keyframes + rAF fallback, and 3-stat footer.
-  3. Implemented [`web/app.html`](web/app.html) sharing the same `#000000` + liquid-glass design system for **Public Demo**, **User Workspace** (Supabase Auth, **Presentation Demo** 23-table workspace, and **Customer PostgreSQL/Supabase** connections), and **Admin Dashboard** (server-verified `role == 'admin'`), including Copy SQL, multi-query cards, clickable clarification buttons, and 2-sentence aggregate summaries.
-  4. Added [`tests/test_web_app.py`](tests/test_web_app.py) (5 unit tests) while keeping [`app.py`](app.py) (Streamlit) intact.
+  3. Implemented `web/app.html` *(historical, replaced by [`web/workspace.html`](web/workspace.html))* sharing the same `#000000` + liquid-glass design system for **Public Demo**, **User Workspace** (Supabase Auth, **Presentation Demo** 23-table workspace, and **Customer PostgreSQL/Supabase** connections), and **Admin Dashboard** (server-verified `role == 'admin'`), including Copy SQL, multi-query cards, clickable clarification buttons, and 2-sentence aggregate summaries.
+  4. Added [`tests/test_web_app.py`](tests/test_web_app.py) (5 unit tests) while keeping `app.py` (Streamlit, later removed) intact.
 - **Outcome:** Full web app runs live at `http://127.0.0.1:8000`; `55/55` offline unit tests PASS in `2.450s`.
 
 ---
@@ -239,6 +239,17 @@ All notable project milestones from Day 1 of the internship project through the 
     - `migrations/013_tighten_rls_policies.sql`: Tightened RLS `WITH CHECK` policies on `public.user_connections` and `public.query_logs` to allow only `tenant_id IS NULL` (solo) or an active membership in `public.tenant_memberships`.
     - `migrations/014_audit_fk_and_grants_hygiene.sql`: Explicitly revoked `PUBLIC` and `anon` privileges on `003` multi-tenant RBAC tables and updated `prevent_audit_log_mutation()` to allow `ON DELETE SET NULL` FK cascades on `auth_audit_logs(user_id, tenant_id)` while preserving append-only immutability for all other operations.
     - Dropped grant escalation in `migrations/004_rollback.sql`.
+
+---
+
+## 2026-12-29 — Final Showdown HIGH/MEDIUM/LOW Hardening & Config/Docs Sync (`main`)
+- **Status:** Implemented across `main`
+- **What was done:**
+  - **SQL Validation, Execution & Error Redaction (`64af7a9`, `f61724c`, `cdb4fdf`, `4d20bec`, `8a32b0b`):** Fixed medium SQL bugs #6–#9 (placeholders, heredoc, SQLite params, solo BYOK), capped `LIMIT ALL` and non-parameter `exp.Var` limits to `max_rows`, stripped ClickHouse `LIMIT BY` from offset/limit during row capping, fixed credential redaction for doubled SQL quotes and URI quotes in `sanitize_db_error_for_retry()`, and resolved LOW NL2SQL validation/prompt/fallback bugs (#23–#28).
+  - **Connectors, Datasets, Exports & SSRF (`06110a5`, `c333b52`, `e5d7618`, `04cafff`, `2ca82c2`):** Fixed connector IPv6/SRV/SSL/pipeline validation, preserved tenant creator `user_id` (#11–#14), resolved LOW connector/deletion bugs (#33–#35), hashed uppercase `user_id` and eliminated underscore collisions in `_safe_user_dir`, enforced `workbook.xml` size cap, and fixed sheet title trim and PDF Unicode mapping.
+  - **Billing, AI Providers & Tests (`c5dbe8c`, `c9b3988`, `c2e2f9e`):** Retained deferred trial slot on failed commit, validated port before IP return, fixed LOW billing/AI bugs (#29–#32) with regression tests, and mocked platform billing helpers in offline public demo retry test.
+  - **Web App, Auth Cookies & UI (`b4847fb`, `22a7c43`, `8a89c52`, `5f390e0`, `5f9468d`):** Persisted rotated auth cookies on admin routes (#16), booted landing page when hash session exchange fails (#18), persisted onboarding recovery warning on HTTP 400 signup failure, fixed LOW `web_app.py` bugs (#35, #37, #38), and showed Solo platform AI quota summary while hiding company copy.
+  - **Config & Documentation Sync:** Added `.env.example`, updated `.gitignore` (`*.db`, `*.sqlite`, `*.key`, `*.pem`), updated `requirements.txt` (added `certifi`, `snowflake-connector-python`; removed unused `Faker`), aligned Solo free quota docs to `40` and local URL to `http://127.0.0.1:8000`, fixed duplicate `## 4.` heading and stale Milestone 2 note in `docs/SECURITY.md`, and cleaned broken historical links/commands across `docs/TECHNICAL.md` and `CHANGELOG.md`.
 
 ---
 

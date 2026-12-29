@@ -10,8 +10,12 @@ __pycache__/
 .env.*
 !.env.example
 .streamlit/secrets.toml
+*.key
+*.pem
 
 # Other local files
 data/
+*.db
+*.sqlite
 .DS_Store
 Thumbs.db

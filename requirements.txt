@@ -2,7 +2,6 @@ streamlit>=1.39
 pandas
 groq
 python-dotenv
-Faker
 SQLAlchemy
 psycopg2
 sqlglot>=26.0
@@ -17,3 +16,5 @@ oracledb>=2.0
 pymongo>=4.6
 duckdb>=1.1
 python-tds>=1.15
+certifi
+snowflake-connector-python

@@ -70,19 +70,19 @@ This document details the security controls currently implemented across **DataD
 
 ---
 
-## 4. AI Provider Keys & Billing Isolation (Milestone 1)
+## 6. AI Provider Keys & Billing Isolation (Milestone 1)
 
 - **Separate DB Identities (Milestone 0):** Verified via `tests/test_db_identities.py` on a live `nl2sql_app` connection: `nl2sql_app` has `rolsuper=False`, `rolbypassrls=False`, cannot `SET ROLE` to `postgres`/`service_role`/`authenticated`/`anon`, and is denied `SELECT` on all platform tables.
 - **Migration 005 Lockdown (`migrations/005_ai_provider_billing.sql`, unapplied):** All 8 billing/key tables enable RLS with zero policies for `anon`/`authenticated`, revoke all table and function privileges from `PUBLIC`, `anon`, `authenticated`, and `nl2sql_app`, and restrict transactional RPC execution strictly to `service_role`.
 - **BYOK Encryption & Log Redaction (`services/ai_key_crypto.py`):** Keys are encrypted at rest with Fernet (`AI_KEY_MASTER_KEY` from env only, supporting `key_version` rotation) and never returned to clients or written to audit logs. `ApiKeyRedactionFilter` scrubs secrets from logs and exception values.
 - **Custom Provider SSRF & DNS Pinning (`services/ai_providers.py`):** Rejects `http://`, embedded credentials, `localhost`, `.local`/`.internal`, cloud metadata (`169.254.169.254`, `metadata.google.internal`), and private/non-global IPv4/IPv6 addresses; pins the TCP socket to the pre-validated IP (`_PinnedHTTPSConnection`) while preserving TLS SNI and certificate hostname verification; rejects all HTTP redirects (`301/302/303/307/308`).
-- **Remaining Limitations:** Full live PostgreSQL concurrency verification (`tests/test_billing_concurrency_pg.py`) is pending an isolated test PostgreSQL instance; Milestone 2 will wire quota/credit enforcement into `invoke_ai_chat()`.
+- **Remaining Limitations:** Full live PostgreSQL concurrency verification (`tests/test_billing_concurrency_pg.py`) is pending an isolated test PostgreSQL instance. Quota, credit, and cap enforcement are wired into `invoke_ai_chat()` (`services/billing_service.py`, `services/ai_gateway.py`).
 - **Solo BYOK & Pending Onboarding Isolation (`migrations/010_pending_tenant_onboarding.sql`, `migrations/011_solo_api_keys.sql`, unapplied):** Both `public.pending_tenant_onboarding` and `public.user_api_keys` enable `FORCE ROW LEVEL SECURITY` with zero policies for `anon`/`authenticated`, revoke all privileges from `PUBLIC`, `anon`, `authenticated`, and `nl2sql_app`, and are accessed strictly server-side via `service_role`. Solo users can manage only their own `user_api_keys` record while non-admin company members remain blocked (`403`) from `/api/tenant/ai-key`.
 - **Browser & Import Hardening (`web_app.py`, `services/dataset_service.py`):** Per-request CSP nonces replace `unsafe-inline` script execution; URL dataset imports reuse DNS-pinned HTTPS connections with validated per-hop redirects (max 3 hops, private/reserved IP blocking, credential/cookie header stripping).
 
 ---
 
-## 6. Multi-Agent Audit & Retest Hardening (2026-12-28)
+## 7. Multi-Agent Audit & Retest Hardening (2026-12-28)
 
 - **SQL Validation & Execution (`services/sql_validation.py`, `services/query_execution.py`):** Rejects MySQL/MariaDB executable comments (`/*!...*/`), enforces lexical CTE scoping while preserving quoted CTE case, binds named parameters safely, and applies parameterized `LIMIT` caps. MongoDB pipeline validation rejects unsafe operators (`services/connectors.py`).
 - **Connector TLS, SSRF & Secret Envelopes (`services/connectors.py`, `services/connection_service.py`):** Enforces TLS verification on MySQL/MSSQL connections alongside PostgreSQL, unpacks v2 connector secret envelopes cleanly in `get_tenant_engine()`, hardens SSRF/redirect checks, encodes DuckDB URIs safely, and scopes tenant connection refresh/audit logs strictly by `tenant_id`.

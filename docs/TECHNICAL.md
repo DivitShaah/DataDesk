@@ -57,7 +57,7 @@ Generation exceptions (including invalid or unparseable model responses) are log
 | `docs/SECURITY.md` | Consolidated security architecture and SaaS security invariants |
 | `CHANGELOG.md` | Chronological project history reconstructed from Day 1 |
 | `tests/` | Unit, security, RBAC, billing, and integration tests |
-| `requirements.txt` | Streamlit, pandas, Groq SDK, python-dotenv, Faker, SQLAlchemy, psycopg2 and SQLGlot |
+| `requirements.txt` | Starlette, Uvicorn, Streamlit, pandas, Groq SDK, python-dotenv, SQLAlchemy, psycopg2, SQLGlot, certifi, snowflake-connector-python, and database/export connectors |
 | `backend.py` | Groq chat-completion request, system prompt and response parser |
 
 ## 3. Structure of app.py
@@ -201,7 +201,7 @@ Runtime controls are layered; SQL parsing is not the security boundary by itself
 3. **Resource limits:** a five-second PostgreSQL statement timeout and an outer 1,000-row limit are applied. The search path is set explicitly to `pg_catalog, public`.
 4. **Database permissions:** runtime connects only with the dedicated `nl2sql_app` account. Its migration grants SELECT only and enables a read policy for the sample tables. The migration is not automatic and must be applied after review and approval.
 
-An earlier pre-closure audit initially found RLS enabled without policies while queries ran under `postgres`. On 2026-12-15, the manual role migration (`migrations/001_readonly_app_role.sql`) was verified active on Supabase: `nl2sql_app` connects with `NOSUPERUSER`, `NOBYPASSRLS`, `SELECT`-only table grants, and active `nl2sql_app_read` RLS policies across all 23 tables (see [`docs/SECURITY.md`](SECURITY.md) and [`docs/PHASE_1_SECURITY.md`](PHASE_1_SECURITY.md)). If `APP_DB_USER` / `APP_DB_PASSWORD` are missing or invalid, normal app database connections intentionally fail rather than falling back to maintenance credentials.
+An earlier pre-closure audit initially found RLS enabled without policies while queries ran under `postgres`. On 2026-12-15, the manual role migration (`migrations/001_readonly_app_role.sql`) was verified active on Supabase: `nl2sql_app` connects with `NOSUPERUSER`, `NOBYPASSRLS`, `SELECT`-only table grants, and active `nl2sql_app_read` RLS policies across all 23 tables (see [`docs/SECURITY.md`](SECURITY.md)). If `APP_DB_USER` / `APP_DB_PASSWORD` are missing or invalid, normal app database connections intentionally fail rather than falling back to maintenance credentials.
 
 The shared role's policy permits reads of all rows in the synthetic sample; it is not per-user isolation. Generated SQL can still be semantically incorrect or expensive within configured limits, so the result should be verified before consequential use.
 
@@ -409,7 +409,7 @@ The schema and constraints help the model but cannot prevent hallucinations. The
 | Browser page is blank | Server not running, or an old tab | Check the terminal for a Local URL. Open a fresh tab and press Ctrl+Shift+R. Check whether the port is 8502 or higher. |
 | Theme not applied (background is white) | `.streamlit` is a file, not a folder, or is in the wrong place | It must be a folder named `.streamlit`, next to `app.py`, containing `config.toml`. |
 | Ctrl+C shows `ConnectionResetError` | Windows closes the browser connection during shutdown | Harmless. Close the browser tab, or kill the terminal. |
-| App database connection fails | Restricted app credentials or role migration are missing | Follow `docs/PHASE_1_SECURITY.md`, verify `APP_DB_USER` / `APP_DB_PASSWORD`, and run `python main.py`. Do not point the app to the maintenance/admin login. |
+| App database connection fails | Restricted app credentials or role migration are missing | Follow [`docs/SECURITY.md`](SECURITY.md), verify `APP_DB_USER` / `APP_DB_PASSWORD`, and run `python main.py`. Do not point the app to the maintenance/admin login. |
 | Groq generation fails | `GROQ_API_KEY` is missing/invalid, the model is unavailable, or the API response is unusable | Check the key in `.env`, the terminal log and the current Groq model list. Without a key, the app uses the local demo rules. |
 | Table does not appear | Older Streamlit version | `show_table` already falls back. Upgrade with `pip install --upgrade streamlit` if it persists. |
 | Nothing happens after clicking Generate SQL | The question box is empty, or the file was not saved | Enter a question, save the file, and click Rerun. |
@@ -442,20 +442,20 @@ The model can still produce a confident-looking answer that is wrong. It may mis
 | Python packages | `requirements.txt` | Keep installed dependencies documented with the project. |
 | API/database credentials | Root `.env` and `.gitignore` | Keep `GROQ_API_KEY` and Supabase database credentials out of source code and version control. Never paste values into documentation or screenshots. |
 
-Run unit tests separately from live Supabase integration tests (see [`docs/TESTING.md`](TESTING.md) for full details and the test-case register). In `tests/test_query_execution.py`, `PostgreSQLQueryExecutionTests` uses `create_admin_database_engine()` only inside read-only transactions to check executor mechanics, whereas `RestrictedAppRoleExecutionTests` uses `create_database_engine()` (`nl2sql_app`) to verify runtime-role privileges and write denial.
+Run unit tests separately from live Supabase integration tests. In `tests/test_query_execution.py`, `PostgreSQLQueryExecutionTests` uses `create_admin_database_engine()` only inside read-only transactions to check executor mechanics, whereas `RestrictedAppRoleExecutionTests` uses `create_database_engine()` (`nl2sql_app`) to verify runtime-role privileges and write denial.
 
 ## 16. Run and check changes
 
 The setup commands are in `README.md`. The usual app command is:
 
 ```
-python -m streamlit run app.py
+uvicorn web_app:app --host 127.0.0.1 --port 8000
 ```
 
 For a quick syntax check after Python edits:
 
 ```
-python -m compileall -q app.py backend.py db.py services ui tests
+python -m compileall -q web_app.py backend.py db.py services tests
 ```
 
 Then run offline unit tests (50 tests) and live Supabase integration tests (10 tests) separately:
@@ -534,17 +534,17 @@ Add a dated row here when making a project change. Note the files affected, why 
   - `free_trial`: Platform `GroqAdapter` (default) up to `free_quota_total` (`50` per tenant default). One user question consumes **1** trial unit across internal calls (`p_consume_trial_unit`) while recording every actual provider call in `usage_events`.
   - `credits`: Pay-as-you-go prepaid balance (`credits_balance_minor`) deducted in minor units using integer arithmetic (`calculate_token_cost_minor` against `model_pricing`).
 - **Platform & Solo/Demo Controls:**
-  - `platform_kill_switch` (`PLATFORM_AI_KILL_SWITCH=1` or `platform_limits`), `global_daily_cap_minor`, `uncertain_daily_cap_per_tenant`, per-tenant rate limit (`SlidingWindowRateLimiter`, 30 req/60s), `max_prompt_chars`, `max_output_tokens`, `monthly_spend_limit_minor` (blocks at 100%, creates `usage_alerts` at 50/80/100%), `public_demo_daily_cap`, and `solo_usage` (`25` free queries per `user_id` via `billing_consume_solo_quota`, showing `"Create or join a company to continue."` when exhausted).
+  - `platform_kill_switch` (`PLATFORM_AI_KILL_SWITCH=1` or `platform_limits`), `global_daily_cap_minor`, `uncertain_daily_cap_per_tenant`, per-tenant rate limit (`SlidingWindowRateLimiter`, 30 req/60s), `max_prompt_chars`, `max_output_tokens`, `monthly_spend_limit_minor` (blocks at 100%, creates `usage_alerts` at 50/80/100%), `public_demo_daily_cap`, and `solo_usage` (`40` free queries per `user_id` via `billing_consume_solo_quota`, showing `"Create or join a company to continue."` when exhausted).
 - **Failure Classification & Reconciliation:**
   - `connection_refused` -> `released` (0 charge); `auth_error`/`bad_request`/`rate_limit`/`quota_exhausted`/`server_error` -> `failed` (0 charge); `timeout`/`unknown` -> `uncertain` (0 charge to tenant; estimated `reserved_minor` kept for global cap & operator reconciliation).
   - `reconcile_tenant_credit_balance()` compares `tenant_billing.credits_balance_minor` against `SUM(credit_ledger.amount_minor)` and reports any mismatch without silently modifying balances.
-- **Endpoints & UI:** `GET /api/tenant/billing` (full summary for Company Admin, read-only quota line for members/solo), `PUT /api/tenant/billing` (admin-only `billing_mode`, `monthly_spend_limit_minor`, `allow_platform_fallback`), and the **Billing Mode & Usage** controls in [web/workspace.html](file:///c:/Users/Divit%20Shah/nl2sql/web/workspace.html).
+- **Endpoints & UI:** `GET /api/tenant/billing` (full summary for Company Admin, read-only quota line for members/solo), `PUT /api/tenant/billing` (admin-only `billing_mode`, `monthly_spend_limit_minor`, `allow_platform_fallback`), and the **Billing Mode & Usage** controls in [web/workspace.html](../web/workspace.html).
 
 ---
 
 ## Milestone 3 — Intelligent SQL Planning & Verification Agent (`services/sql_agent.py`)
 
-- **Configuration (OFF by default):** Per-tenant `tenant_agent_settings` (`enabled = false`, `max_review_attempts = 2`, `max_tool_calls = 6`, `token_budget = 8000`), configurable by `Company Admin` via `GET/PUT /api/tenant/agent` and the `Team & RBAC` UI panel in [web/workspace.html](file:///c:/Users/Divit%20Shah/nl2sql/web/workspace.html).
+- **Configuration (OFF by default):** Per-tenant `tenant_agent_settings` (`enabled = false`, `max_review_attempts = 2`, `max_tool_calls = 6`, `token_budget = 8000`), configurable by `Company Admin` via `GET/PUT /api/tenant/agent` and the `Team & RBAC` UI panel in [web/workspace.html](../web/workspace.html).
 - **Workflow & Complexity Gate:**
   1. When `enabled = false`, the single-call NL-to-SQL flow is unchanged.
   2. When `enabled = true`, `needs_agent_verification()` skips extra LLM calls for simple valid single-table queries and activates for joins, CTEs, `SELECT *`, wide projections, or aggregation/analytical cues.
@@ -563,7 +563,7 @@ Add a dated row here when making a project change. Note the files affected, why 
 - **Solo BYOK (`services/ai_key_service.py`, `services/billing_service.py`, `services/ai_gateway.py`, `web_app.py`):**
   - `get_user_ai_key_status()`, `set_user_ai_key()`, `delete_user_ai_key()`, and `get_decrypted_user_ai_key()` manage per-user Fernet-encrypted keys in `public.user_api_keys` (`011_solo_api_keys.sql`, `FORCE ROW LEVEL SECURITY`, `service_role`-only).
   - `/api/tenant/ai-providers` and `GET/POST/DELETE /api/tenant/ai-key` route Solo users (`ctx is None`) to `user_api_keys` while keeping `403` enforcement for non-admin company members.
-  - When a Solo user has an active BYOK key, `ai_gateway.invoke_ai_chat()` executes with their key without consuming `solo_usage` free-trial quota; otherwise it falls back to the 25-query `solo_usage` allowance.
+  - When a Solo user has an active BYOK key, `ai_gateway.invoke_ai_chat()` executes with their key without consuming `solo_usage` free-trial quota; otherwise it falls back to the 40-query `solo_usage` allowance.
 - **Workspace & Login UI (`web/login.html`, `web/workspace.html`):**
   - Removed Apple OAuth from `/login` (Google OAuth + Email/Password remain).
   - Solo users see **Workspace & AI** (with **AI Provider & Key** BYOK controls and **Free Allowance Remaining**, plus optional Create/Join Company below).
