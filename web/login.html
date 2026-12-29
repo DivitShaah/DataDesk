@@ -314,7 +314,16 @@ button,input{font-family:inherit;color:inherit}
     if(overlay) overlay.classList.remove("hidden");
     params.delete("code");
     var cleanQuery = params.toString();
-    history.replaceState(null, "", window.location.pathname + (cleanQuery ? "?" + cleanQuery : "") + window.location.hash);
+    // Strip any auth tokens from the hash before leaving them in browser history.
+    var cleanHash = window.location.hash;
+    if(cleanHash && /(?:^#|&)(?:access_token|refresh_token)=/i.test(cleanHash)){
+      var chp = new URLSearchParams(cleanHash.slice(1));
+      chp.delete("access_token");
+      chp.delete("refresh_token");
+      var chs = chp.toString();
+      cleanHash = chs ? "#" + chs : "";
+    }
+    history.replaceState(null, "", window.location.pathname + (cleanQuery ? "?" + cleanQuery : "") + cleanHash);
     fetch("/api/auth/oauth/exchange", {
       method: "POST",
       credentials: "same-origin",

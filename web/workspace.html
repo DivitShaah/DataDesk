@@ -64,6 +64,7 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .tab-btn{background:transparent;border:1px solid transparent;border-radius:6px;padding:8px 14px;font-size:13.5px;color:var(--muted);cursor:pointer}
 .tab-btn.active{background:rgba(255,255,255,.1);border-color:var(--border);color:#fff}
 .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
 .metric-card{background:var(--surface-elevated);border:1px solid var(--border-soft);border-radius:10px;padding:14px 16px}
 .metric-label{font-size:12px;color:var(--muted);margin-bottom:4px}
@@ -282,7 +283,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   .shell{padding:14px 16px 56px}
   .panel{padding:16px}
   .page-title{font-size:26px}
-  .grid-2,.grid-4{grid-template-columns:1fr}
+  .grid-2,.grid-3,.grid-4{grid-template-columns:1fr}
 }
 @media (max-width:600px){
   #header-user-pill{display:none}
@@ -673,7 +674,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                   <div class="muted" style="font-size:11px">Credits Balance</div>
                   <div id="ai-stat-credits" style="font-size:15px;font-weight:600;margin-top:2px">0</div>
                 </div>
-                <div class="ai-stat-tile">
+                <div class="ai-stat-tile ai-solo-hide">
                   <div class="muted" style="font-size:11px">Settled Queries</div>
                   <div id="ai-stat-queries" style="font-size:15px;font-weight:600;margin-top:2px">0</div>
                 </div>
