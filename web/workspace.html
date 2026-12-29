@@ -90,9 +90,6 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 .dash-bar-row{display:flex;align-items:center;gap:10px;font-size:12.5px}
 .dash-bar-track{flex:1;height:8px;background:rgba(255,255,255,.08);border-radius:999px;overflow:hidden}
 .dash-bar-fill{height:100%;background:linear-gradient(90deg,#34d399,#10b981);border-radius:999px}
-.dd-modal-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:20px}
-.dd-modal-backdrop.open{display:flex}
-.dd-modal{width:100%;max-width:440px;background:var(--surface,#121417);color:var(--text,#f4f4f5);border:1px solid var(--border,rgba(255,255,255,.12));border-radius:16px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
 .dd-modal-title{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-.01em}
 .dd-modal-sub{margin:0 0 16px;font-size:13px;color:var(--muted,#9ca3af);line-height:1.45}
 .dd-modal-field{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
@@ -204,8 +201,8 @@ summary{cursor:pointer;font-size:13.5px;font-weight:500;color:#e5e5e5}
 .rbac-tbl-pill:hover{border-color:rgba(255,255,255,.28);color:#e4e4e7}
 .rbac-tbl-pill.checked{background:#ffffff;color:#09090b;border-color:#ffffff;font-weight:500}
 .rbac-tbl-pill input{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
-.dd-modal-backdrop{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.74);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px}
-.dd-modal{width:100%;max-width:500px;background:#0c0c10;border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.75)}
+.dd-modal-backdrop{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.72);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px}
+.dd-modal{width:100%;max-width:460px;background:var(--surface,#0c0c10);color:var(--text,#f4f4f5);border:1px solid var(--border,rgba(255,255,255,.18));border-radius:14px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.65)}
 .chart-wrap{background:rgba(6,6,8,.88);border:1px solid var(--border-soft);border-radius:8px;padding:14px;margin-top:10px}
 .chart-bar-row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:10px;margin:6px 0;font-size:12.5px}
 .ai-analysis-bar{margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -457,15 +454,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           <div id="dash-widgets-grid" class="dash-grid"></div>
         </div>
       </div>
-      <div id="dd-modal-backdrop" class="dd-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dd-modal-title">
+      <div id="dd-modal-backdrop" class="dd-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dd-modal-title">
         <div class="dd-modal">
           <h3 id="dd-modal-title" class="dd-modal-title"></h3>
           <p id="dd-modal-sub" class="dd-modal-sub"></p>
           <div id="dd-modal-error" class="dd-modal-error"></div>
           <div id="dd-modal-body"></div>
           <div class="dd-modal-actions">
-            <button type="button" id="dd-modal-cancel" class="btn-ghost">Cancel</button>
-            <button type="button" id="dd-modal-confirm" class="btn-solid">Confirm</button>
+            <button type="button" id="dd-modal-cancel" class="btn btn-ghost">Cancel</button>
+            <button type="button" id="dd-modal-confirm" class="btn btn-solid">Confirm</button>
           </div>
         </div>
       </div>
@@ -3849,11 +3846,11 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   var ddModalOnConfirm = null;
 
   function closeDdModal(){
-    ddModalBackdrop.classList.remove("open");
+    ddModalBackdrop.classList.add("hidden");
     ddModalBody.innerHTML = "";
     ddModalErr.textContent = "";
     ddModalErr.classList.remove("show");
-    ddModalConfirm.className = "btn-solid";
+    ddModalConfirm.className = "btn btn-solid";
     ddModalConfirm.disabled = false;
     ddModalOnConfirm = null;
   }
@@ -3869,18 +3866,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     ddModalErr.classList.remove("show");
     ddModalBody.innerHTML = opts.html || "";
     ddModalConfirm.textContent = opts.confirmText || "Save";
-    ddModalConfirm.className = opts.danger ? "btn-danger" : "btn-solid";
+    ddModalConfirm.className = opts.danger ? "btn btn-danger" : "btn btn-solid";
     ddModalConfirm.disabled = false;
     ddModalOnConfirm = opts.onConfirm || null;
-    ddModalBackdrop.classList.add("open");
+    ddModalBackdrop.classList.remove("hidden");
     var firstInput = ddModalBody.querySelector("input, select");
     if(firstInput) setTimeout(function(){ firstInput.focus(); if(firstInput.select) firstInput.select(); }, 20);
   }
   ddModalCancel.addEventListener("click", closeDdModal);
   ddModalBackdrop.addEventListener("click", function(e){ if(e.target === ddModalBackdrop) closeDdModal(); });
   document.addEventListener("keydown", function(e){
-    if(e.key === "Escape" && ddModalBackdrop.classList.contains("open")) closeDdModal();
-    if(e.key === "Enter" && ddModalBackdrop.classList.contains("open") && ddModalOnConfirm){
+    var isOpen = !ddModalBackdrop.classList.contains("hidden");
+    if(e.key === "Escape" && isOpen) closeDdModal();
+    if(e.key === "Enter" && isOpen && ddModalOnConfirm){
       if(document.activeElement && document.activeElement.tagName === "INPUT"){
         e.preventDefault();
         ddModalConfirm.click();
