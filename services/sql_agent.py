@@ -424,10 +424,13 @@ def run_sql_agent_verification(
 ) -> dict[str, Any]:
     """Verify, optionally simplify/repair, and deterministically validate generated SQL."""
     t0 = time.monotonic()
-    cfg = {**DEFAULT_AGENT_SETTINGS, **(agent_config or {})}
-    max_attempts = min(max(int(cfg.get("max_review_attempts", 2)), 0), 2)
-    max_tools = min(max(int(cfg.get("max_tool_calls", 6)), 1), 6)
-    token_budget = max(int(cfg.get("token_budget", 8000)), 500)
+    cfg = {**DEFAULT_AGENT_SETTINGS}
+    for key, value in (agent_config or {}).items():
+        if value is not None:
+            cfg[key] = value
+    max_attempts = min(max(int(cfg["max_review_attempts"]), 0), 2)
+    max_tools = min(max(int(cfg["max_tool_calls"]), 1), 6)
+    token_budget = max(int(cfg["token_budget"]), 500)
 
     sql_dialect = "postgres" if dialect.lower() in ("postgresql", "postgres") else dialect.lower()
     req_ctx = get_ai_request_context()

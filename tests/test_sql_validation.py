@@ -481,6 +481,119 @@ class SQLValidationTests(unittest.TestCase):
             )
         )
 
+    def test_quoted_table_name_case_sensitivity_in_case_sensitive_dialects(self):
+        departments_only = frozenset({"departments"})
+        for dialect in ("postgres", "snowflake", "oracle", "redshift", "duckdb"):
+            with self.subTest(dialect=dialect):
+                self.assertFalse(
+                    is_read_only_select(
+                        'SELECT id FROM "Departments"',
+                        allowed_tables=departments_only,
+                        dialect=dialect,
+                    )
+                )
+                self.assertFalse(
+                    is_read_only_select(
+                        'SELECT id FROM public."Departments"',
+                        allowed_tables=departments_only,
+                        dialect=dialect,
+                    )
+                )
+                self.assertTrue(
+                    is_read_only_select(
+                        'SELECT id FROM "departments"',
+                        allowed_tables=departments_only,
+                        dialect=dialect,
+                    )
+                )
+                self.assertTrue(
+                    is_read_only_select(
+                        "SELECT id FROM Departments",
+                        allowed_tables=departments_only,
+                        dialect=dialect,
+                    )
+                )
+
+        # Case-insensitive dialects continue to fold quoted table names.
+        for dialect in ("sqlite", "mysql"):
+            with self.subTest(dialect=dialect):
+                self.assertTrue(
+                    is_read_only_select(
+                        'SELECT id FROM "Departments"',
+                        allowed_tables=departments_only,
+                        dialect=dialect,
+                    )
+                )
+
+    def test_rejects_schema_qualified_and_cross_dialect_niladic_names(self):
+        employees_only = frozenset({"employees"})
+        schema_qualified = (
+            "SELECT pg_catalog.current_user FROM employees",
+            "SELECT public.current_user FROM employees",
+            "SELECT pg_catalog.current_role FROM employees",
+            "SELECT pg_catalog.session_user FROM employees",
+            "SELECT pg_catalog.user FROM employees",
+            "SELECT pg_catalog.localtime FROM employees",
+            "SELECT pg_catalog.localtimestamp FROM employees",
+        )
+        for sql in schema_qualified:
+            with self.subTest(sql=sql):
+                self.assertFalse(
+                    is_read_only_select(sql, allowed_tables=employees_only, dialect="postgres")
+                )
+
+        # Explicitly allowlisting permits the niladic name.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT pg_catalog.current_user FROM employees",
+                allowed_tables=employees_only,
+                allowed_functions=frozenset({"CURRENT_USER"}),
+                dialect="postgres",
+            )
+        )
+
+        # Cross-dialect niladic exp.Column names are blocked unless allowlisted.
+        cross_dialect = (
+            ("postgres", "SYSTEM_USER"),
+            ("mysql", "SYSTEM_USER"),
+            ("mysql", "CURRENT_SCHEMA"),
+            ("mysql", "CURRENT_CATALOG"),
+            ("mysql", "LOCALTIME"),
+            ("mysql", "LOCALTIMESTAMP"),
+            ("sqlite", "CURRENT_SCHEMA"),
+        )
+        for dialect, name in cross_dialect:
+            with self.subTest(dialect=dialect, name=name):
+                self.assertFalse(
+                    is_read_only_select(
+                        f"SELECT {name} FROM employees",
+                        allowed_tables=employees_only,
+                        dialect=dialect,
+                    )
+                )
+                self.assertTrue(
+                    is_read_only_select(
+                        f"SELECT {name} FROM employees",
+                        allowed_tables=employees_only,
+                        allowed_functions=frozenset({name}),
+                        dialect=dialect,
+                    )
+                )
+
+    def test_syntax_error_uses_dialect_label(self):
+        cases = (
+            ("postgres", "PostgreSQL syntax"),
+            ("sqlite", "SQLite syntax"),
+            ("mysql", "MySQL syntax"),
+            ("tsql", "SQL Server syntax"),
+            ("snowflake", "Snowflake syntax"),
+        )
+        for dialect, expected_label in cases:
+            with self.subTest(dialect=dialect):
+                with self.assertRaises(SQLValidationError) as ctx:
+                    parse_read_only_select("SELECT FROM", dialect=dialect)
+                self.assertIn(expected_label, str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

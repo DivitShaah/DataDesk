@@ -202,6 +202,11 @@ _NILADIC_SYSTEM_FUNCTIONS = frozenset(
         "CURRENT_ROLE",
         "CURRENT_USER",
         "SESSION_USER",
+        "SYSTEM_USER",
+        "CURRENT_SCHEMA",
+        "CURRENT_CATALOG",
+        "LOCALTIME",
+        "LOCALTIMESTAMP",
     }
 )
 
@@ -340,6 +345,19 @@ def parse_read_only_select(
         "clickhouse": "clickhouse",
         "duckdb": "duckdb",
     }
+    _DIALECT_LABELS = {
+        "sqlite": "SQLite",
+        "postgres": "PostgreSQL",
+        "mysql": "MySQL",
+        "tsql": "SQL Server",
+        "oracle": "Oracle",
+        "snowflake": "Snowflake",
+        "bigquery": "BigQuery",
+        "redshift": "Redshift",
+        "databricks": "Databricks",
+        "clickhouse": "ClickHouse",
+        "duckdb": "DuckDB",
+    }
     _SYSTEM_SCHEMAS = frozenset({
         "pg_catalog",
         "pg_temp",
@@ -371,7 +389,7 @@ def parse_read_only_select(
             raise SQLValidationError("Exactly one SQL statement is allowed.")
         statements = parse(sql, read=sql_dialect, error_level=ErrorLevel.RAISE)
     except (ParseError, TokenError) as error:
-        label = "SQLite" if sql_dialect == "sqlite" else "PostgreSQL"
+        label = _DIALECT_LABELS.get(sql_dialect, sql_dialect.upper())
         raise SQLValidationError(f"The SQL query is not valid {label} syntax.") from error
 
     statements = [
@@ -393,10 +411,10 @@ def parse_read_only_select(
     for table, visible_ctes in _iter_tables_with_cte_scope(
         query, case_sensitive=case_sensitive_ctes
     ):
-        name = table.name.lower()
-        cte_lookup_name = _normalize_identifier(
+        name = _normalize_identifier(
             table.this, case_sensitive=case_sensitive_ctes
         )
+        cte_lookup_name = name
         schema = _normalize_identifier(
             table.args.get("db"), case_sensitive=case_sensitive_ctes
         )
@@ -444,17 +462,24 @@ def parse_read_only_select(
             raise SQLValidationError("The query uses a function that is not permitted.")
 
     for column in query.find_all(exp.Column):
-        if (
-            not column.table
-            and isinstance(column.this, exp.Identifier)
-            and not column.this.quoted
-        ):
+        if isinstance(column.this, exp.Identifier) and not column.this.quoted:
             col_name = column.this.name.upper()
             if (
                 col_name in _NILADIC_SYSTEM_FUNCTIONS
                 and col_name not in functions_allowlist
             ):
-                raise SQLValidationError("The query uses a function that is not permitted.")
+                table_qualifier = column.args.get("table")
+                qualifier_name = (
+                    _normalize_identifier(table_qualifier, case_sensitive=False)
+                    if table_qualifier is not None
+                    else ""
+                )
+                if (
+                    not qualifier_name
+                    or qualifier_name == "public"
+                    or qualifier_name in _SYSTEM_SCHEMAS
+                ):
+                    raise SQLValidationError("The query uses a function that is not permitted.")
 
     for node in query.find_all(exp.Dot):
         if isinstance(node.expression, exp.Func):

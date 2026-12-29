@@ -413,6 +413,29 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
         self.assertTrue(_has_explain_or_analyze_keyword("EXPLAIN SELECT 1", "postgres"))
         self.assertTrue(_has_explain_or_analyze_keyword("SELECT * FROM sales ANALYZE", "postgres"))
 
+    def test_run_sql_agent_verification_handles_none_agent_config_values(self):
+        with patch(
+            "services.sql_agent.invoke_ai_chat",
+            return_value=json.dumps({"verdict": "ok", "issue": ""}),
+        ):
+            res = run_sql_agent_verification(
+                question="Total sales per customer",
+                initial_sql="SELECT customer_id, SUM(amount) AS total FROM sales GROUP BY customer_id",
+                initial_explanation="Sums sales per customer.",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="PostgreSQL",
+                agent_config={
+                    "enabled": True,
+                    "token_budget": None,
+                    "max_review_attempts": None,
+                    "max_tool_calls": None,
+                },
+            )
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["verdict"], "ok")
+        self.assertEqual(res["attempts"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

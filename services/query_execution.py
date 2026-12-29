@@ -24,9 +24,13 @@ def execute_read_only_query(
     """Validate, cap, and execute SQL within a read-only timed transaction."""
     if not 1 <= max_rows <= MAX_RETURNED_ROWS:
         raise ValueError(f"max_rows must be between 1 and {MAX_RETURNED_ROWS}.")
-    if not 1 <= statement_timeout_ms <= MAX_CONFIGURABLE_TIMEOUT_MS:
+    if (
+        isinstance(statement_timeout_ms, bool)
+        or not isinstance(statement_timeout_ms, int)
+        or not 1 <= statement_timeout_ms <= MAX_CONFIGURABLE_TIMEOUT_MS
+    ):
         raise ValueError(
-            f"statement_timeout_ms must be between 1 and "
+            f"statement_timeout_ms must be an integer between 1 and "
             f"{MAX_CONFIGURABLE_TIMEOUT_MS}."
         )
 

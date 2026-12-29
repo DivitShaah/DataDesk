@@ -594,6 +594,58 @@ class QueryServiceTests(unittest.TestCase):
         ):
             self.assertTrue(_has_active_byok())
 
+    def test_execute_read_only_query_rejects_bool_and_non_int_timeout(self):
+        from unittest.mock import MagicMock
+        from services.query_execution import execute_read_only_query
+
+        fake_engine = MagicMock()
+        for bad_timeout in (True, False, 5.0, "5000", None):
+            with self.subTest(statement_timeout_ms=bad_timeout):
+                with self.assertRaises(ValueError):
+                    execute_read_only_query(
+                        fake_engine,
+                        "SELECT id FROM departments",
+                        statement_timeout_ms=bad_timeout,  # type: ignore[arg-type]
+                    )
+        fake_engine.connect.assert_not_called()
+
+    def test_parse_reply_and_intelligent_reply_edge_cases(self):
+        from backend import parse_intelligent_reply, parse_reply
+
+        raw_single = (
+            'Here is the query:\n'
+            '{"answerable": true, "sql": "SELECT id FROM departments", "explanation": "Lists departments."}\n'
+            'Note: replace {example} if needed.'
+        )
+        parsed = parse_reply(raw_single)
+        self.assertEqual(parsed["sql"], "SELECT id FROM departments")
+        self.assertEqual(parsed["explanation"], "Lists departments.")
+
+        raw_queries_null_exp = (
+            '{"needs_clarification": false, "language": "en", '
+            '"queries": [{"sub_question": "q", "sql": "SELECT 1", "explanation": null}]}\n'
+            'Trailing {example} text.'
+        )
+        plan = parse_intelligent_reply(raw_queries_null_exp, original_question="q")
+        self.assertEqual(plan["mode"], "queries")
+        self.assertEqual(plan["items"][0]["explanation"], "")
+
+        raw_fallback_null_exp = (
+            '{"sql": "SELECT 1", "explanation": null} Trailing {example}'
+        )
+        plan_fb = parse_intelligent_reply(raw_fallback_null_exp, original_question="q")
+        self.assertEqual(plan_fb["mode"], "queries")
+        self.assertEqual(plan_fb["items"][0]["explanation"], "")
+
+        raw_non_list_opts = (
+            '{"needs_clarification": true, "language": "en", '
+            '"clarifying_question": "Which metric?", "options": "revenue"}\n'
+            'Note: {example}'
+        )
+        clarify = parse_intelligent_reply(raw_non_list_opts, original_question="q")
+        self.assertEqual(clarify["mode"], "clarify")
+        self.assertEqual(clarify["options"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

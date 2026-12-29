@@ -194,17 +194,23 @@ Reply with a single JSON object and nothing else, in this form:
 SYSTEM_PROMPT = build_system_prompt(SCHEMA_TEXT, dialect="PostgreSQL")
 
 
+def _decode_first_json_object(text: str) -> dict:
+    """Decode the first JSON object starting at the first '{', ignoring trailing prose."""
+    start = text.find("{")
+    if start == -1:
+        raise ValueError("The model reply did not contain JSON.")
+    data, _ = json.JSONDecoder().raw_decode(text, start)
+    if not isinstance(data, dict):
+        raise ValueError("The model reply did not contain a JSON object.")
+    return data
+
+
 def parse_reply(text):
     """Turns the model's reply text into {"sql": ..., "explanation": ...}.
 
     Raises an exception if the reply is not usable.
     """
-    # Take everything from the first { to the last }, in case the model
-    # added markdown fences or a sentence around the JSON.
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match is None:
-        raise ValueError("The model reply did not contain JSON.")
-    data = json.loads(match.group(0))
+    data = _decode_first_json_object(text)
 
     if data.get("answerable") is False:
         raise ValueError("The question cannot be answered from the available tables.")
@@ -309,10 +315,7 @@ def parse_intelligent_reply(
     """Parse Block 2 intelligent JSON output into a normalized clarify or queries plan."""
     from services.ai_intelligence import MAX_SUB_QUERIES
 
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match is None:
-        raise ValueError("The model reply did not contain JSON.")
-    data = json.loads(match.group(0))
+    data = _decode_first_json_object(text)
 
     if data.get("answerable") is False:
         raise ValueError("The question cannot be answered from the available tables.")
@@ -323,8 +326,12 @@ def parse_intelligent_reply(
 
     if data.get("needs_clarification") is True:
         c_question = str(data.get("clarifying_question") or "").strip()
-        raw_opts = data.get("options") or []
-        options = [str(opt).strip() for opt in raw_opts if str(opt).strip()][:4]
+        raw_opts = data.get("options")
+        options = (
+            [str(opt).strip() for opt in raw_opts if str(opt).strip()][:4]
+            if isinstance(raw_opts, list)
+            else []
+        )
         if not c_question:
             raise ValueError("Clarification response lacked a clarifying_question.")
         return {
@@ -342,18 +349,19 @@ def parse_intelligent_reply(
             sql = entry.get("sql")
             if not isinstance(sql, str) or not sql.strip():
                 raise ValueError("One of the generated sub-queries had empty SQL.")
+            explanation = entry.get("explanation")
             items.append(
                 {
                     "sub_question": str(entry.get("sub_question") or original_question).strip(),
                     "sql": sql.strip(),
-                    "explanation": str(entry.get("explanation") or "").strip(),
+                    "explanation": "" if explanation is None else str(explanation).strip(),
                 }
             )
         return {"mode": "queries", "language": lang, "items": items}
 
     # Backward-compatible fallback if model returned single {"sql": ..., "explanation": ...}
     sql = data.get("sql")
-    explanation = data.get("explanation", "")
+    explanation = data.get("explanation")
     if not isinstance(sql, str) or not sql.strip():
         raise ValueError("The model returned no usable SQL.")
     return {
@@ -363,7 +371,7 @@ def parse_intelligent_reply(
             {
                 "sub_question": original_question.strip(),
                 "sql": sql.strip(),
-                "explanation": str(explanation).strip(),
+                "explanation": "" if explanation is None else str(explanation).strip(),
             }
         ],
     }
