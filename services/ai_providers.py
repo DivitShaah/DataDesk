@@ -103,12 +103,19 @@ def _validate_and_resolve_https_url(base_url: str) -> tuple[str, list[str]]:
             "Custom provider endpoint cannot target localhost or internal hosts.",
         )
     try:
-        port = parsed.port or 443
+        port = parsed.port
     except ValueError as exc:
         raise ProviderCallError(
             "bad_request",
             "Custom provider endpoint contains an invalid port.",
         ) from exc
+    if port == 0:
+        raise ProviderCallError(
+            "bad_request",
+            "Custom provider endpoint contains an invalid port.",
+        )
+    if port is None:
+        port = 443
     try:
         ipaddress.ip_address(host)
         if not _is_public_ip(host):
@@ -368,6 +375,12 @@ def pinned_https_get_bytes(
                 if code >= 400:
                     raise ProviderCallError(
                         "bad_request",
+                        f"Remote URL returned HTTP {code}.",
+                        status_code=code,
+                    )
+                if code < 200 or code >= 300:
+                    raise ProviderCallError(
+                        "bad_response",
                         f"Remote URL returned HTTP {code}.",
                         status_code=code,
                     )

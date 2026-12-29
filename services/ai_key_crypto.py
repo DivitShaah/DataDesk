@@ -109,12 +109,14 @@ def redact_secrets(text: str) -> str:
     return sanitized
 
 
-def _sanitize_exception(exc: BaseException, seen: set[int]) -> tuple[BaseException, bool]:
+def _sanitize_exception(
+    exc: BaseException, seen: dict[int, tuple[BaseException, bool]]
+) -> tuple[BaseException, bool]:
     """Recursively redact secrets from an exception, its __notes__, __cause__, and __context__."""
     exc_id = id(exc)
     if exc_id in seen:
-        return exc, False
-    seen.add(exc_id)
+        return seen[exc_id]
+    seen[exc_id] = (exc, False)
 
     raw_exc = str(exc)
     msg = redact_secrets(raw_exc)
@@ -145,7 +147,9 @@ def _sanitize_exception(exc: BaseException, seen: set[int]) -> tuple[BaseExcepti
             new_context, context_changed = _sanitize_exception(context, seen)
 
     if not (self_changed or notes_changed or cause_changed or context_changed):
-        return exc, False
+        result = (exc, False)
+        seen[exc_id] = result
+        return result
 
     try:
         redacted_exc = exc.__class__(msg)
@@ -157,7 +161,9 @@ def _sanitize_exception(exc: BaseException, seen: set[int]) -> tuple[BaseExcepti
     redacted_exc.__suppress_context__ = exc.__suppress_context__
     if new_notes is not None:
         redacted_exc.__notes__ = new_notes
-    return redacted_exc, True
+    result = (redacted_exc, True)
+    seen[exc_id] = result
+    return result
 
 
 class ApiKeyRedactionFilter(logging.Filter):
@@ -171,7 +177,7 @@ class ApiKeyRedactionFilter(logging.Filter):
                 record.msg = scrubbed
                 record.args = ()
             if record.exc_info and record.exc_info[1] is not None:
-                redacted_exc, changed = _sanitize_exception(record.exc_info[1], set())
+                redacted_exc, changed = _sanitize_exception(record.exc_info[1], {})
                 if changed:
                     record.exc_info = (redacted_exc.__class__, redacted_exc, record.exc_info[2])
                     record.exc_text = None

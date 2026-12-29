@@ -865,6 +865,9 @@ class LowBillingSecurityRegressionTests(unittest.TestCase):
         for bad_url in (
             "",
             "   ",
+            "https://api.example.com:0/v1",
+            "https://93.184.216.34:0/v1",
+            "https://[2606:4700:4700::1111]:0/v1",
             "https://api.example.com:notaport/v1",
             "https://api.example.com:99999/v1",
             "https://93.184.216.34:notaport/v1",
@@ -875,6 +878,51 @@ class LowBillingSecurityRegressionTests(unittest.TestCase):
                 with self.assertRaises(ProviderCallError) as ctx:
                     _validate_and_resolve_https_url(bad_url)
                 self.assertEqual(ctx.exception.category, "bad_request")
+
+    def test_pinned_https_get_bytes_rejects_non_2xx_non_redirect_status(self):
+        from services.ai_providers import pinned_https_get_bytes
+
+        for status_code in (100, 300, 304, 305, 306):
+            with self.subTest(status_code=status_code):
+                mock_resp = MagicMock(status=status_code)
+                with patch(
+                    "services.ai_providers.socket.getaddrinfo",
+                    return_value=[(2, 1, 6, "", ("93.184.216.34", 443))],
+                ), patch("services.ai_providers._PinnedHTTPSConnection.request"), patch(
+                    "services.ai_providers._PinnedHTTPSConnection.getresponse",
+                    return_value=mock_resp,
+                ), patch("services.ai_providers._PinnedHTTPSConnection.close"):
+                    with self.assertRaises(ProviderCallError) as ctx:
+                        pinned_https_get_bytes(
+                            "https://api.example.com/data.csv",
+                            max_bytes=1024,
+                            timeout_seconds=5.0,
+                        )
+                    self.assertEqual(ctx.exception.category, "bad_response")
+                    self.assertEqual(ctx.exception.status_code, status_code)
+                    mock_resp.read.assert_not_called()
+
+    def test_sanitize_exception_memoizes_diamond_graph(self):
+        from services.ai_key_crypto import _sanitize_exception
+
+        secret = "sk-live-diamond-secret-987654"
+        shared = ValueError(f"shared leak {secret}")
+        left = RuntimeError("left branch")
+        left.__cause__ = shared
+        right = RuntimeError("right branch")
+        right.__context__ = shared
+        root = RuntimeError("root")
+        root.__cause__ = left
+        root.__context__ = right
+
+        sanitized, changed = _sanitize_exception(root, {})
+        self.assertTrue(changed)
+        self.assertIsNot(sanitized.__cause__.__cause__, shared)
+        self.assertIsNot(sanitized.__context__.__context__, shared)
+        self.assertIs(sanitized.__cause__.__cause__, sanitized.__context__.__context__)
+        self.assertNotIn(secret, str(sanitized.__cause__.__cause__))
+        self.assertNotIn(secret, str(sanitized.__context__.__context__))
+        self.assertIn("[REDACTED_API_KEY]", str(sanitized.__cause__.__cause__))
 
 
 if __name__ == "__main__":
