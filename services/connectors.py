@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+import ipaddress
 import json
 import logging
 import re
@@ -581,7 +582,11 @@ def _default_cafile() -> str:
 def _bracket_ipv6_host(host: str) -> str:
     """Wrap bare IPv6 literals in brackets for URL/URI authority components."""
     if ":" in host and not (host.startswith("[") and host.endswith("]")):
-        return f"[{host}]"
+        try:
+            if ipaddress.ip_address(host).version == 6:
+                return f"[{host}]"
+        except ValueError:
+            pass
     return host
 
 
@@ -719,9 +724,12 @@ def _pinned_http_post_json(
             if status < 200 or status >= 300:
                 raise ConnectorError(f"Connector endpoint returned HTTP {status}.")
             try:
-                return json.loads(raw.decode("utf-8"))
+                parsed_json = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ConnectorError("Connector endpoint returned invalid JSON.") from exc
+            if not isinstance(parsed_json, dict):
+                raise ConnectorError("Connector endpoint returned non-object JSON.")
+            return parsed_json
         except ConnectorError:
             raise
         except (OSError, http.client.HTTPException) as exc:
@@ -765,7 +773,13 @@ def _turso_query(db_url: str, auth_token: str, sql: str) -> tuple[list[str], lis
     results = payload.get("results") or []
     first = results[0] if results and isinstance(results[0], dict) else {}
     if first.get("type") == "error":
-        err_msg = str(((first.get("error") or {}).get("message")) or "Turso query failed.")
+        raw_err = first.get("error")
+        if isinstance(raw_err, dict):
+            err_msg = str(raw_err.get("message") or "Turso query failed.")
+        elif raw_err:
+            err_msg = str(raw_err)
+        else:
+            err_msg = "Turso query failed."
         raise ConnectorError(f"Turso query failed: {err_msg[:220]}")
     res_item = ((first.get("response") or {}).get("result") or {})
     cols = [str(c.get("name") or "") for c in res_item.get("cols", [])]
@@ -805,7 +819,7 @@ def _cloudflare_d1_query(account_id: str, db_id: str, api_token: str, sql: str) 
     if first.get("success") is False:
         raise ConnectorError("Cloudflare D1 query did not succeed.")
     rows = list(first.get("results") or [])
-    cols = list(rows[0].keys()) if rows else []
+    cols = list(rows[0].keys()) if rows and isinstance(rows[0], dict) else []
     return cols, rows
 
 

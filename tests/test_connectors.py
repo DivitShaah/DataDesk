@@ -890,6 +890,52 @@ class ConnectorsTests(unittest.TestCase):
                         _mssql_connect("sql.example.com", 1433, "dw", "ro", "pw", bad_mode)
             fake_pytds.connect.assert_not_called()
 
+    def test_pinned_http_post_json_rejects_non_object_json_root(self) -> None:
+        from unittest.mock import MagicMock
+        from services.connectors import ConnectorError, _pinned_http_post_json
+
+        for body in (b"[]", b'"hello"', b"null", b"42"):
+            fake_conn = MagicMock()
+            fake_resp = MagicMock()
+            fake_resp.status = 200
+            fake_resp.read.return_value = body
+            fake_conn.getresponse.return_value = fake_resp
+            with self.subTest(body=body), \
+                 patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]), \
+                 patch("services.ai_providers._PinnedHTTPSConnection", return_value=fake_conn):
+                with self.assertRaisesRegex(ConnectorError, "non-object JSON"):
+                    _pinned_http_post_json("https://example.com/q", body=b"{}", headers={})
+
+    def test_turso_error_handles_non_dict_and_missing_error_field(self) -> None:
+        from services.connectors import ConnectorError, _turso_query
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"results": [{"type": "error", "error": "boom"}]}):
+            with self.assertRaisesRegex(ConnectorError, "boom"):
+                _turso_query("libsql://db.turso.io", "tok", "SELECT 1")
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"results": [{"type": "error", "error": None}]}):
+            with self.assertRaisesRegex(ConnectorError, "Turso query failed"):
+                _turso_query("libsql://db.turso.io", "tok", "SELECT 1")
+
+    def test_cloudflare_d1_handles_non_dict_first_row(self) -> None:
+        from services.connectors import _cloudflare_d1_query
+
+        for bad_row in (None, "oops", [1, 2]):
+            with self.subTest(bad_row=bad_row), \
+                 patch("services.connectors._pinned_http_post_json", return_value={"success": True, "result": [{"results": [bad_row]}]}):
+                cols, rows = _cloudflare_d1_query("acct_1", "db_1", "tok", "SELECT 1")
+                self.assertEqual(cols, [])
+                self.assertEqual(rows, [bad_row])
+
+    def test_clickhouse_does_not_bracket_host_with_port(self) -> None:
+        from services.connectors import _clickhouse_query
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"meta": [], "data": []}) as mock_post:
+            _clickhouse_query("ch.example.com:8443", 8443, "default", "ro", "pw", "SELECT 1")
+            called_url = mock_post.call_args[0][0]
+            self.assertNotIn("[ch.example.com:8443]", called_url)
+            self.assertTrue(called_url.startswith("https://ch.example.com:8443:"))
+
 
 if __name__ == "__main__":
     unittest.main()
