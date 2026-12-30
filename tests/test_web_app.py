@@ -2411,6 +2411,145 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual(r_to.status_code, 400)
             self.assertEqual(mock_qlog.call_args.kwargs["error_code"], "timeout")
 
+    def test_l1_connections_json_validation_and_rate_limits(self):
+        admin_user = AuthenticatedUser(
+            user_id="u-l1",
+            email="admin@example.com",
+            full_name="Admin",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-l1",
+            refresh_token="ref-l1",
+        )
+        # 1. Malformed / non-dict JSON returns 400 on test, create, update_tables
+        for handler, method, path, path_params in (
+            (web_app.api_connections_test, "POST", "/api/connections/test", {}),
+            (web_app.api_connections_create, "POST", "/api/connections", {}),
+            (web_app.api_connections_update_tables, "PUT", "/api/connections/c-1/tables", {"conn_id": "c-1"}),
+        ):
+            for raw_body in (b"{bad-json", b'["not","a","dict"]'):
+                with (
+                    patch("web_app._rate_limit_response", return_value=None),
+                    patch("web_app._require_verified_user", return_value=admin_user),
+                    patch("web_app._resolve_tenant_ctx", return_value=None),
+                ):
+                    req = _make_request(method, path, path_params=path_params)
+                    req._body = raw_body
+                    res = _run(handler(req))
+                self.assertEqual(res.status_code, 400, f"{path} failed for {raw_body!r}")
+
+        # 2. selected_tables must be a list
+        for bad_tables in ("employees", {"a": 1}, 123, True):
+            with (
+                patch("web_app._rate_limit_response", return_value=None),
+                patch("web_app._require_verified_user", return_value=admin_user),
+                patch("web_app._resolve_tenant_ctx", return_value=None),
+            ):
+                req = _make_request(
+                    "PUT",
+                    "/api/connections/c-1/tables",
+                    path_params={"conn_id": "c-1"},
+                    json_body={"selected_tables": bad_tables},
+                )
+                res = _run(web_app.api_connections_update_tables(req))
+            self.assertEqual(res.status_code, 400, f"Expected 400 for selected_tables={bad_tables!r}")
+            self.assertIn("list", json.loads(res.body.decode("utf-8"))["error"].lower())
+
+        # 3. Rate limiting applied to all 8 L1 endpoints
+        blocked = web_app.JSONResponse({"error": "Rate limit exceeded."}, status_code=429)
+        for handler, method, path, path_params, expected_scope in (
+            (web_app.api_auth_me, "GET", "/api/auth/me", {}, "me"),
+            (web_app.api_auth_logout, "POST", "/api/auth/logout", {}, "logout"),
+            (web_app.api_connections_refresh, "POST", "/api/connections/c-1/refresh", {"conn_id": "c-1"}, "conn_refresh"),
+            (web_app.api_tenant_overview, "GET", "/api/tenant/overview", {}, "tenant_overview"),
+            (web_app.api_tenant_agent_get, "GET", "/api/tenant/agent", {}, "tenant_agent_get"),
+            (web_app.api_tenant_billing_get, "GET", "/api/tenant/billing", {}, "tenant_billing_get"),
+            (web_app.api_tenant_ai_status, "GET", "/api/tenant/ai-status", {}, "tenant_ai_status"),
+            (web_app.api_tenant_ai_providers, "GET", "/api/tenant/ai-providers", {}, "tenant_ai_providers"),
+        ):
+            with self.subTest(path=path):
+                with patch("web_app._rate_limit_response", return_value=blocked) as mock_rl:
+                    res = _run(handler(_make_request(method, path, path_params=path_params)))
+                self.assertEqual(res.status_code, 429)
+                self.assertEqual(mock_rl.call_args.kwargs.get("scope"), expected_scope)
+
+    def test_l9_robots_and_sitemap_use_app_base_url_only(self):
+        with patch("web_app.get_setting", return_value="https://datadesk.example.com/"):
+            robots = _run(
+                web_app.page_robots_txt(
+                    _make_request("GET", "/robots.txt", headers={"host": "evil.attacker.test"})
+                )
+            )
+            sitemap = _run(
+                web_app.page_sitemap_xml(
+                    _make_request("GET", "/sitemap.xml", headers={"host": "evil.attacker.test"})
+                )
+            )
+        robots_text = robots.body.decode("utf-8")
+        sitemap_text = sitemap.body.decode("utf-8")
+        self.assertEqual(robots.status_code, 200)
+        self.assertIn("text/plain", robots.headers["content-type"])
+        self.assertIn("Sitemap: https://datadesk.example.com/sitemap.xml", robots_text)
+        self.assertNotIn("evil.attacker.test", robots_text)
+        for priv in ("/workspace", "/app", "/login", "/reset-password"):
+            self.assertIn(f"Disallow: {priv}", robots_text)
+            self.assertNotIn(f"datadesk.example.com{priv}</loc>", sitemap_text)
+
+        self.assertEqual(sitemap.status_code, 200)
+        self.assertIn("application/xml", sitemap.headers["content-type"])
+        self.assertNotIn("evil.attacker.test", sitemap_text)
+        for pub in ("/", "/privacy", "/terms", "/cookies"):
+            self.assertIn(f"<loc>https://datadesk.example.com{pub}</loc>", sitemap_text)
+
+        # Unset APP_BASE_URL must never fall back to request Host header.
+        with patch("web_app.get_setting", return_value=""):
+            robots_empty = _run(
+                web_app.page_robots_txt(
+                    _make_request("GET", "/robots.txt", headers={"host": "evil.attacker.test"})
+                )
+            )
+            sitemap_empty = _run(
+                web_app.page_sitemap_xml(
+                    _make_request("GET", "/sitemap.xml", headers={"host": "evil.attacker.test"})
+                )
+            )
+        self.assertNotIn("Sitemap:", robots_empty.body.decode("utf-8"))
+        self.assertNotIn("evil.attacker.test", robots_empty.body.decode("utf-8"))
+        self.assertNotIn("evil.attacker.test", sitemap_empty.body.decode("utf-8"))
+        self.assertNotIn("<url>", sitemap_empty.body.decode("utf-8"))
+
+    def test_l14_auth_guards_and_oauth_pkce_verifier_cleanup(self):
+        from services.auth_service import AuthenticationError
+
+        # Unauthenticated password/account mutations return 401 before body parsing.
+        for handler, method, path in (
+            (web_app.api_auth_update_password, "POST", "/api/auth/update-password"),
+            (web_app.api_auth_delete_account, "DELETE", "/api/auth/account"),
+        ):
+            with (
+                patch("web_app._rate_limit_response", return_value=None),
+                patch("web_app._require_verified_user", side_effect=AuthenticationError("Authentication required.")),
+            ):
+                req = _make_request(method, path)
+                req._body = b"{not-json"
+                res = _run(handler(req))
+            self.assertEqual(res.status_code, 401)
+
+        # Missing PKCE verifier clears any stale nl2sql_pkce_verifier cookie.
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch(
+                "web_app.get_oauth_flow",
+                return_value=("https://example.supabase.co/auth/v1/authorize?provider=google", ""),
+            ),
+        ):
+            req = _make_request("GET", "/api/auth/oauth/google", path_params={"provider": "google"})
+            res = _run(web_app.api_auth_oauth_start(req))
+        self.assertEqual(res.status_code, 200)
+        set_cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
+        self.assertTrue(any(c.startswith("nl2sql_pkce_verifier=") and "max-age=0" in c.lower() for c in set_cookies))
+
 
 if __name__ == "__main__":
     unittest.main()

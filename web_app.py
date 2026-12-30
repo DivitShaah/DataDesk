@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from xml.sax.saxutils import escape
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -519,6 +520,50 @@ async def asset_mascot(_request: Request) -> FileResponse:
     )
 
 
+def _configured_app_base_url() -> str:
+    """Return validated APP_BASE_URL without ever falling back to request Host headers."""
+    configured = (get_setting("APP_BASE_URL") or "").strip().rstrip("/")
+    if not configured:
+        return ""
+    parsed = urlparse(configured)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc}{parsed.path.rstrip('/')}"
+
+
+async def page_robots_txt(_request: Request) -> Response:
+    lines = [
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /workspace",
+        "Disallow: /app",
+        "Disallow: /login",
+        "Disallow: /reset-password",
+        "Disallow: /api/",
+    ]
+    base = _configured_app_base_url()
+    if base:
+        lines.append(f"Sitemap: {base}/sitemap.xml")
+    return Response("\n".join(lines) + "\n", media_type="text/plain; charset=utf-8")
+
+
+async def page_sitemap_xml(_request: Request) -> Response:
+    base = _configured_app_base_url()
+    public_paths = ("/", "/privacy", "/terms", "/cookies")
+    urls = [
+        f"  <url><loc>{escape(base + path)}</loc></url>"
+        for path in public_paths
+        if base
+    ]
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + ("\n".join(urls) + "\n" if urls else "")
+        + "</urlset>\n"
+    )
+    return Response(body, media_type="application/xml; charset=utf-8")
+
+
 async def page_not_found(request: Request, _exc: Exception) -> HTMLResponse | JSONResponse:
     if request.url.path.startswith("/api/"):
         return JSONResponse({"error": "Not found."}, status_code=404)
@@ -951,6 +996,10 @@ async def api_auth_login(request: Request) -> JSONResponse:
 
 
 async def api_auth_logout(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="logout")
+    if limited is not None:
+        return limited
+
     def _worker():
         try:
             user = _require_verified_user(request)
@@ -1021,6 +1070,10 @@ async def api_auth_update_password(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="update_password")
     if limited is not None:
         return limited
+    try:
+        user = await _run_in_pool(_require_verified_user, request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
     body, err = await _read_json_object(request)
     if err is not None:
         return err
@@ -1028,10 +1081,6 @@ async def api_auth_update_password(request: Request) -> JSONResponse:
     new_password = str(body.get("new_password") or "")
 
     def _worker():
-        try:
-            user = _require_verified_user(request)
-        except (AuthenticationError, SupabaseConfigError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=401)
         from services.auth_service import update_user_password
         try:
             update_user_password(
@@ -1050,6 +1099,10 @@ async def api_auth_delete_account(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="delete_account")
     if limited is not None:
         return limited
+    try:
+        user = await _run_in_pool(_require_verified_user, request)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=401)
     body, err = await _read_json_object(request)
     if err is not None:
         return err
@@ -1057,10 +1110,6 @@ async def api_auth_delete_account(request: Request) -> JSONResponse:
     current_password = str(body.get("current_password") or "")
 
     def _worker():
-        try:
-            user = _require_verified_user(request)
-        except (AuthenticationError, SupabaseConfigError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=401)
         from services.auth_service import delete_user_account
         try:
             delete_user_account(
@@ -1076,6 +1125,10 @@ async def api_auth_delete_account(request: Request) -> JSONResponse:
 
 
 async def api_auth_me(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="me")
+    if limited is not None:
+        return limited
+
     def _worker():
         try:
             user = _require_verified_user(request)
@@ -1157,6 +1210,9 @@ async def api_auth_oauth_start(request: Request) -> JSONResponse:
                     samesite="lax",
                     path="/",
                 )
+            else:
+                # Clear any stale PKCE verifier cookie so an older flow cannot be reused.
+                resp.delete_cookie("nl2sql_pkce_verifier", path="/")
             return resp
         except (AuthenticationError, SupabaseConfigError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -1418,7 +1474,9 @@ async def api_connections_test(request: Request) -> JSONResponse:
     if not _can_manage_sources(tenant_ctx):
         return JSONResponse({"error": "Only Company Admins can test or add data sources."}, status_code=403)
 
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
 
     def _worker():
@@ -1457,7 +1515,9 @@ async def api_connections_create(request: Request) -> JSONResponse:
     if not _can_manage_sources(tenant_ctx):
         return JSONResponse({"error": "Only Company Admins can add data sources."}, status_code=403)
 
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
 
     def _worker():
@@ -1518,8 +1578,16 @@ async def api_connections_update_tables(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Only Company Admins can update permitted tables."}, status_code=403)
 
     conn_id = request.path_params["conn_id"]
-    body = await request.json()
-    tables = list(body.get("selected_tables") or [])
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    raw_tables = body.get("selected_tables")
+    if raw_tables is None:
+        tables: list[Any] = []
+    elif not isinstance(raw_tables, list):
+        return JSONResponse({"error": "selected_tables must be a list."}, status_code=400)
+    else:
+        tables = raw_tables
 
     def _worker():
         try:
@@ -1538,6 +1606,9 @@ async def api_connections_update_tables(request: Request) -> JSONResponse:
 
 
 async def api_connections_refresh(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_MUTATION_RATE_LIMITER, request, scope="conn_refresh")
+    if limited is not None:
+        return limited
     conn_id = request.path_params["conn_id"]
 
     def _worker():
@@ -2741,6 +2812,10 @@ async def api_tenant_join(request: Request) -> JSONResponse:
 
 
 async def api_tenant_overview(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="tenant_overview")
+    if limited is not None:
+        return limited
+
     def _worker():
         try:
             user, ctx = _require_tenant_admin(request)
@@ -3033,6 +3108,10 @@ async def api_tenant_member_active(request: Request) -> JSONResponse:
 
 async def api_tenant_agent_get(request: Request) -> JSONResponse:
     """Return SQL agent configuration (full for Company Admin, enabled flag for members)."""
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="tenant_agent_get")
+    if limited is not None:
+        return limited
+
     def _worker():
         try:
             user = _require_verified_user(request)
@@ -3099,6 +3178,10 @@ async def api_tenant_agent_update(request: Request) -> JSONResponse:
 
 async def api_tenant_billing_get(request: Request) -> JSONResponse:
     """Return billing summary (full for Company Admin, safe quota line for members/solo)."""
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="tenant_billing_get")
+    if limited is not None:
+        return limited
+
     def _worker():
         try:
             user = _require_verified_user(request)
@@ -3163,6 +3246,10 @@ async def api_tenant_billing_update(request: Request) -> JSONResponse:
 
 async def api_tenant_ai_status(request: Request) -> JSONResponse:
     """Non-secret active AI mode/provider status for any authenticated workspace member."""
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="tenant_ai_status")
+    if limited is not None:
+        return limited
+
     def _worker():
         try:
             user = _require_verified_user(request)
@@ -3177,6 +3264,10 @@ async def api_tenant_ai_status(request: Request) -> JSONResponse:
 
 
 async def api_tenant_ai_providers(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="tenant_ai_providers")
+    if limited is not None:
+        return limited
+
     def _worker():
         try:
             user = _require_verified_user(request)
@@ -3428,6 +3519,8 @@ routes = [
     Route("/privacy", page_privacy, methods=["GET"]),
     Route("/terms", page_terms, methods=["GET"]),
     Route("/cookies", page_cookies, methods=["GET"]),
+    Route("/robots.txt", page_robots_txt, methods=["GET"]),
+    Route("/sitemap.xml", page_sitemap_xml, methods=["GET"]),
     Route("/assets/mascot.png", asset_mascot, methods=["GET"]),
     Route("/api/health", api_health, methods=["GET"]),
     Route("/api/export/excel", api_export_excel, methods=["POST"]),
