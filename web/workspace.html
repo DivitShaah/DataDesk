@@ -1076,16 +1076,21 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
 
   function csvSafeCell(val){
     var s = val == null ? "" : String(val);
-    if(/^[=+\-@]/.test(s)) s = "'" + s;
+    if(/^[=+\-@]/.test(s.replace(/^[\s\uFEFF\u200B-\u200D\u2060]+/, ""))) s = "'" + s;
     return '"' + s.replace(/"/g, '""') + '"';
+  }
+  function _triggerBlobDownload(blob, filename){
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
   }
   function downloadCsv(columns, rows, filename){
     var lines = [columns.map(csvSafeCell).join(",")];
     rows.forEach(function(r){ lines.push(columns.map(function(c){ return csvSafeCell(r[c]); }).join(",")); });
     var blob = new Blob([lines.join("\r\n")], {type: "text/csv;charset=utf-8;"});
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = filename;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    _triggerBlobDownload(blob, filename);
   }
 
   async function downloadExcel(columns, rows, sqlText, filename){
@@ -1101,9 +1106,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       return;
     }
     var blob = await res.blob();
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = (filename || "nl2sql_result") + ".xlsx";
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    _triggerBlobDownload(blob, (filename || "nl2sql_result") + ".xlsx");
   }
 
   function svgElementToPngDataUrl(svgEl){
@@ -1150,9 +1153,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       return;
     }
     var blob = await res.blob();
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = (filename || "nl2sql_report") + ".pdf";
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    _triggerBlobDownload(blob, (filename || "nl2sql_report") + ".pdf");
   }
 
   function renderAutoChart(columns, rows, chartSpec, mode){
@@ -1648,13 +1649,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var avgX = bPadL + Math.max(0, Math.min(maxBarW, ((avgVal - barBase) / barSpan) * maxBarW));
     var avgGuide = '<line x1="'+avgX.toFixed(1)+'" y1="'+(bPadT-2)+'" x2="'+avgX.toFixed(1)+'" y2="'+(bh-bPadB)+'" stroke="rgba(251,191,36,0.65)" stroke-dasharray="4 3"/>' +
       '<text x="'+avgX.toFixed(1)+'" y="12" text-anchor="middle" fill="#fcd34d" font-size="10" font-family="ui-monospace,monospace">avg '+esc(fmtCompactNum(avgVal))+'</text>';
+    var barUid = Math.random().toString(36).slice(2, 9);
+    var gTop = "nlBarTop_" + barUid, gHi = "nlBarHi_" + barUid, gBase = "nlBarBase_" + barUid;
     var barSvgRows = sliceItems.map(function(x, i){
       var v = x.val;
       var y = bPadT + i * rowH;
       var wPx = Math.max(8, Math.round(((v - barBase) / barSpan) * maxBarW));
       var isTop = v === maxVal;
       var isAbove = v >= avgVal;
-      var barFill = isTop ? "url(#nlBarTop)" : (isAbove ? "url(#nlBarHi)" : "url(#nlBarBase)");
+      var barFill = isTop ? "url(#"+gTop+")" : (isAbove ? "url(#"+gHi+")" : "url(#"+gBase+")");
       var lbl = x.label.length > 20 ? x.label.slice(0, 18) + "…" : x.label;
       return '<g class="ai-hit"'+tipAttrs(x)+'>' +
         '<text x="'+(bPadL-10)+'" y="'+(y+18)+'" text-anchor="end" fill="'+(isTop?"#ffffff":"#b4b4be")+'" font-size="12" font-weight="'+(isTop?"600":"400")+'" font-family="Inter,sans-serif">'+esc(lbl)+'</text>' +
@@ -1665,9 +1668,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     }).join("");
     return '<svg class="ai-export-svg ai-anim" viewBox="0 0 '+bw+' '+bh+'" style="width:100%;height:'+bh+'px;display:block">' +
       '<defs>' +
-        '<linearGradient id="nlBarTop" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#6ee7b7"/></linearGradient>' +
-        '<linearGradient id="nlBarHi" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#0284c7"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient>' +
-        '<linearGradient id="nlBarBase" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#52525b"/><stop offset="100%" stop-color="#a1a1aa"/></linearGradient>' +
+        '<linearGradient id="'+gTop+'" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#6ee7b7"/></linearGradient>' +
+        '<linearGradient id="'+gHi+'" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#0284c7"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient>' +
+        '<linearGradient id="'+gBase+'" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#52525b"/><stop offset="100%" stop-color="#a1a1aa"/></linearGradient>' +
       '</defs>' +
       xGrid + barSvgRows + avgGuide +
       '</svg>';
@@ -2154,10 +2157,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           if(!svgEl){ alert("Switch to Bar, Line, Donut, or Scatter to export SVG."); return; }
           var exp = _serializeExportSvg(svgEl);
           var blob = new Blob([exp.xml], {type: "image/svg+xml;charset=utf-8"});
-          var a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = "nl2sql_ai_visual_" + stateVis.type + ".svg";
-          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          _triggerBlobDownload(blob, "nl2sql_ai_visual_" + stateVis.type + ".svg");
         });
       }
       var closeBtn = containerEl.querySelector(".ai-close-btn");
@@ -3957,24 +3957,30 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     }
     if(viz === "bar" && cols.length >= 2){
       var labelCol = cols[0], valCol = cols[1];
-      var filterQ = (w._filterText || "").toLowerCase();
-      var filtered = filterQ ? rows.filter(function(r){ return String(r[labelCol] || "").toLowerCase().indexOf(filterQ) !== -1; }) : rows;
-      var shown = filtered.slice(0, 8);
-      var maxV = Math.max.apply(null, shown.map(function(r){ return Math.abs(Number(r[valCol]) || 0); }).concat([1]));
-      var filterBar = rows.length > 4 ? '<div class="dash-filter-bar"><input type="text" class="dash-filter-input" placeholder="Filter..." value="'+esc(w._filterText || "")+'"><span class="muted" style="font-size:11.5px">Showing '+shown.length+' of '+filtered.length+'</span></div>' : "";
-      var rowsHtml = shown.length ? shown.map(function(r){
-        var num = Number(r[valCol]) || 0;
-        var pct = Math.max(4, Math.min(100, Math.round((Math.abs(num) / maxV) * 100)));
-        return '<div class="dash-bar-row" title="'+esc(r[labelCol])+': '+esc(r[valCol])+'"><span style="width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500">'+esc(r[labelCol])+'</span><div class="dash-bar-track"><div class="dash-bar-fill" style="width:'+pct+'%"></div></div><span style="min-width:56px;text-align:right;font-variant-numeric:tabular-nums">'+esc(r[valCol])+'</span></div>';
-      }).join("") : '<p class="muted" style="font-size:12px;margin:4px 0">No matching rows.</p>';
-      slot.innerHTML = filterBar + '<div class="dash-bar-list">' + rowsHtml + '</div>';
+      function buildBarRowsHtml(){
+        var filterQ = (w._filterText || "").toLowerCase();
+        var filtered = filterQ ? rows.filter(function(r){ return String(r[labelCol] || "").toLowerCase().indexOf(filterQ) !== -1; }) : rows;
+        var shown = filtered.slice(0, 8);
+        var maxV = Math.max.apply(null, shown.map(function(r){ return Math.abs(Number(r[valCol]) || 0); }).concat([1]));
+        var rowsHtml = shown.length ? shown.map(function(r){
+          var num = Number(r[valCol]) || 0;
+          var pct = Math.max(4, Math.min(100, Math.round((Math.abs(num) / maxV) * 100)));
+          return '<div class="dash-bar-row" title="'+esc(r[labelCol])+': '+esc(r[valCol])+'"><span style="width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500">'+esc(r[labelCol])+'</span><div class="dash-bar-track"><div class="dash-bar-fill" style="width:'+pct+'%"></div></div><span style="min-width:56px;text-align:right;font-variant-numeric:tabular-nums">'+esc(r[valCol])+'</span></div>';
+        }).join("") : '<p class="muted" style="font-size:12px;margin:4px 0">No matching rows.</p>';
+        return {html: rowsHtml, countText: "Showing " + shown.length + " of " + filtered.length};
+      }
+      var initBar = buildBarRowsHtml();
+      var filterBar = rows.length > 4 ? '<div class="dash-filter-bar"><input type="text" class="dash-filter-input" placeholder="Filter..." value="'+esc(w._filterText || "")+'"><span class="muted dash-filter-count" style="font-size:11.5px">'+esc(initBar.countText)+'</span></div>' : "";
+      slot.innerHTML = filterBar + '<div class="dash-bar-list">' + initBar.html + '</div>';
       var fInp = slot.querySelector(".dash-filter-input");
       if(fInp){
+        var barListEl = slot.querySelector(".dash-bar-list");
+        var barCountEl = slot.querySelector(".dash-filter-count");
         fInp.addEventListener("input", function(){
           w._filterText = fInp.value;
-          renderWidgetBody(slot, w, payload);
-          var nextInp = slot.querySelector(".dash-filter-input");
-          if(nextInp){ nextInp.focus(); nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length); }
+          var nextBar = buildBarRowsHtml();
+          if(barListEl) barListEl.innerHTML = nextBar.html;
+          if(barCountEl) barCountEl.textContent = nextBar.countText;
         });
       }
       return;
@@ -4017,17 +4023,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       });
       return;
     }
-    var tblFilter = (w._filterText || "").toLowerCase();
-    var tblRows = tblFilter ? rows.filter(function(r){ return cols.some(function(c){ return String(r[c] == null ? "" : r[c]).toLowerCase().indexOf(tblFilter) !== -1; }); }) : rows;
-    var fHtml = rows.length > 4 ? '<div class="dash-filter-bar"><input type="text" class="dash-filter-input" placeholder="Search table..." value="'+esc(w._filterText || "")+'"><span class="muted" style="font-size:11.5px">'+tblRows.length+' row'+(tblRows.length===1?"":"s")+'</span></div>' : "";
-    slot.innerHTML = fHtml + renderTableHtml(cols, tblRows, 8, 0);
+    function buildTblRows(){
+      var tblFilter = (w._filterText || "").toLowerCase();
+      var tblRows = tblFilter ? rows.filter(function(r){ return cols.some(function(c){ return String(r[c] == null ? "" : r[c]).toLowerCase().indexOf(tblFilter) !== -1; }); }) : rows;
+      return {html: renderTableHtml(cols, tblRows, 8, 0), countText: tblRows.length + " row" + (tblRows.length === 1 ? "" : "s")};
+    }
+    var initTbl = buildTblRows();
+    var fHtml = rows.length > 4 ? '<div class="dash-filter-bar"><input type="text" class="dash-filter-input" placeholder="Search table..." value="'+esc(w._filterText || "")+'"><span class="muted dash-filter-count" style="font-size:11.5px">'+esc(initTbl.countText)+'</span></div>' : "";
+    slot.innerHTML = fHtml + '<div class="dash-tbl-body">' + initTbl.html + '</div>';
     var tInp = slot.querySelector(".dash-filter-input");
     if(tInp){
+      var tblBodyEl = slot.querySelector(".dash-tbl-body");
+      var tblCountEl = slot.querySelector(".dash-filter-count");
       tInp.addEventListener("input", function(){
         w._filterText = tInp.value;
-        renderWidgetBody(slot, w, payload);
-        var nextInp = slot.querySelector(".dash-filter-input");
-        if(nextInp){ nextInp.focus(); nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length); }
+        var nextTbl = buildTblRows();
+        if(tblBodyEl) tblBodyEl.innerHTML = nextTbl.html;
+        if(tblCountEl) tblCountEl.textContent = nextTbl.countText;
       });
     }
   }
