@@ -207,7 +207,8 @@ class AuthServiceTests(unittest.TestCase):
             anon_client_factory=lambda: self.anon,
             service_client_factory=lambda: self.svc,
         )
-        self.assertEqual(self.auth.sign_out_calls, 1)
+        # L2: logout() revokes via /auth/v1/logout?scope=local rather than a stateless client sign_out()
+        self.assertEqual(self.auth.sign_out_calls, 0)
         self.assertEqual(self.svc.tables["auth_audit_logs"][-1]["event_type"], "logout")
 
     def test_invalid_credentials_and_inactive_user_are_blocked_and_logged(self):

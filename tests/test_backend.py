@@ -35,8 +35,14 @@ class BackendTests(unittest.TestCase):
             backend.parse_reply("I cannot answer that.")
         with self.assertRaisesRegex(ValueError, "returned no SQL"):
             backend.parse_reply('{"answerable": true, "sql": "   ", "explanation": "Empty."}')
-        with self.assertRaises(KeyError):
-            backend.parse_reply('{"answerable": true, "sql": "SELECT 1"}')
+        self.assertEqual(
+            backend.parse_reply('{"answerable": true, "sql": "SELECT 1"}'),
+            {"sql": "SELECT 1", "explanation": ""},
+        )
+        self.assertEqual(
+            backend.parse_reply('{"answerable": true, "sql": "SELECT 1", "explanation": null}'),
+            {"sql": "SELECT 1", "explanation": ""},
+        )
 
     def test_generate_sql_calls_groq_with_temperature_zero(self):
         fake_message = Mock(
