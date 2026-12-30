@@ -12,6 +12,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_LEADING_INVISIBLE_CHARS = " \t\r\n\f\v\ufeff\u200b"
 _ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _INVALID_SHEET_CHARS_RE = re.compile(r"[\\/*?:\[\]]")
 _TIME_COL_RE = re.compile(r"(date|month|year|week|day|time|quarter|period)", re.IGNORECASE)
@@ -32,7 +33,7 @@ def sanitize_export_cell(value: Any) -> Any:
     if isinstance(value, (int, float, bool)):
         return value
     text = str(value)
-    stripped = text.lstrip()
+    stripped = text.lstrip(_LEADING_INVISIBLE_CHARS)
     if text and (text[0] in _FORMULA_PREFIXES or (stripped and stripped[0] in _FORMULA_PREFIXES)):
         return "'" + text
     return text
@@ -130,6 +131,14 @@ def _pdf_safe(value: Any) -> str:
     return text.translate(_PDF_UNICODE_MAP).encode("latin-1", "replace").decode("latin-1")
 
 
+def _pdf_cell_text(value: Any, max_len: int) -> str:
+    """Format and truncate a cell string so wide tables stay within one PDF page height."""
+    text = _pdf_safe(value)
+    if len(text) > max_len:
+        return text[: max(1, max_len - 3)] + "..."
+    return text
+
+
 def dataframe_to_pdf_bytes(
     columns: list[str],
     rows: list[dict[str, Any]],
@@ -170,7 +179,11 @@ def dataframe_to_pdf_bytes(
         return bytes(pdf.output())
 
     headings_style = FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=(24, 24, 27))
-    pdf.set_font("Helvetica", "", 8.5)
+    num_cols = len(columns)
+    max_cell_chars = max(16, min(200, 1200 // max(1, num_cols)))
+    table_font_size = 6.5 if num_cols > 20 else 8.5
+    table_line_height = 4.5 if num_cols > 15 else 6
+    pdf.set_font("Helvetica", "", table_font_size)
     pdf.set_fill_color(255, 255, 255)
     pdf.set_text_color(24, 24, 27)
     pdf.set_draw_color(228, 228, 231)
@@ -180,18 +193,18 @@ def dataframe_to_pdf_bytes(
         cell_fill_color=(248, 248, 250),
         cell_fill_mode="ROWS",
         headings_style=headings_style,
-        line_height=6,
+        line_height=table_line_height,
         text_align="LEFT",
         width=int(pdf.epw),
     ) as table:
         hdr = table.row()
         for col in columns:
-            hdr.cell(_pdf_safe(col))
+            hdr.cell(_pdf_cell_text(col, max_cell_chars))
 
         for row_dict in rows:
             trow = table.row()
             for col in columns:
-                trow.cell(_pdf_safe(row_dict.get(col)))
+                trow.cell(_pdf_cell_text(row_dict.get(col), max_cell_chars))
 
     if chart_png_bytes and chart_png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
         pdf.ln(6)

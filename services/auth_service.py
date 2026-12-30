@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 _SESSION_CACHE_TTL_SECONDS = 15.0
 _SESSION_CACHE: dict[str, tuple[float, AuthenticatedUser]] = {}
 _SESSION_USER_KEYS: dict[str, set[str]] = {}
+_SESSION_CACHE_EPOCH = 0
 _SESSION_CACHE_LOCK = threading.Lock()
 
 
@@ -36,8 +37,10 @@ def _session_cache_key(token: str) -> str:
 def _evict_session_cache(token: str) -> None:
     if not token:
         return
+    global _SESSION_CACHE_EPOCH
     key = _session_cache_key(token)
     with _SESSION_CACHE_LOCK:
+        _SESSION_CACHE_EPOCH += 1
         entry = _SESSION_CACHE.pop(key, None)
         if entry is not None:
             uid = entry[1].user_id
@@ -52,7 +55,9 @@ def evict_user_sessions(user_id: str) -> None:
     """Evict all cached sessions for a user (e.g., on admin disable or role change)."""
     if not user_id:
         return
+    global _SESSION_CACHE_EPOCH
     with _SESSION_CACHE_LOCK:
+        _SESSION_CACHE_EPOCH += 1
         keys = _SESSION_USER_KEYS.pop(str(user_id), None)
         if keys:
             for key in keys:
@@ -234,7 +239,7 @@ def sign_up(
     except SupabaseConfigError:
         raise
     except Exception as exc:
-        logger.warning("Signup failed for %s: %s", cleaned_email, exc.__class__.__name__)
+        logger.warning("Signup failed: %s", exc.__class__.__name__)
         raise AuthenticationError(
             "Account creation failed. Verify your email/password or check whether the email is already registered."
         ) from exc
@@ -318,7 +323,7 @@ def login(
     except SupabaseConfigError:
         raise
     except Exception as exc:
-        logger.warning("Login failed for %s: %s", cleaned_email, exc.__class__.__name__)
+        logger.warning("Login failed: %s", exc.__class__.__name__)
         write_audit_log(
             event_type="login_failed",
             email=cleaned_email,
@@ -388,11 +393,13 @@ def verify_session(
         and service_client_factory is create_service_client
     )
     cache_key = _session_cache_key(access_token)
+    start_epoch = 0
     if use_cache:
         with _SESSION_CACHE_LOCK:
             cached = _SESSION_CACHE.get(cache_key)
             if cached and cached[0] > time.monotonic():
                 return cached[1]
+            start_epoch = _SESSION_CACHE_EPOCH
 
     anon = anon_client_factory()
     current_access = access_token
@@ -463,6 +470,8 @@ def verify_session(
     if use_cache:
         store_key = _session_cache_key(current_access)
         with _SESSION_CACHE_LOCK:
+            if _SESSION_CACHE_EPOCH != start_epoch:
+                return user_obj_out
             if len(_SESSION_CACHE) > 512:
                 _SESSION_CACHE.clear()
                 _SESSION_USER_KEYS.clear()
@@ -511,11 +520,6 @@ def logout(
                     pass
             except Exception:
                 logger.debug("Supabase HTTP logout revocation raised non-fatal error")
-    try:
-        anon = anon_client_factory()
-        anon.auth.sign_out()
-    except Exception:
-        logger.debug("Supabase client sign_out raised non-fatal error")
 
     write_audit_log(
         event_type="logout",

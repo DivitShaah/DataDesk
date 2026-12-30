@@ -150,8 +150,9 @@ def _validate_xlsx_zip(raw_bytes: bytes) -> None:
                 )
             worksheet_count = sum(1 for info in infos if _XLSX_WORKSHEET_RE.match(info.filename))
             max_wb_xml_bytes = 5 * 1024 * 1024
-            if "xl/workbook.xml" in zf.namelist():
-                wb_info = zf.getinfo("xl/workbook.xml")
+            for wb_info in infos:
+                if wb_info.filename.lower() != "xl/workbook.xml":
+                    continue
                 if wb_info.file_size > max_wb_xml_bytes:
                     raise DatasetServiceError(
                         "Excel workbook metadata exceeds the 5 MB limit."

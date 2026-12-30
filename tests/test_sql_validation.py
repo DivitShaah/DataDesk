@@ -785,6 +785,120 @@ class SQLValidationTests(unittest.TestCase):
         self.assertIn("departments", default_res["sql"])
         self.assertIn("employees", default_res["sql"])
 
+    def test_l4_parenthesized_select_union_and_mixed_case_allowed_tables(self):
+        orders_tables = frozenset({"orders", "customers"})
+        valid_paren = (
+            "(SELECT id FROM orders LIMIT 5)",
+            "((SELECT id FROM orders))",
+            "(SELECT id FROM orders LIMIT 2) UNION (SELECT id FROM customers LIMIT 2)",
+            "(SELECT id FROM orders) UNION ALL (SELECT id FROM customers)",
+            "(SELECT id FROM orders) ORDER BY id LIMIT 1",
+        )
+        for sql in valid_paren:
+            with self.subTest(sql=sql):
+                self.assertTrue(is_read_only_select(sql, allowed_tables=orders_tables))
+
+        # Still blocks non-SELECT or disallowed tables inside parentheses.
+        for bad in (
+            "(DELETE FROM orders)",
+            "(SELECT id FROM salary_history) UNION (SELECT id FROM orders)",
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(is_read_only_select(bad, allowed_tables=orders_tables))
+
+        # Mixed-case quoted table and schema matching against allowed_tables in case-sensitive dialects.
+        mixed = frozenset({"SalesData", "Analytics.OrderItems"})
+        self.assertTrue(
+            is_read_only_select(
+                'SELECT * FROM "SalesData"',
+                allowed_tables=mixed,
+                dialect="postgres",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM salesdata",
+                allowed_tables=mixed,
+                dialect="postgres",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                'SELECT * FROM "Analytics"."OrderItems"',
+                allowed_tables=mixed,
+                dialect="postgres",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                'SELECT * FROM "analytics"."orderitems"',
+                allowed_tables=mixed,
+                dialect="postgres",
+            )
+        )
+
+    def test_l3_config_strips_whitespace_in_llm_key_helpers(self):
+        import os
+        from unittest.mock import patch
+        from services.config import has_llm_api_key, sync_llm_env_from_secrets
+
+        with patch.dict(os.environ, {"GROQ_API_KEY": "   ", "GEMINI_API_KEY": "  "}, clear=True):
+            with patch("services.config.get_setting", return_value=None):
+                self.assertFalse(has_llm_api_key())
+            with patch("services.config.get_setting", side_effect=lambda k: "  gsk_secret  " if k == "GROQ_API_KEY" else None):
+                sync_llm_env_from_secrets()
+                self.assertEqual(os.environ.get("GROQ_API_KEY"), "gsk_secret")
+                self.assertTrue(has_llm_api_key())
+
+    def test_l6_validate_xlsx_zip_checks_workbook_xml_case_insensitively(self):
+        import io
+        import zipfile
+        from services.dataset_service import DatasetServiceError, MAX_XLSX_SHEETS, _validate_xlsx_zip
+
+        buf = io.BytesIO()
+        sheets_xml = "".join(f'<sheet name="S{i}" sheetId="{i}"/>' for i in range(MAX_XLSX_SHEETS + 1))
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("XL/Workbook.XML", f"<workbook><sheets>{sheets_xml}</sheets></workbook>")
+        with self.assertRaises(DatasetServiceError):
+            _validate_xlsx_zip(buf.getvalue())
+
+    def test_l7_backend_prompt_delimiters_and_parse_reply_missing_explanation(self):
+        from unittest.mock import patch
+        from backend import build_intelligent_system_prompt, build_system_prompt, correct_sql_with_error, parse_reply
+
+        self.assertEqual(
+            parse_reply('{"sql": "SELECT 1"}'),
+            {"sql": "SELECT 1", "explanation": ""},
+        )
+        self.assertEqual(
+            parse_reply('{"sql": "SELECT 1", "explanation": null}'),
+            {"sql": "SELECT 1", "explanation": ""},
+        )
+        with self.assertRaises(ValueError):
+            parse_reply('{"explanation": "no sql here"}')
+
+        sys_p = build_system_prompt("t(id INT)")
+        self.assertIn("<schema>", sys_p)
+        self.assertIn("</schema>", sys_p)
+
+        int_p = build_intelligent_system_prompt("t(id INT)")
+        self.assertIn("<schema>", int_p)
+        self.assertIn("</schema>", int_p)
+
+        captured = {}
+
+        def _fake_chat(sp, up, **_kw):
+            captured["sp"] = sp
+            captured["up"] = up
+            return '{"sql": "SELECT 1", "explanation": "ok"}'
+
+        with patch("backend.complete_chat_with_fallback", side_effect=_fake_chat):
+            correct_sql_with_error("q", "SELECT x", "bad col", "t(id INT)")
+        self.assertIn("<schema>", captured["sp"])
+        self.assertIn("<question>", captured["up"])
+        self.assertIn("<failed_sql>", captured["up"])
+        self.assertIn("<database_error>", captured["up"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,10 +42,10 @@ def get_setting(key: str, default: str | None = None) -> str | None:
 def sync_llm_env_from_secrets() -> None:
     """Populate GEMINI_API_KEY, GEMINI_MODEL, and GROQ_API_KEY in os.environ if unset."""
     for env_key in ("GEMINI_API_KEY", "GEMINI_MODEL", "GROQ_API_KEY"):
-        if not os.environ.get(env_key):
+        if not (os.environ.get(env_key) or "").strip():
             val = get_setting(env_key)
             if val:
-                os.environ[env_key] = val
+                os.environ[env_key] = val.strip()
 
 
 def sync_groq_env_from_secrets() -> None:
@@ -56,7 +56,7 @@ def sync_groq_env_from_secrets() -> None:
 def has_llm_api_key() -> bool:
     """Return True when GROQ_API_KEY is set, or GEMINI_API_KEY when Gemini fallback is enabled."""
     sync_llm_env_from_secrets()
-    if os.environ.get("GROQ_API_KEY"):
+    if (os.environ.get("GROQ_API_KEY") or "").strip():
         return True
     gemini_enabled = (
         (get_setting("ENABLE_GEMINI_FALLBACK") or os.environ.get("ENABLE_GEMINI_FALLBACK") or "0")
@@ -64,7 +64,7 @@ def has_llm_api_key() -> bool:
         .lower()
         in ("1", "true", "yes", "on")
     )
-    return bool(gemini_enabled and os.environ.get("GEMINI_API_KEY"))
+    return bool(gemini_enabled and (os.environ.get("GEMINI_API_KEY") or "").strip())
 
 
 def is_supabase_auth_configured() -> bool:

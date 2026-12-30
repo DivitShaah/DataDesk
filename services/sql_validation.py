@@ -319,10 +319,32 @@ def parse_read_only_select(
     if len(sql) > MAX_SQL_LENGTH:
         raise SQLValidationError("The SQL query exceeds the allowed length.")
 
+    _DIALECT_MAP = {
+        "sqlite": "sqlite",
+        "postgres": "postgres",
+        "postgresql": "postgres",
+        "mysql": "mysql",
+        "mariadb": "mysql",
+        "tsql": "tsql",
+        "mssql": "tsql",
+        "oracle": "oracle",
+        "snowflake": "snowflake",
+        "bigquery": "bigquery",
+        "redshift": "redshift",
+        "databricks": "databricks",
+        "clickhouse": "clickhouse",
+        "duckdb": "duckdb",
+    }
+    sql_dialect = _DIALECT_MAP.get((dialect or "postgres").strip().lower(), "postgres")
+    case_sensitive_ctes = sql_dialect in ("postgres", "redshift", "oracle", "snowflake", "duckdb")
     tables_allowlist = (
         ALLOWED_TABLES
         if allowed_tables is None
-        else frozenset(name.lower() for name in allowed_tables if name and name.strip())
+        else frozenset(
+            (name.strip() if case_sensitive_ctes else name.strip().lower())
+            for name in allowed_tables
+            if name and name.strip()
+        )
     )
     if not tables_allowlist:
         raise SQLValidationError("No approved tables are available for querying.")
@@ -341,22 +363,6 @@ def parse_read_only_select(
         if allowed_catalogs is None
         else frozenset(c.lower() for c in allowed_catalogs if c and c.strip())
     )
-    _DIALECT_MAP = {
-        "sqlite": "sqlite",
-        "postgres": "postgres",
-        "postgresql": "postgres",
-        "mysql": "mysql",
-        "mariadb": "mysql",
-        "tsql": "tsql",
-        "mssql": "tsql",
-        "oracle": "oracle",
-        "snowflake": "snowflake",
-        "bigquery": "bigquery",
-        "redshift": "redshift",
-        "databricks": "databricks",
-        "clickhouse": "clickhouse",
-        "duckdb": "duckdb",
-    }
     _DIALECT_LABELS = {
         "sqlite": "SQLite",
         "postgres": "PostgreSQL",
@@ -388,11 +394,12 @@ def parse_read_only_select(
         "tempdb",
         "ctxsys",
     })
-    sql_dialect = _DIALECT_MAP.get((dialect or "postgres").strip().lower(), "postgres")
-
     try:
         tokens = tokenize(sql, read=sql_dialect)
-        if not tokens or tokens[0].token_type not in (TokenType.SELECT, TokenType.WITH):
+        first_idx = 0
+        while first_idx < len(tokens) and tokens[first_idx].token_type is TokenType.L_PAREN:
+            first_idx += 1
+        if first_idx >= len(tokens) or tokens[first_idx].token_type not in (TokenType.SELECT, TokenType.WITH):
             raise SQLValidationError("Only read-only SELECT queries are allowed.")
         # Block MySQL (/*!... */) and MariaDB (/*M!... */) executable comments that SQLGlot treats as plain comments.
         if any(
@@ -417,13 +424,15 @@ def parse_read_only_select(
         raise SQLValidationError("Exactly one SQL statement is allowed.")
 
     query = statements[0]
-    if not isinstance(query, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
+    root = query
+    while isinstance(root, exp.Subquery) and root.this is not None:
+        root = root.this
+    if not isinstance(root, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
         raise SQLValidationError("Only read-only SELECT queries are allowed.")
 
     if any(isinstance(node, _FORBIDDEN_EXPRESSIONS) for node in query.walk()):
         raise SQLValidationError("The query contains a prohibited SQL operation.")
 
-    case_sensitive_ctes = sql_dialect in ("postgres", "redshift", "oracle", "snowflake", "duckdb")
     for table, visible_ctes in _iter_tables_with_cte_scope(
         query, case_sensitive=case_sensitive_ctes
     ):

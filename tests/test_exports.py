@@ -143,6 +143,21 @@ class ExportAndChartTests(unittest.TestCase):
         self.assertNotIn("?100", out)
         self.assertNotIn("?", out)
 
+    def test_l5_sanitize_export_cell_strips_bom_and_zero_width_chars(self):
+        self.assertEqual(sanitize_export_cell("\ufeff=1+1"), "'\ufeff=1+1")
+        self.assertEqual(sanitize_export_cell("\u200b=1+1"), "'\u200b=1+1")
+        self.assertEqual(sanitize_export_cell("\ufeff\u200b +SUM(A1)"), "'\ufeff\u200b +SUM(A1)")
+        self.assertEqual(sanitize_export_cell(" \ufeff@cmd"), "' \ufeff@cmd")
+        self.assertEqual(sanitize_export_cell("\u200b-10"), "'\u200b-10")
+        self.assertEqual(sanitize_export_cell("\ufeffsafe"), "\ufeffsafe")
+
+    def test_l5_dataframe_to_pdf_bytes_handles_50_wide_long_columns(self):
+        cols = [f"very_long_column_name_{i}_with_extra_text" for i in range(50)]
+        rows = [{c: "x" * 200 for c in cols}]
+        pdf_bytes = dataframe_to_pdf_bytes(cols, rows, sql_text="SELECT * FROM wide_table")
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        self.assertGreater(len(pdf_bytes), 500)
+
 
 if __name__ == "__main__":
     unittest.main()
