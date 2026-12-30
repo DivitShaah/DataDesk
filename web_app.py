@@ -1194,7 +1194,9 @@ async def api_connections_test(request: Request) -> JSONResponse:
     if not _can_manage_sources(tenant_ctx):
         return JSONResponse({"error": "Only Company Admins can test or add data sources."}, status_code=403)
 
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
     try:
         test_postgres_connection(
@@ -1224,7 +1226,9 @@ async def api_connections_create(request: Request) -> JSONResponse:
     if not _can_manage_sources(tenant_ctx):
         return JSONResponse({"error": "Only Company Admins can add data sources."}, status_code=403)
 
-    body = await request.json()
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
     extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
     try:
         summary = save_user_connection(

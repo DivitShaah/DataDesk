@@ -1831,6 +1831,50 @@ class WebAppTests(unittest.TestCase):
         finally:
             eng.dispose()
 
+    def test_batch2_ux_404_left_join_and_connection_json_validation(self):
+        from services.sql_validation import format_sql_for_display
+
+        # F7: LEFT JOIN must stay on one line
+        formatted = format_sql_for_display("SELECT e.name FROM employees e LEFT JOIN departments d ON d.id = e.department_id")
+        self.assertIn("LEFT JOIN departments", formatted)
+        self.assertNotIn("LEFT\nJOIN", formatted)
+
+        # F9: api_connections_test and api_connections_create return 400 on malformed JSON
+        solo_user = AuthenticatedUser(
+            user_id="u-solo",
+            email="solo@example.com",
+            full_name="Solo",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-s",
+            refresh_token="ref-s",
+        )
+        bad_req = _make_request("POST", "/api/connections/test")
+        bad_req._body = b"{bad-json"
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=solo_user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+        ):
+            r_test = _run(web_app.api_connections_test(bad_req))
+            r_create = _run(web_app.api_connections_create(_make_request("POST", "/api/connections", json_body=[])))
+        self.assertEqual(r_test.status_code, 400)
+        self.assertEqual(r_create.status_code, 400)
+
+        # U3, U4, U5, U8, U9 checks
+        root_dir = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root_dir, "web", "login.html"), "r", encoding="utf-8") as fh:
+            login_html = fh.read()
+        with open(os.path.join(root_dir, "web", "404.html"), "r", encoding="utf-8") as fh:
+            err_html = fh.read()
+        self.assertIn("Reset Password", login_html)
+        self.assertIn('role="tab"', login_html)
+        self.assertIn("Signing in to a company?", login_html)
+        self.assertIn("#85858c", login_html)
+        self.assertIn("Go to homepage", err_html)
+        self.assertIn("Try the demo", err_html)
+
 
 if __name__ == "__main__":
     unittest.main()

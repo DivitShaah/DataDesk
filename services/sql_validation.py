@@ -562,8 +562,8 @@ def is_read_only_select(
 
 
 _CLAUSE_BREAK_RE = re.compile(
-    r"\s+(?=(?:FROM|LEFT\s+OUTER\s+JOIN|RIGHT\s+OUTER\s+JOIN|FULL\s+OUTER\s+JOIN|"
-    r"LEFT\s+JOIN|RIGHT\s+JOIN|FULL\s+JOIN|INNER\s+JOIN|CROSS\s+JOIN|JOIN|"
+    r"\s+(?=(?:FROM|(?:LEFT|RIGHT|FULL)(?:\s+OUTER)?\s+JOIN|(?:INNER|CROSS)\s+JOIN|"
+    r"(?<!LEFT )(?<!RIGHT )(?<!FULL )(?<!INNER )(?<!CROSS )(?<!OUTER )JOIN|"
     r"WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|OFFSET|UNION(?:\s+ALL)?)\b)",
     re.IGNORECASE,
 )
