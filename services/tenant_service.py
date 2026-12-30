@@ -1010,7 +1010,21 @@ def create_tenant_invite(
     return rows[0]
 
 
-def _ensure_not_last_active_admin(client: Any, *, tenant_id: str, target_user_id: str) -> None:
+_TENANT_ADMIN_LOCKS_GUARD = threading.Lock()
+_TENANT_ADMIN_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_tenant_admin_lock(tenant_id: str) -> threading.Lock:
+    """Intra-process serialization lock for admin role/active transitions."""
+    with _TENANT_ADMIN_LOCKS_GUARD:
+        lock = _TENANT_ADMIN_LOCKS.get(tenant_id)
+        if lock is None:
+            lock = threading.Lock()
+            _TENANT_ADMIN_LOCKS[tenant_id] = lock
+        return lock
+
+
+def _active_admin_user_ids(client: Any, *, tenant_id: str) -> list[str]:
     members = (
         client.table("tenant_memberships")
         .select("user_id,role_id,is_active,tenant_roles(is_admin)")
@@ -1020,12 +1034,16 @@ def _ensure_not_last_active_admin(client: Any, *, tenant_id: str, target_user_id
         .data
         or []
     )
-    active_admins = [
-        m
+    return [
+        str(m.get("user_id"))
         for m in members
         if isinstance(m.get("tenant_roles"), dict) and m["tenant_roles"].get("is_admin")
     ]
-    if any(m.get("user_id") == target_user_id for m in active_admins) and len(active_admins) <= 1:
+
+
+def _ensure_not_last_active_admin(client: Any, *, tenant_id: str, target_user_id: str) -> None:
+    active_admins = _active_admin_user_ids(client, tenant_id=tenant_id)
+    if str(target_user_id) in active_admins and len(active_admins) <= 1:
         raise TenantServiceError("Cannot demote or disable the last active Company Admin.")
 
 
@@ -1052,18 +1070,41 @@ def update_member_role(
     )
     if not role_rows:
         raise TenantServiceError("Role not found in this company.")
-    if not role_rows[0].get("is_admin"):
-        _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
-    updated = (
-        client.table("tenant_memberships")
-        .update({"role_id": role_id})
-        .eq("tenant_id", tenant_id)
-        .eq("user_id", target_user_id)
-        .execute()
-        .data
-    )
-    if not updated:
-        raise TenantServiceError("Member not found in this company.")
+    is_demotion = not bool(role_rows[0].get("is_admin"))
+    # shortcut: in-process lock + post-write compensating rollback; upgrade to a Postgres RPC/FOR UPDATE lock for strict cross-process serialization.
+    with _get_tenant_admin_lock(str(tenant_id)):
+        prev_role_id: str | None = None
+        if is_demotion:
+            existing = (
+                client.table("tenant_memberships")
+                .select("role_id")
+                .eq("tenant_id", tenant_id)
+                .eq("user_id", target_user_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if not existing:
+                raise TenantServiceError("Member not found in this company.")
+            prev_role_id = str(existing[0]["role_id"]) if existing[0].get("role_id") else None
+            _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
+        updated = (
+            client.table("tenant_memberships")
+            .update({"role_id": role_id})
+            .eq("tenant_id", tenant_id)
+            .eq("user_id", target_user_id)
+            .execute()
+            .data
+        )
+        if not updated:
+            raise TenantServiceError("Member not found in this company.")
+        if is_demotion and len(_active_admin_user_ids(client, tenant_id=tenant_id)) == 0:
+            if prev_role_id:
+                client.table("tenant_memberships").update({"role_id": prev_role_id}).eq(
+                    "tenant_id", tenant_id
+                ).eq("user_id", target_user_id).execute()
+            raise TenantServiceError("Cannot demote or disable the last active Company Admin.")
     _audit_rbac_event(
         event_type="member_role_updated",
         tenant_id=tenant_id,
@@ -1084,18 +1125,40 @@ def toggle_member_active(
     if target_user_id == actor_user_id and not is_active:
         raise TenantServiceError("You cannot disable your own membership.")
     client = create_service_client()
-    if not is_active:
-        _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
-    updated = (
-        client.table("tenant_memberships")
-        .update({"is_active": bool(is_active)})
-        .eq("tenant_id", tenant_id)
-        .eq("user_id", target_user_id)
-        .execute()
-        .data
-    )
-    if not updated:
-        raise TenantServiceError("Member not found in this company.")
+    # shortcut: in-process lock + post-write compensating rollback; upgrade to a Postgres RPC/FOR UPDATE lock for strict cross-process serialization.
+    with _get_tenant_admin_lock(str(tenant_id)):
+        prev_active: bool | None = None
+        if not is_active:
+            existing = (
+                client.table("tenant_memberships")
+                .select("is_active")
+                .eq("tenant_id", tenant_id)
+                .eq("user_id", target_user_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if not existing:
+                raise TenantServiceError("Member not found in this company.")
+            prev_active = bool(existing[0].get("is_active", True))
+            _ensure_not_last_active_admin(client, tenant_id=tenant_id, target_user_id=target_user_id)
+        updated = (
+            client.table("tenant_memberships")
+            .update({"is_active": bool(is_active)})
+            .eq("tenant_id", tenant_id)
+            .eq("user_id", target_user_id)
+            .execute()
+            .data
+        )
+        if not updated:
+            raise TenantServiceError("Member not found in this company.")
+        if not is_active and len(_active_admin_user_ids(client, tenant_id=tenant_id)) == 0:
+            if prev_active:
+                client.table("tenant_memberships").update({"is_active": True}).eq(
+                    "tenant_id", tenant_id
+                ).eq("user_id", target_user_id).execute()
+            raise TenantServiceError("Cannot demote or disable the last active Company Admin.")
     _audit_rbac_event(
         event_type="member_status_updated",
         tenant_id=tenant_id,

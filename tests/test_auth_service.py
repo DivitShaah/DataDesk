@@ -1,20 +1,32 @@
+from datetime import datetime, timedelta, timezone
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from unittest.mock import patch
 
 from services.auth_service import (
+    AuthenticatedUser,
     AuthenticationError,
     _SESSION_CACHE,
     _SESSION_USER_KEYS,
     _session_cache_key,
+    complete_password_reset_with_token_hash,
+    delete_user_account,
     evict_user_sessions,
     login,
     logout,
     record_query_log,
     request_password_reset,
     sign_up,
+    update_user_password,
     verify_session,
+)
+from services.tenant_service import (
+    TenantServiceError,
+    toggle_member_active,
+    update_member_role,
 )
 
 
@@ -357,6 +369,379 @@ class AuthServiceTests(unittest.TestCase):
             logout(u2_verified)
             self.assertNotIn(_session_cache_key("user2-access"), _SESSION_CACHE)
             self.assertNotIn("uid-2", _SESSION_USER_KEYS)
+
+    def test_h4_signup_empty_identities_returns_generic_verification_without_enumerating(self):
+        existing_user = SimpleNamespace(
+            id="uid-existing",
+            email="existing@example.com",
+            identities=[],
+            user_metadata={},
+            email_confirmed_at="2026-12-01T00:00:00Z",
+        )
+        self.auth.sign_up = lambda _payload: SimpleNamespace(user=existing_user, session=None)
+
+        res = sign_up(
+            "Existing@Example.COM",
+            "StrongPass123",
+            anon_client_factory=lambda: self.anon,
+            service_client_factory=lambda: self.svc,
+        )
+        self.assertTrue(res["requires_email_verification"])
+        self.assertIsNone(res["user"])
+        self.assertEqual(res["user_id"], "")
+        self.assertEqual(res["email"], "existing@example.com")
+        self.assertEqual(self.svc.tables["user_profiles"], [])
+        self.assertEqual(self.svc.tables["auth_audit_logs"], [])
+
+    def test_h5_complete_password_reset_with_token_hash(self):
+        updated_passwords: list[tuple[str, str]] = []
+        self.svc.auth = SimpleNamespace(
+            admin=SimpleNamespace(
+                update_user_by_id=lambda uid, attrs: updated_passwords.append((uid, attrs["password"]))
+            )
+        )
+        recovery_user = SimpleNamespace(
+            id="uid-rec",
+            email="rec@example.com",
+            user_metadata={"full_name": "Rec User"},
+            email_confirmed_at="2026-12-15T00:00:00Z",
+        )
+        self.svc.tables["user_profiles"].append(
+            {
+                "id": "uid-rec",
+                "email": "rec@example.com",
+                "full_name": "Rec User",
+                "role": "user",
+                "is_active": True,
+            }
+        )
+        self.auth.users_by_token["rec-access"] = recovery_user
+        self.auth.verify_otp = lambda params: SimpleNamespace(
+            user=recovery_user,
+            session=SimpleNamespace(access_token="rec-access", refresh_token="rec-refresh"),
+        ) if params == {"token_hash": "valid-hash", "type": "recovery"} else (_ for _ in ()).throw(RuntimeError("bad"))
+
+        with self.assertRaises(AuthenticationError):
+            complete_password_reset_with_token_hash(
+                "invalid-hash",
+                "NewStrongPass1",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: self.svc,
+            )
+
+        with self.assertRaises(AuthenticationError):
+            complete_password_reset_with_token_hash(
+                "valid-hash",
+                "short",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: self.svc,
+            )
+
+        user = complete_password_reset_with_token_hash(
+            "valid-hash",
+            "NewStrongPass1",
+            anon_client_factory=lambda: self.anon,
+            service_client_factory=lambda: self.svc,
+        )
+        self.assertEqual(user.user_id, "uid-rec")
+        self.assertEqual(updated_passwords, [("uid-rec", "NewStrongPass1")])
+        self.assertEqual(self.svc.tables["auth_audit_logs"][-1]["event_type"], "password_reset_completed")
+
+    def test_h5_update_user_password_requires_current_password_or_recent_google_only(self):
+        updated_passwords: list[tuple[str, str]] = []
+        self.svc.auth = SimpleNamespace(
+            admin=SimpleNamespace(
+                update_user_by_id=lambda uid, attrs: updated_passwords.append((uid, attrs["password"]))
+            )
+        )
+        user = AuthenticatedUser(
+            user_id="uid-1",
+            email="user@example.com",
+            full_name="Alice",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-1",
+            refresh_token="ref-1",
+        )
+
+        # 1. Valid current_password succeeds
+        update_user_password(
+            user,
+            "NewStrongPass1",
+            current_password="old-password",
+            anon_client_factory=lambda: self.anon,
+            service_client_factory=lambda: self.svc,
+        )
+        self.assertEqual(updated_passwords[-1], ("uid-1", "NewStrongPass1"))
+        self.assertEqual(self.svc.tables["auth_audit_logs"][-1]["event_type"], "password_updated")
+
+        # 2. Wrong current_password fails
+        self.auth.login_error = RuntimeError("invalid password")
+        with self.assertRaisesRegex(AuthenticationError, "incorrect"):
+            update_user_password(
+                user,
+                "AnotherPass1",
+                current_password="wrong-password",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: self.svc,
+            )
+        self.auth.login_error = None
+
+        # 3. No current_password with recent Google-only sign-in succeeds
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self.auth.users_by_token["tok-1"] = SimpleNamespace(
+            id="uid-1",
+            email="user@example.com",
+            identities=[{"provider": "google"}],
+            last_sign_in_at=now_iso,
+        )
+        update_user_password(
+            user,
+            "GoogleSetPass1",
+            anon_client_factory=lambda: self.anon,
+            service_client_factory=lambda: self.svc,
+        )
+        self.assertEqual(updated_passwords[-1], ("uid-1", "GoogleSetPass1"))
+
+        # 4. Stale Google sign-in (>10m) fails
+        stale_iso = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+        self.auth.users_by_token["tok-1"] = SimpleNamespace(
+            id="uid-1",
+            email="user@example.com",
+            identities=[{"provider": "google"}],
+            last_sign_in_at=stale_iso,
+        )
+        with self.assertRaisesRegex(AuthenticationError, "current password"):
+            update_user_password(
+                user,
+                "ShouldFailPass1",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: self.svc,
+            )
+
+        # 5. User with email+google identities cannot bypass current_password
+        self.auth.users_by_token["tok-1"] = SimpleNamespace(
+            id="uid-1",
+            email="user@example.com",
+            identities=[{"provider": "google"}, {"provider": "email"}],
+            last_sign_in_at=now_iso,
+        )
+        with self.assertRaisesRegex(AuthenticationError, "current password"):
+            update_user_password(
+                user,
+                "ShouldFailPass2",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: self.svc,
+            )
+
+    def test_h5_delete_user_account_guards_confirmation_reauth_and_last_admin(self):
+        deleted_ids: list[str] = []
+        self.svc.auth = SimpleNamespace(
+            admin=SimpleNamespace(delete_user=lambda uid: deleted_ids.append(uid))
+        )
+        user = AuthenticatedUser(
+            user_id="uid-1",
+            email="admin@example.com",
+            full_name="Admin One",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-admin",
+            refresh_token="ref-admin",
+        )
+
+        # Missing/wrong confirmation
+        with self.assertRaisesRegex(AuthenticationError, "DELETE"):
+            delete_user_account(
+                user,
+                "delete",
+                current_password="pw",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: self.svc,
+            )
+
+        # Last active admin blocked
+        self.svc.tables["tenant_memberships"] = [
+            {
+                "tenant_id": "t-1",
+                "user_id": "uid-1",
+                "role_id": "r-admin",
+                "is_active": True,
+                "tenant_roles": {"is_admin": True},
+            }
+        ]
+        with self.assertRaisesRegex(AuthenticationError, "last active Company Admin"):
+            delete_user_account(
+                user,
+                "DELETE",
+                current_password="pw",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: self.svc,
+            )
+        self.assertEqual(deleted_ids, [])
+
+        # Add a second active admin -> deletion now succeeds
+        self.svc.tables["tenant_memberships"].append(
+            {
+                "tenant_id": "t-1",
+                "user_id": "uid-2",
+                "role_id": "r-admin",
+                "is_active": True,
+                "tenant_roles": {"is_admin": True},
+            }
+        )
+        delete_user_account(
+            user,
+            "DELETE",
+            current_password="pw",
+            anon_client_factory=lambda: self.anon,
+            service_client_factory=lambda: self.svc,
+        )
+        self.assertEqual(deleted_ids, ["uid-1"])
+        self.assertEqual(self.svc.tables["auth_audit_logs"][-1]["event_type"], "account_deleted")
+
+    def test_h7_concurrent_admin_demote_and_deactivate_never_leaves_zero_admins(self):
+        lock = threading.Lock()
+        roles = {
+            "r-admin": {"id": "r-admin", "tenant_id": "t-race", "is_admin": True},
+            "r-sales": {"id": "r-sales", "tenant_id": "t-race", "is_admin": False},
+        }
+        memberships = [
+            {"tenant_id": "t-race", "user_id": "admin-a", "role_id": "r-admin", "is_active": True},
+            {"tenant_id": "t-race", "user_id": "admin-b", "role_id": "r-admin", "is_active": True},
+        ]
+
+        class _RaceQuery:
+            def __init__(self, table: str):
+                self._table = table
+                self._op = "select"
+                self._payload = None
+                self._filters: list[tuple[str, object]] = []
+
+            def select(self, *_args):
+                self._op = "select"
+                return self
+
+            def update(self, payload):
+                self._op = "update"
+                self._payload = dict(payload)
+                return self
+
+            def eq(self, col, val):
+                self._filters.append((col, val))
+                return self
+
+            def limit(self, _n):
+                return self
+
+            def execute(self):
+                with lock:
+                    if self._table == "tenant_roles":
+                        rows = [
+                            dict(r)
+                            for r in roles.values()
+                            if all(r.get(k) == v for k, v in self._filters)
+                        ]
+                        return SimpleNamespace(data=rows)
+                    if self._table == "tenant_memberships":
+                        if self._op == "update":
+                            updated = []
+                            for m in memberships:
+                                if all(m.get(k) == v for k, v in self._filters):
+                                    m.update(self._payload)
+                                    updated.append(dict(m))
+                            return SimpleNamespace(data=updated)
+                        out = []
+                        for m in memberships:
+                            if all(m.get(k) == v for k, v in self._filters):
+                                rec = dict(m)
+                                rec["tenant_roles"] = {"is_admin": roles[m["role_id"]]["is_admin"]}
+                                out.append(rec)
+                        return SimpleNamespace(data=out)
+                    return SimpleNamespace(data=[])
+
+        race_client = SimpleNamespace(table=lambda name: _RaceQuery(name))
+
+        def _demote(actor: str, target: str) -> str:
+            try:
+                update_member_role(
+                    tenant_id="t-race",
+                    target_user_id=target,
+                    role_id="r-sales",
+                    actor_user_id=actor,
+                )
+                return "ok"
+            except TenantServiceError:
+                return "blocked"
+
+        with (
+            patch("services.tenant_service.create_service_client", return_value=race_client),
+            patch("services.tenant_service._audit_rbac_event"),
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_demote, "admin-a", "admin-b")
+                f2 = pool.submit(_demote, "admin-b", "admin-a")
+                results = sorted([f1.result(), f2.result()])
+        self.assertEqual(results, ["blocked", "ok"])
+        active_admins = [m for m in memberships if m["is_active"] and roles[m["role_id"]]["is_admin"]]
+        self.assertGreaterEqual(len(active_admins), 1)
+
+        # Reset both admins active and test concurrent toggle_member_active
+        for m in memberships:
+            m["role_id"] = "r-admin"
+            m["is_active"] = True
+
+        def _deactivate(actor: str, target: str) -> str:
+            try:
+                toggle_member_active(
+                    tenant_id="t-race",
+                    target_user_id=target,
+                    is_active=False,
+                    actor_user_id=actor,
+                )
+                return "ok"
+            except TenantServiceError:
+                return "blocked"
+
+        with (
+            patch("services.tenant_service.create_service_client", return_value=race_client),
+            patch("services.tenant_service._audit_rbac_event"),
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_deactivate, "admin-a", "admin-b")
+                f2 = pool.submit(_deactivate, "admin-b", "admin-a")
+                results = sorted([f1.result(), f2.result()])
+        self.assertEqual(results, ["blocked", "ok"])
+        active_admins = [m for m in memberships if m["is_active"] and roles[m["role_id"]]["is_admin"]]
+        self.assertGreaterEqual(len(active_admins), 1)
+
+        # Simulate cross-process race (bypass in-process lock): compensating rollback prevents 0 admins
+        import contextlib
+
+        for m in memberships:
+            m["role_id"] = "r-admin"
+            m["is_active"] = True
+        barrier = threading.Barrier(2)
+        orig_ensure = __import__("services.tenant_service", fromlist=["_ensure_not_last_active_admin"])._ensure_not_last_active_admin
+
+        def _racy_ensure(client, *, tenant_id, target_user_id):
+            orig_ensure(client, tenant_id=tenant_id, target_user_id=target_user_id)
+            barrier.wait(timeout=2)
+
+        with (
+            patch("services.tenant_service.create_service_client", return_value=race_client),
+            patch("services.tenant_service._audit_rbac_event"),
+            patch("services.tenant_service._get_tenant_admin_lock", side_effect=lambda _t: contextlib.nullcontext()),
+            patch("services.tenant_service._ensure_not_last_active_admin", side_effect=_racy_ensure),
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_deactivate, "admin-a", "admin-b")
+                f2 = pool.submit(_deactivate, "admin-b", "admin-a")
+                r_xproc = sorted([f1.result(), f2.result()])
+        self.assertIn("blocked", r_xproc)
+        active_admins = [m for m in memberships if m["is_active"] and roles[m["role_id"]]["is_admin"]]
+        self.assertGreaterEqual(len(active_admins), 1)
 
 
 if __name__ == "__main__":

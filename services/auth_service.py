@@ -248,9 +248,13 @@ def sign_up(
         )
     identities = _extract_attr(user_obj, "identities", None)
     if isinstance(identities, list) and len(identities) == 0:
-        raise AuthenticationError(
-            "An account with this email already exists. Kindly sign in instead."
-        )
+        # Return a generic verification-required response so existing emails cannot be enumerated.
+        return {
+            "requires_email_verification": True,
+            "user": None,
+            "user_id": "",
+            "email": cleaned_email,
+        }
 
     # Best-effort sync of user_profiles + signup audit event if trigger didn't run in a test mock.
     try:
@@ -551,6 +555,281 @@ def request_password_reset(
         actor_role="anonymous",
         status="info",
         detail="Password reset email triggered",
+        service_client_factory=service_client_factory,
+    )
+
+
+_RECENT_REAUTH_WINDOW_SECONDS = 600
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _is_recent_oauth_only_signin(
+    user_obj: Any, *, max_age_seconds: int = _RECENT_REAUTH_WINDOW_SECONDS
+) -> bool:
+    """Return True if the user is OAuth-only (no email/password identity) and signed in recently."""
+    identities = _extract_attr(user_obj, "identities", None)
+    providers: set[str] = set()
+    if isinstance(identities, list):
+        for ident in identities:
+            prov = str(_extract_attr(ident, "provider", "") or "").strip().lower()
+            if prov:
+                providers.add(prov)
+    if not providers:
+        app_meta = _extract_attr(user_obj, "app_metadata", None) or {}
+        raw_provs = _extract_attr(app_meta, "providers", None)
+        if isinstance(raw_provs, list):
+            providers = {str(p).strip().lower() for p in raw_provs if str(p).strip()}
+        else:
+            single = str(_extract_attr(app_meta, "provider", "") or "").strip().lower()
+            if single:
+                providers.add(single)
+    if not providers or "email" in providers or not (providers & {"google", "apple"}):
+        return False
+    last_sign_in = _parse_iso_utc(_extract_attr(user_obj, "last_sign_in_at", None))
+    if last_sign_in is None:
+        return False
+    age = (datetime.now(timezone.utc) - last_sign_in).total_seconds()
+    return -30 <= age <= max_age_seconds
+
+
+def _verify_reauth(
+    user: AuthenticatedUser,
+    current_password: str,
+    *,
+    anon_client_factory: Callable[[], Any],
+    action_label: str,
+) -> None:
+    """Require current_password re-auth or a recent Google/Apple-only sign-in."""
+    if current_password:
+        try:
+            anon = anon_client_factory()
+            reauth_resp = anon.auth.sign_in_with_password(
+                {"email": user.email, "password": current_password}
+            )
+            reauth_user = _extract_attr(reauth_resp, "user", None)
+            reauth_uid = _extract_attr(reauth_user, "id", None)
+            if not reauth_uid or str(reauth_uid) != str(user.user_id):
+                raise AuthenticationError("Current password is incorrect.")
+        except (SupabaseConfigError, AuthenticationError):
+            raise
+        except Exception as exc:
+            logger.warning("Re-auth failed for user_id=%s: %s", user.user_id, exc.__class__.__name__)
+            raise AuthenticationError("Current password is incorrect.") from exc
+        return
+
+    try:
+        anon = anon_client_factory()
+        user_resp = anon.auth.get_user(user.access_token)
+        auth_user = _extract_attr(user_resp, "user", None)
+    except Exception:
+        auth_user = None
+    if not _is_recent_oauth_only_signin(auth_user):
+        raise AuthenticationError(
+            f"Please enter your current password (or sign in with Google again within the last 10 minutes) to {action_label}."
+        )
+
+
+def complete_password_reset_with_token_hash(
+    token_hash: str,
+    new_password: str,
+    *,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> AuthenticatedUser:
+    """Verify a Supabase recovery token_hash and set a new password."""
+    clean_hash = (token_hash or "").strip()
+    if not clean_hash:
+        raise AuthenticationError("Password reset link is invalid or missing.")
+    if not new_password or len(new_password) < 8:
+        raise AuthenticationError("New password must be at least 8 characters long.")
+
+    try:
+        anon = anon_client_factory()
+        otp_resp = anon.auth.verify_otp({"token_hash": clean_hash, "type": "recovery"})
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Password recovery verify_otp failed: %s", exc.__class__.__name__)
+        raise AuthenticationError("This password reset link is invalid or has expired.") from exc
+
+    session_obj = _extract_attr(otp_resp, "session", None)
+    user_obj = _extract_attr(otp_resp, "user", None)
+    access_token = _extract_attr(session_obj, "access_token", "") or ""
+    refresh_token = _extract_attr(session_obj, "refresh_token", "") or ""
+    user_id = _extract_attr(user_obj, "id", None)
+    if not access_token or not user_id:
+        raise AuthenticationError("This password reset link is invalid or has expired.")
+
+    try:
+        svc = service_client_factory()
+        svc.auth.admin.update_user_by_id(str(user_id), {"password": new_password})
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Password recovery update failed for user_id=%s: %s", user_id, exc.__class__.__name__)
+        raise AuthenticationError("Could not update password. Please request a new reset link.") from exc
+
+    evict_user_sessions(str(user_id))
+    user = verify_session(
+        access_token,
+        refresh_token=refresh_token,
+        anon_client_factory=anon_client_factory,
+        service_client_factory=service_client_factory,
+    )
+    write_audit_log(
+        event_type="password_reset_completed",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="success",
+        detail="User completed password reset via recovery token",
+        service_client_factory=service_client_factory,
+    )
+    return user
+
+
+def update_user_password(
+    user: AuthenticatedUser,
+    new_password: str,
+    current_password: str = "",
+    *,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Update the authenticated user's password after current_password or recent Google-only sign-in."""
+    if user is None or not user.user_id:
+        raise AuthenticationError("You must be signed in to update your password.")
+    if not new_password or len(new_password) < 8:
+        raise AuthenticationError("New password must be at least 8 characters long.")
+
+    _verify_reauth(
+        user,
+        current_password,
+        anon_client_factory=anon_client_factory,
+        action_label="update your password",
+    )
+
+    try:
+        svc = service_client_factory()
+        svc.auth.admin.update_user_by_id(str(user.user_id), {"password": new_password})
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Password update failed for user_id=%s: %s", user.user_id, exc.__class__.__name__)
+        raise AuthenticationError("Could not update your password right now.") from exc
+
+    evict_user_sessions(user.user_id)
+    write_audit_log(
+        event_type="password_updated",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="success",
+        detail="User updated account password",
+        service_client_factory=service_client_factory,
+    )
+
+
+def _ensure_user_not_last_active_admin(svc: Any, user_id: str) -> None:
+    try:
+        my_memberships = (
+            svc.table("tenant_memberships")
+            .select("tenant_id,role_id,is_active,tenant_roles(is_admin)")
+            .eq("user_id", str(user_id))
+            .eq("is_active", True)
+            .execute()
+            .data
+            or []
+        )
+    except Exception as exc:
+        low = str(exc).lower()
+        if "pgrst205" in low or "42p01" in low or "does not exist" in low:
+            return
+        logger.warning("Could not verify tenant admin status before account deletion: %s", exc.__class__.__name__)
+        raise AuthenticationError("Could not verify workspace admin status. Please try again.") from exc
+
+    admin_tenant_ids = [
+        str(m["tenant_id"])
+        for m in my_memberships
+        if m.get("tenant_id")
+        and isinstance(m.get("tenant_roles"), dict)
+        and m["tenant_roles"].get("is_admin")
+    ]
+    for tid in admin_tenant_ids:
+        members = (
+            svc.table("tenant_memberships")
+            .select("user_id,is_active,tenant_roles(is_admin)")
+            .eq("tenant_id", tid)
+            .eq("is_active", True)
+            .execute()
+            .data
+            or []
+        )
+        other_admins = [
+            m
+            for m in members
+            if str(m.get("user_id")) != str(user_id)
+            and isinstance(m.get("tenant_roles"), dict)
+            and m["tenant_roles"].get("is_admin")
+        ]
+        if not other_admins:
+            raise AuthenticationError(
+                "Cannot delete your account while you are the last active Company Admin. "
+                "Promote another member to Company Admin first."
+            )
+
+
+def delete_user_account(
+    user: AuthenticatedUser,
+    confirmation: str,
+    current_password: str = "",
+    *,
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Delete the authenticated user's account after 'DELETE' confirmation, re-auth, and last-admin check."""
+    if user is None or not user.user_id:
+        raise AuthenticationError("You must be signed in to delete your account.")
+    if (confirmation or "").strip() != "DELETE":
+        raise AuthenticationError("Type DELETE to confirm permanent account deletion.")
+
+    _verify_reauth(
+        user,
+        current_password,
+        anon_client_factory=anon_client_factory,
+        action_label="delete your account",
+    )
+
+    svc = service_client_factory()
+    _ensure_user_not_last_active_admin(svc, str(user.user_id))
+
+    try:
+        svc.auth.admin.delete_user(str(user.user_id))
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Account deletion failed for user_id=%s: %s", user.user_id, exc.__class__.__name__)
+        raise AuthenticationError("Could not delete your account right now.") from exc
+
+    evict_user_sessions(user.user_id)
+    write_audit_log(
+        event_type="account_deleted",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="success",
+        detail="User permanently deleted account",
         service_client_factory=service_client_factory,
     )
 
