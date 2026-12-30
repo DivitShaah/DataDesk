@@ -1755,6 +1755,299 @@ class WebAppTests(unittest.TestCase):
         self.assertIn('id="cust-dash-tab-btn"', html)
         self.assertIn('run-sql-btn', html)
 
+    def test_h2_run_in_pool_offloads_to_threadpool_under_event_loop_and_keeps_contextvars(self):
+        import concurrent.futures
+        import threading
+        from services.ai_gateway import get_ai_request_context
+
+        main_tid = threading.get_ident()
+        observed: dict[str, object] = {}
+
+        async def _fake_threadpool(func, *args, **kwargs):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(func, *args, **kwargs).result()
+
+        def _fake_demo(_question, _engine_factory):
+            observed["tid"] = threading.get_ident()
+            observed["ctx"] = get_ai_request_context()
+            return {"status": "empty", "language": "en", "results": []}
+
+        with (
+            patch("web_app.asyncio.get_running_loop", return_value=object()),
+            patch("web_app.run_in_threadpool", side_effect=_fake_threadpool) as mock_pool,
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app.process_demo_question", side_effect=_fake_demo),
+        ):
+            res = _run(web_app.api_demo_query(_make_request("POST", "/api/demo/query", json_body={"question": "test"})))
+
+        self.assertEqual(res.status_code, 200)
+        mock_pool.assert_called_once()
+        self.assertNotEqual(observed.get("tid"), main_tid)
+        self.assertEqual(observed["ctx"]["workspace_scope"], "public_demo")
+        self.assertIsNone(get_ai_request_context())
+
+        auth_tids: list[int] = []
+        user = AuthenticatedUser(
+            user_id="u-pool",
+            email="pool@example.com",
+            full_name="Pool User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-pool",
+            refresh_token="ref-pool",
+        )
+
+        def _fake_auth(_req):
+            auth_tids.append(threading.get_ident())
+            return user
+
+        with (
+            patch("web_app.asyncio.get_running_loop", return_value=object()),
+            patch("web_app.run_in_threadpool", side_effect=_fake_threadpool) as mock_pool_me,
+            patch("web_app._require_verified_user", side_effect=_fake_auth),
+            patch("web_app.complete_pending_tenant_onboarding", return_value={"status": "none"}),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+        ):
+            me_res = _run(web_app.api_auth_me(_make_request("GET", "/api/auth/me")))
+
+        self.assertEqual(me_res.status_code, 200)
+        mock_pool_me.assert_called_once()
+        self.assertEqual(len(auth_tids), 1)
+        self.assertNotEqual(auth_tids[0], main_tid)
+
+        # Sync _run(coro) fallback still works without a running event loop.
+        sync_val = _run(web_app._run_in_pool(lambda x: x + 1, 41))
+        self.assertEqual(sync_val, 42)
+
+    def test_h3_get_client_ip_ignores_untrusted_proxy_headers(self):
+        def _req_from(client_host: str, headers: dict[str, str]) -> Request:
+            raw_headers = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in headers.items()]
+            return Request(
+                {
+                    "type": "http",
+                    "method": "GET",
+                    "path": "/api/health",
+                    "headers": raw_headers,
+                    "path_params": {},
+                    "client": (client_host, 5000),
+                }
+            )
+
+        spoof_headers = {
+            "x-forwarded-for": "1.2.3.4, 5.6.7.8",
+            "cf-connecting-ip": "9.9.9.9",
+        }
+        with patch("web_app.get_setting", return_value=""):
+            self.assertEqual(web_app._get_client_ip(_req_from("203.0.113.9", spoof_headers)), "203.0.113.9")
+
+        with patch("web_app.get_setting", return_value="10.0.0.0/8"):
+            # Untrusted direct client cannot spoof via headers.
+            self.assertEqual(web_app._get_client_ip(_req_from("203.0.113.9", spoof_headers)), "203.0.113.9")
+            # Trusted proxy prefers CF-Connecting-IP when present.
+            self.assertEqual(
+                web_app._get_client_ip(_req_from("10.0.0.1", {"cf-connecting-ip": "198.51.100.42"})),
+                "198.51.100.42",
+            )
+            # Trusted proxy walks X-Forwarded-For from right to left, skipping trusted hops.
+            self.assertEqual(
+                web_app._get_client_ip(
+                    _req_from("10.0.0.1", {"x-forwarded-for": "9.9.9.9, 198.51.100.42, 10.0.0.2"})
+                ),
+                "198.51.100.42",
+            )
+
+    def test_h5_routes_reset_password_confirm_update_password_and_delete_account(self):
+        from services.auth_service import AuthenticationError
+
+        route_paths = {(r.path, frozenset(r.methods or ())) for r in web_app.routes}
+        self.assertIn(("/reset-password", frozenset({"GET", "HEAD"})), route_paths)
+        self.assertIn(("/api/auth/reset-password/confirm", frozenset({"POST"})), route_paths)
+        self.assertIn(("/api/auth/update-password", frozenset({"POST"})), route_paths)
+        self.assertIn(("/api/auth/account", frozenset({"DELETE"})), route_paths)
+
+        user = AuthenticatedUser(
+            user_id="u-h5",
+            email="h5@example.com",
+            full_name="H5 User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="acc-h5",
+            refresh_token="ref-h5",
+        )
+
+        # GET /reset-password serves 404 when reset_password.html is absent, 200 when present.
+        res_missing = _run(web_app.page_reset_password(_make_request("GET", "/reset-password")))
+        self.assertEqual(res_missing.status_code, 404)
+        with (
+            patch("pathlib.Path.is_file", return_value=True),
+            patch("web_app._render_html_page", return_value=web_app.HTMLResponse("<h1>Reset</h1>", status_code=200)),
+        ):
+            res_page = _run(web_app.page_reset_password(_make_request("GET", "/reset-password")))
+        self.assertEqual(res_page.status_code, 200)
+
+        # POST /api/auth/reset-password/confirm
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("services.auth_service.complete_password_reset_with_token_hash", create=True, return_value=user) as mock_confirm,
+            patch("web_app.resolve_user_tenant_context", return_value=None),
+        ):
+            res_confirm = _run(
+                web_app.api_auth_reset_confirm(
+                    _make_request(
+                        "POST",
+                        "/api/auth/reset-password/confirm",
+                        json_body={"token_hash": "hash-123", "new_password": "NewStrongPassword1!"},
+                    )
+                )
+            )
+        self.assertEqual(res_confirm.status_code, 200)
+        self.assertEqual(json.loads(res_confirm.body.decode("utf-8"))["status"], "ok")
+        mock_confirm.assert_called_once_with(token_hash="hash-123", new_password="NewStrongPassword1!")
+        cookies = [v.decode("latin-1") for k, v in res_confirm.raw_headers if k == b"set-cookie"]
+        self.assertTrue(any("nl2sql_access_token=acc-h5" in c for c in cookies))
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch(
+                "services.auth_service.complete_password_reset_with_token_hash",
+                create=True,
+                side_effect=AuthenticationError("Invalid or expired token."),
+            ),
+        ):
+            res_confirm_bad = _run(
+                web_app.api_auth_reset_confirm(
+                    _make_request(
+                        "POST",
+                        "/api/auth/reset-password/confirm",
+                        json_body={"token_hash": "bad", "new_password": "NewStrongPassword1!"},
+                    )
+                )
+            )
+        self.assertEqual(res_confirm_bad.status_code, 400)
+
+        # POST /api/auth/update-password requires auth, returns 200 on success, 400 on error.
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", side_effect=AuthenticationError("Authentication required.")),
+        ):
+            res_upd_401 = _run(
+                web_app.api_auth_update_password(
+                    _make_request("POST", "/api/auth/update-password", json_body={"new_password": "NewStrongPassword1!"})
+                )
+            )
+        self.assertEqual(res_upd_401.status_code, 401)
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("services.auth_service.update_user_password", create=True, return_value=None) as mock_upd,
+        ):
+            res_upd = _run(
+                web_app.api_auth_update_password(
+                    _make_request(
+                        "POST",
+                        "/api/auth/update-password",
+                        json_body={"current_password": "OldPassword1!", "new_password": "NewStrongPassword1!"},
+                    )
+                )
+            )
+        self.assertEqual(res_upd.status_code, 200)
+        mock_upd.assert_called_once_with(user, new_password="NewStrongPassword1!", current_password="OldPassword1!")
+
+        # DELETE /api/auth/account requires auth, clears cookies on success, returns 400 on error.
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("services.auth_service.delete_user_account", create=True, return_value=None) as mock_del,
+        ):
+            res_del = _run(
+                web_app.api_auth_delete_account(
+                    _make_request(
+                        "DELETE",
+                        "/api/auth/account",
+                        json_body={"confirmation": "DELETE", "current_password": "OldPassword1!"},
+                    )
+                )
+            )
+        self.assertEqual(res_del.status_code, 200)
+        mock_del.assert_called_once_with(user, confirmation="DELETE", current_password="OldPassword1!")
+        del_cookies = [v.decode("latin-1") for k, v in res_del.raw_headers if k == b"set-cookie"]
+        self.assertTrue(any(c.startswith("nl2sql_access_token=") and "max-age=0" in c.lower() for c in del_cookies))
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch(
+                "services.auth_service.delete_user_account",
+                create=True,
+                side_effect=AuthenticationError("Type DELETE to confirm."),
+            ),
+        ):
+            res_del_bad = _run(
+                web_app.api_auth_delete_account(
+                    _make_request("DELETE", "/api/auth/account", json_body={"confirmation": "nope"})
+                )
+            )
+        self.assertEqual(res_del_bad.status_code, 400)
+
+        # Rate limiting applied to all 3 H5 mutating endpoints.
+        blocked = web_app.JSONResponse({"error": "Rate limit exceeded."}, status_code=429)
+        for handler, method, path, expected_scope in (
+            (web_app.api_auth_reset_confirm, "POST", "/api/auth/reset-password/confirm", "reset_confirm"),
+            (web_app.api_auth_update_password, "POST", "/api/auth/update-password", "update_password"),
+            (web_app.api_auth_delete_account, "DELETE", "/api/auth/account", "delete_account"),
+        ):
+            with self.subTest(path=path):
+                with patch("web_app._rate_limit_response", return_value=blocked) as mock_rl:
+                    rl_res = _run(handler(_make_request(method, path)))
+                self.assertEqual(rl_res.status_code, 429)
+                self.assertEqual(mock_rl.call_args.kwargs.get("scope"), expected_scope)
+
+    def test_h15_extract_bearer_tokens_never_falls_back_to_refresh_cookie(self):
+        # Bearer header present without X-Refresh-Token must NEVER fall back to nl2sql_refresh_token cookie.
+        req_bearer_only = _make_request(
+            "GET",
+            "/api/auth/me",
+            headers={
+                "authorization": "Bearer header-tok",
+                "cookie": "nl2sql_access_token=cookie-acc; nl2sql_refresh_token=cookie-ref",
+            },
+        )
+        self.assertEqual(web_app._extract_bearer_tokens(req_bearer_only), ("header-tok", ""))
+
+        # Bearer header present WITH X-Refresh-Token uses X-Refresh-Token, not cookie.
+        req_bearer_and_header_ref = _make_request(
+            "GET",
+            "/api/auth/me",
+            headers={
+                "authorization": "Bearer header-tok",
+                "x-refresh-token": "header-ref",
+                "cookie": "nl2sql_access_token=cookie-acc; nl2sql_refresh_token=cookie-ref",
+            },
+        )
+        self.assertEqual(web_app._extract_bearer_tokens(req_bearer_and_header_ref), ("header-tok", "header-ref"))
+
+        # Empty Bearer header still must NOT fall back to cookies.
+        req_empty_bearer = _make_request(
+            "GET",
+            "/api/auth/me",
+            headers={
+                "authorization": "Bearer ",
+                "cookie": "nl2sql_access_token=cookie-acc; nl2sql_refresh_token=cookie-ref",
+            },
+        )
+        self.assertEqual(web_app._extract_bearer_tokens(req_empty_bearer), ("", ""))
+
+        # No Authorization header falls back to both cookies as before.
+        req_cookies = _make_request(
+            "GET",
+            "/api/auth/me",
+            headers={"cookie": "nl2sql_access_token=cookie-acc; nl2sql_refresh_token=cookie-ref"},
+        )
+        self.assertEqual(web_app._extract_bearer_tokens(req_cookies), ("cookie-acc", "cookie-ref"))
+
 
 if __name__ == "__main__":
     unittest.main()
