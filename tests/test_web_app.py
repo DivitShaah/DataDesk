@@ -2710,6 +2710,20 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("DELETE FROM public.dashboard_widgets WHERE user_id = OLD.id AND tenant_id IS NULL;", m16)
         self.assertIn("ROLLBACK SQL", m16)
 
+    def test_review_item3_dashboard_connections_query_logs_rls(self):
+        root_dir = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root_dir, "migrations", "018_tighten_dashboards_connections_query_logs_rls.sql"), "r", encoding="utf-8") as fh:
+            m18 = fh.read()
+        self.assertIn("REVOKE ALL ON TABLE public.dashboards, public.dashboard_widgets, public.user_connections, public.query_logs", m18)
+        self.assertIn("FROM PUBLIC, anon, authenticated;", m18)
+        self.assertIn("dashboards_select_own_or_member", m18)
+        self.assertIn("dashboards_write_own_or_admin", m18)
+        self.assertIn("dashboards_delete_own_or_admin", m18)
+        self.assertIn("dashboard_widgets_select_own_or_member", m18)
+        self.assertIn("dashboard_widgets_delete_own_or_admin", m18)
+        self.assertIn("tr.is_admin = true", m18)
+        self.assertIn("ROLLBACK SQL", m18)
+
 
 if __name__ == "__main__":
     unittest.main()
