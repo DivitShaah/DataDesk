@@ -148,7 +148,10 @@ class SecurityAuditTests(unittest.TestCase):
             access_token="tok",
             refresh_token="ref",
         )
-        with patch("services.admin_service.verify_session", return_value=regular_user):
+        with (
+            patch("web_app.verify_session", return_value=regular_user),
+            patch("services.admin_service.verify_session", return_value=regular_user),
+        ):
             resp = self.client.get("/api/admin/overview", cookies={"nl2sql_access_token": "tok"})
         self.assertEqual(resp.status_code, 403)
 
@@ -227,7 +230,11 @@ class SecurityAuditTests(unittest.TestCase):
         self.assertEqual(start_resp.status_code, 200)
         self.assertIn("nl2sql_pkce_verifier", start_resp.cookies)
 
-        with patch("web_app.exchange_oauth_code", return_value=fake_user) as mock_ex:
+        with (
+            patch("web_app.exchange_oauth_code", return_value=fake_user) as mock_ex,
+            patch("web_app.complete_pending_tenant_onboarding", return_value={"status": "none"}),
+            patch("web_app.resolve_user_tenant_context", return_value=None),
+        ):
             ex_resp = self.client.post(
                 "/api/auth/oauth/exchange",
                 json={"code": "auth-code-xyz"},

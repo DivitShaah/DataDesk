@@ -446,7 +446,7 @@ def parse_read_only_select(
                 is_warehouse_dialect
                 and catalog.lower() not in _SYSTEM_SCHEMAS
                 and schema.lower() not in _SYSTEM_SCHEMAS
-                and (catalogs_allowlist is not None and catalog.lower() in catalogs_allowlist)
+                and (catalogs_allowlist is None or catalog.lower() in catalogs_allowlist)
                 and (schemas_allowlist is None or not schema or schema.lower() in schemas_allowlist)
                 and (name in tables_allowlist or (schema and f"{schema}.{name}" in tables_allowlist))
             ):
