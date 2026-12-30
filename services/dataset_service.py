@@ -10,6 +10,7 @@ import re
 import sqlite3
 import tempfile
 import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from typing import Any, Callable
 import pandas as pd
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from services.demo_db import DEMO_ALLOWED_FUNCTIONS
 from services.sql_validation import parse_read_only_select
@@ -32,6 +34,7 @@ MAX_XLSX_SHEETS = 20
 MAX_PARQUET_COLUMNS = 200
 MAX_PARQUET_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB
 MAX_PARQUET_MEMORY_MB = 256
+DATASET_QUERY_TIMEOUT_SECONDS = 5.0
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".db", ".sqlite", ".json", ".ndjson", ".parquet"}
 
 _META_LOCK = threading.RLock()
@@ -390,6 +393,7 @@ def execute_readonly_sqlite_query(
     *,
     allowed_tables: frozenset[str],
     max_rows: int = 100,
+    timeout_seconds: float | None = None,
 ) -> pd.DataFrame:
     """Validate and execute a single SELECT against a user's uploaded SQLite dataset."""
     ast = parse_read_only_select(
@@ -401,11 +405,37 @@ def execute_readonly_sqlite_query(
     normalized_sql = ast.sql(dialect="sqlite")
     wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS dataset_result LIMIT {int(max_rows)}"
 
+    deadline_seconds = (
+        DATASET_QUERY_TIMEOUT_SECONDS
+        if timeout_seconds is None
+        else float(timeout_seconds)
+    )
+    deadline = time.monotonic() + deadline_seconds
+
+    def _check_deadline() -> int:
+        return 1 if time.monotonic() >= deadline else 0
+
     with engine.connect() as conn:
-        result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
-        rows = result.fetchall()
-        columns = list(result.keys())
-        return pd.DataFrame(rows, columns=columns)
+        raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
+            conn.connection, "dbapi_connection", None
+        )
+        has_progress_handler = callable(getattr(raw_conn, "set_progress_handler", None))
+        if has_progress_handler:
+            raw_conn.set_progress_handler(_check_deadline, 1000)
+        try:
+            result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
+            rows = result.fetchall()
+            columns = list(result.keys())
+            return pd.DataFrame(rows, columns=columns)
+        except OperationalError as exc:
+            if "interrupted" in str(exc).lower():
+                raise DatasetServiceError(
+                    f"Query exceeded the {deadline_seconds:.1f}s execution timeout."
+                ) from exc
+            raise
+        finally:
+            if has_progress_handler:
+                raw_conn.set_progress_handler(None, 0)
 
 
 def get_owned_dataset_context(

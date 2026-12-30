@@ -308,6 +308,8 @@ def parse_read_only_select(
     *,
     allowed_tables: frozenset[str] | set[str] | None = None,
     allowed_functions: frozenset[str] | set[str] | None = None,
+    allowed_schemas: frozenset[str] | set[str] | None = None,
+    allowed_catalogs: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
     allow_placeholders: bool = False,
 ) -> exp.Expression:
@@ -328,6 +330,16 @@ def parse_read_only_select(
         ALLOWED_FUNCTIONS
         if allowed_functions is None
         else frozenset(fn.upper() for fn in allowed_functions)
+    )
+    schemas_allowlist = (
+        None
+        if allowed_schemas is None
+        else frozenset(s.lower() for s in allowed_schemas if s and s.strip())
+    )
+    catalogs_allowlist = (
+        None
+        if allowed_catalogs is None
+        else frozenset(c.lower() for c in allowed_catalogs if c and c.strip())
     )
     _DIALECT_MAP = {
         "sqlite": "sqlite",
@@ -371,6 +383,10 @@ def parse_read_only_select(
         "performance_schema",
         "sys",
         "system",
+        "master",
+        "msdb",
+        "tempdb",
+        "ctxsys",
     })
     sql_dialect = _DIALECT_MAP.get((dialect or "postgres").strip().lower(), "postgres")
 
@@ -426,10 +442,14 @@ def parse_read_only_select(
         is_warehouse_dialect = sql_dialect not in ("postgres", "sqlite")
         if catalog:
             full_three = f"{catalog}.{schema}.{name}" if schema else f"{catalog}.{name}"
-            if full_three in tables_allowlist or (
+            if full_three in tables_allowlist:
+                continue
+            if (
                 is_warehouse_dialect
                 and catalog.lower() not in _SYSTEM_SCHEMAS
                 and schema.lower() not in _SYSTEM_SCHEMAS
+                and (catalogs_allowlist is None or catalog.lower() in catalogs_allowlist)
+                and (schemas_allowlist is None or not schema or schema.lower() in schemas_allowlist)
                 and name in tables_allowlist
             ):
                 continue
@@ -443,10 +463,19 @@ def parse_read_only_select(
             if (
                 is_warehouse_dialect
                 and schema.lower() not in _SYSTEM_SCHEMAS
+                and (schemas_allowlist is None or schema.lower() in schemas_allowlist)
                 and name in tables_allowlist
             ):
                 continue
-            if schema == "public" and name in tables_allowlist:
+            if (
+                schema == "public"
+                and (
+                    not is_warehouse_dialect
+                    or schemas_allowlist is None
+                    or "public" in schemas_allowlist
+                )
+                and name in tables_allowlist
+            ):
                 continue
             raise SQLValidationError("Only approved public tables may be queried.")
         if name not in tables_allowlist:
@@ -527,6 +556,8 @@ def is_read_only_select(
     *,
     allowed_tables: frozenset[str] | set[str] | None = None,
     allowed_functions: frozenset[str] | set[str] | None = None,
+    allowed_schemas: frozenset[str] | set[str] | None = None,
+    allowed_catalogs: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
     allow_placeholders: bool = False,
 ) -> bool:
@@ -536,6 +567,8 @@ def is_read_only_select(
             sql,
             allowed_tables=allowed_tables,
             allowed_functions=allowed_functions,
+            allowed_schemas=allowed_schemas,
+            allowed_catalogs=allowed_catalogs,
             dialect=dialect,
             allow_placeholders=allow_placeholders,
         )

@@ -1,4 +1,5 @@
 """Generate SQL from questions using Groq or the local demo rules."""
+from collections.abc import Iterable
 import os
 import re
 from typing import TypedDict
@@ -13,12 +14,59 @@ class ParameterizedSQLResponse(SQLResponse, total=False):
     params: dict[str, object]
 
 
-def generate_sql_demo(question: str) -> SQLResponse | ParameterizedSQLResponse:
+_SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _quote_ident(name: str) -> str:
+    if _SIMPLE_IDENT_RE.fullmatch(name):
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def generate_sql_demo(
+    question: str,
+    schema_tables: Iterable[str] | None = None,
+) -> SQLResponse | ParameterizedSQLResponse:
     """Return a rule-based query when the Groq API is not configured."""
     q = question.strip().lower()
 
     if "offline" in q:
         raise ConnectionError("The SQL generation service is unavailable.")
+
+    if schema_tables is not None:
+        available = [str(t).strip() for t in schema_tables if t and str(t).strip()]
+        if not available:
+            raise ValueError("No approved tables are available for query generation.")
+        available_lower = {t.lower() for t in available}
+        has_employees = "employees" in available_lower
+        has_departments = "departments" in available_lower
+
+        if not has_employees:
+            target = next(
+                (t for t in sorted(available) if re.search(rf"\b{re.escape(t.lower())}\b", q)),
+                sorted(available)[0],
+            )
+            quoted = _quote_ident(target)
+            if "delete" in q:
+                return {
+                    "sql": f"DELETE FROM {quoted};",
+                    "explanation": f"This query would delete rows from {target}.",
+                }
+            if re.search(r"\b(count|how many|number of)\b", q):
+                return {
+                    "sql": f"SELECT COUNT(*) AS row_count FROM {quoted};",
+                    "explanation": f"The query counts the rows in {target}.",
+                }
+            return {
+                "sql": f"SELECT * FROM {quoted} LIMIT 10;",
+                "explanation": (
+                    f"This question is not one the demo tool recognises for this schema. "
+                    f"It returns up to ten rows from {target}."
+                ),
+            }
+    else:
+        has_departments = True
+
     if "delete" in q:
         return {
             "sql": "DELETE FROM employees WHERE salary < 70000;",
@@ -45,62 +93,63 @@ def generate_sql_demo(question: str) -> SQLResponse | ParameterizedSQLResponse:
             "params": {"top_count": n},
         }
 
-    for dept in ("engineering", "sales", "hr", "finance"):
-        if re.search(rf"\b{dept}\b", q) and not re.search(
-            r"average|avg|how many|count", q
-        ):
-            name = "HR" if dept == "hr" else dept.title()
+    if has_departments:
+        for dept in ("engineering", "sales", "hr", "finance"):
+            if re.search(rf"\b{dept}\b", q) and not re.search(
+                r"average|avg|how many|count", q
+            ):
+                name = "HR" if dept == "hr" else dept.title()
+                return {
+                    "sql": (
+                        "SELECT e.name, e.job_title, e.salary FROM employees e "
+                        "JOIN departments d ON d.id = e.department_id "
+                        "WHERE d.name = :department_name;"
+                    ),
+                    "explanation": (
+                        f"The query finds the {name} department. "
+                        "It lists the employees who belong to it."
+                    ),
+                    "params": {"department_name": name},
+                }
+
+        if re.search(r"no employees|without employees|empty department", q):
             return {
                 "sql": (
-                    "SELECT e.name, e.job_title, e.salary FROM employees e "
-                    "JOIN departments d ON d.id = e.department_id "
-                    "WHERE d.name = :department_name;"
+                    "SELECT d.name AS department, d.location FROM departments d "
+                    "LEFT JOIN employees e ON e.department_id = d.id "
+                    "WHERE e.id IS NULL;"
                 ),
                 "explanation": (
-                    f"The query finds the {name} department. "
-                    "It lists the employees who belong to it."
+                    "The query keeps departments without a matching employee. "
+                    "It shows each department's name and location."
                 ),
-                "params": {"department_name": name},
             }
 
-    if re.search(r"no employees|without employees|empty department", q):
-        return {
-            "sql": (
-                "SELECT d.name AS department, d.location FROM departments d "
-                "LEFT JOIN employees e ON e.department_id = d.id "
-                "WHERE e.id IS NULL;"
-            ),
-            "explanation": (
-                "The query keeps departments without a matching employee. "
-                "It shows each department's name and location."
-            ),
-        }
+        if re.search(r"how many|count|number of", q) and "department" in q:
+            return {
+                "sql": (
+                    "SELECT d.name AS department, COUNT(e.id) AS employees "
+                    "FROM departments d LEFT JOIN employees e ON e.department_id = d.id "
+                    "GROUP BY d.name ORDER BY employees DESC;"
+                ),
+                "explanation": (
+                    "The query counts the employees in each department. "
+                    "Departments with none show 0."
+                ),
+            }
 
-    if re.search(r"how many|count|number of", q) and "department" in q:
-        return {
-            "sql": (
-                "SELECT d.name AS department, COUNT(e.id) AS employees "
-                "FROM departments d LEFT JOIN employees e ON e.department_id = d.id "
-                "GROUP BY d.name ORDER BY employees DESC;"
-            ),
-            "explanation": (
-                "The query counts the employees in each department. "
-                "Departments with none show 0."
-            ),
-        }
-
-    if re.search(r"average|avg", q) and "salary" in q:
-        return {
-            "sql": (
-                "SELECT d.name AS department, ROUND(AVG(e.salary), 0) AS average_salary "
-                "FROM departments d JOIN employees e ON e.department_id = d.id "
-                "GROUP BY d.name ORDER BY average_salary DESC;"
-            ),
-            "explanation": (
-                "The query groups employees by department and calculates each average salary. "
-                "It lists departments from the highest average to the lowest."
-            ),
-        }
+        if re.search(r"average|avg", q) and "salary" in q:
+            return {
+                "sql": (
+                    "SELECT d.name AS department, ROUND(AVG(e.salary), 0) AS average_salary "
+                    "FROM departments d JOIN employees e ON e.department_id = d.id "
+                    "GROUP BY d.name ORDER BY average_salary DESC;"
+                ),
+                "explanation": (
+                    "The query groups employees by department and calculates each average salary. "
+                    "It lists departments from the highest average to the lowest."
+                ),
+            }
 
     if re.search(r"hired|joined|recent|new hire", q):
         return {

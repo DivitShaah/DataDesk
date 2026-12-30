@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import sqlite3
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 import pandas as pd
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from services.sql_validation import (
     DEFAULT_ALLOWED_FUNCTIONS,
@@ -264,6 +266,7 @@ def execute_public_demo_query(
     params: Mapping[str, Any] | None = None,
     *,
     max_rows: int = DEMO_MAX_ROWS,
+    timeout_seconds: float | None = None,
 ) -> pd.DataFrame:
     """Validate and execute a single SELECT against the isolated 3-table demo DB."""
     if not isinstance(max_rows, int) or max_rows <= 0 or max_rows > DEMO_MAX_ROWS:
@@ -278,8 +281,32 @@ def execute_public_demo_query(
     normalized_sql = ast.sql(dialect="sqlite")
     wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS demo_result LIMIT {max_rows}"
 
+    deadline_seconds = (
+        DEMO_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
+    )
+    deadline = time.monotonic() + deadline_seconds
+
+    def _check_deadline() -> int:
+        return 1 if time.monotonic() >= deadline else 0
+
     with engine.connect() as conn:
-        result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
-        rows = result.fetchall()
-        columns = list(result.keys())
-        return pd.DataFrame(rows, columns=columns)
+        raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
+            conn.connection, "dbapi_connection", None
+        )
+        has_progress_handler = callable(getattr(raw_conn, "set_progress_handler", None))
+        if has_progress_handler:
+            raw_conn.set_progress_handler(_check_deadline, 1000)
+        try:
+            result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
+            rows = result.fetchall()
+            columns = list(result.keys())
+            return pd.DataFrame(rows, columns=columns)
+        except OperationalError as exc:
+            if "interrupted" in str(exc).lower():
+                raise TimeoutError(
+                    f"Demo query exceeded the {deadline_seconds:.1f}s execution timeout."
+                ) from exc
+            raise
+        finally:
+            if has_progress_handler:
+                raw_conn.set_progress_handler(None, 0)

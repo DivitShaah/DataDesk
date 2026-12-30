@@ -594,6 +594,197 @@ class SQLValidationTests(unittest.TestCase):
                     parse_read_only_select("SELECT FROM", dialect=dialect)
                 self.assertIn(expected_label, str(ctx.exception))
 
+    def test_h1_warehouse_allowed_schemas_catalogs_and_system_schemas(self):
+        allowed = frozenset({"orders", "customers"})
+        # New system schemas are blocked across warehouse dialects even without allowlists.
+        for dialect, sql in (
+            ("tsql", "SELECT * FROM master.dbo.orders"),
+            ("tsql", "SELECT * FROM msdb.dbo.orders"),
+            ("tsql", "SELECT * FROM tempdb.dbo.orders"),
+            ("oracle", "SELECT * FROM ctxsys.orders"),
+            ("databricks", "SELECT * FROM master.sales.orders"),
+        ):
+            with self.subTest(dialect=dialect, sql=sql):
+                self.assertFalse(
+                    is_read_only_select(sql, allowed_tables=allowed, dialect=dialect)
+                )
+
+        # allowed_schemas restricts two-part and three-part warehouse references.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT * FROM sales.orders",
+                allowed_tables=allowed,
+                allowed_schemas=frozenset({"sales"}),
+                dialect="snowflake",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM hr.orders",
+                allowed_tables=allowed,
+                allowed_schemas=frozenset({"sales"}),
+                dialect="snowflake",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM public.orders",
+                allowed_tables=allowed,
+                allowed_schemas=frozenset({"sales"}),
+                dialect="snowflake",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM sales.orders",
+                allowed_tables=allowed,
+                allowed_schemas=frozenset(),
+                dialect="databricks",
+            )
+        )
+
+        # allowed_catalogs restricts three-part warehouse references.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT * FROM prod.sales.orders",
+                allowed_tables=allowed,
+                allowed_catalogs=frozenset({"prod"}),
+                allowed_schemas=frozenset({"sales"}),
+                dialect="databricks",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM dev.sales.orders",
+                allowed_tables=allowed,
+                allowed_catalogs=frozenset({"prod"}),
+                allowed_schemas=frozenset({"sales"}),
+                dialect="databricks",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM prod.other.orders",
+                allowed_tables=allowed,
+                allowed_catalogs=frozenset({"prod"}),
+                allowed_schemas=frozenset({"sales"}),
+                dialect="databricks",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM prod.sales.orders",
+                allowed_tables=allowed,
+                allowed_catalogs=frozenset(),
+                dialect="databricks",
+            )
+        )
+
+    def test_h8_sqlite_progress_handler_timeout(self):
+        import tempfile
+        from pathlib import Path
+        from services.dataset_service import (
+            DatasetServiceError,
+            create_readonly_sqlite_engine,
+            execute_readonly_sqlite_query,
+        )
+        from services.demo_db import (
+            create_public_demo_engine,
+            execute_public_demo_query,
+        )
+
+        heavy_cte = (
+            "WITH RECURSIVE cnt(x) AS ("
+            "SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 50000000"
+            ") SELECT COUNT(*) AS total FROM cnt JOIN employees e ON 1 = 1"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "demo_timeout.db"
+            engine = create_public_demo_engine(db_path)
+            try:
+                with self.assertRaises(TimeoutError):
+                    execute_public_demo_query(
+                        engine,
+                        heavy_cte,
+                        timeout_seconds=0.05,
+                    )
+                # Ensure the progress handler is cleared on the pooled connection.
+                df = execute_public_demo_query(
+                    engine,
+                    "SELECT COUNT(*) AS n FROM employees",
+                    timeout_seconds=2.0,
+                )
+                self.assertEqual(int(df.iloc[0]["n"]), 12)
+            finally:
+                engine.dispose()
+
+            ds_engine = create_readonly_sqlite_engine(db_path)
+            try:
+                with self.assertRaises(DatasetServiceError) as ctx:
+                    execute_readonly_sqlite_query(
+                        ds_engine,
+                        heavy_cte,
+                        allowed_tables=frozenset({"employees"}),
+                        timeout_seconds=0.05,
+                    )
+                self.assertIn("timeout", str(ctx.exception).lower())
+                df_ds = execute_readonly_sqlite_query(
+                    ds_engine,
+                    "SELECT COUNT(*) AS n FROM employees",
+                    allowed_tables=frozenset({"employees"}),
+                    timeout_seconds=2.0,
+                )
+                self.assertEqual(int(df_ds.iloc[0]["n"]), 12)
+            finally:
+                ds_engine.dispose()
+
+    def test_h9_generate_sql_demo_with_schema_tables(self):
+        # Custom schema without employees/departments uses a table from schema_tables.
+        res = generate_sql_demo(
+            "Show me the latest records",
+            schema_tables=frozenset({"sales_orders", "customers"}),
+        )
+        self.assertIn("customers", res["sql"])
+        self.assertNotIn("employees", res["sql"])
+        self.assertTrue(
+            is_read_only_select(
+                res["sql"],
+                allowed_tables=frozenset({"sales_orders", "customers"}),
+                dialect="sqlite",
+            )
+        )
+
+        # Prefers a table mentioned in the question.
+        mentioned = generate_sql_demo(
+            "How many sales_orders are there?",
+            schema_tables=frozenset({"sales_orders", "customers"}),
+        )
+        self.assertIn("COUNT(*)", mentioned["sql"])
+        self.assertIn("sales_orders", mentioned["sql"])
+
+        # Schema with employees but without departments avoids joining departments.
+        no_dept = generate_sql_demo(
+            "Average salary by department",
+            schema_tables=frozenset({"employees"}),
+        )
+        self.assertNotIn("departments", no_dept["sql"])
+        self.assertTrue(
+            is_read_only_select(
+                no_dept["sql"],
+                allowed_tables=frozenset({"employees"}),
+            )
+        )
+
+        # Empty schema_tables fails safely.
+        with self.assertRaises(ValueError):
+            generate_sql_demo("Show rows", schema_tables=frozenset())
+
+        # Default (schema_tables=None) behavior is preserved.
+        default_res = generate_sql_demo("Average salary in each department")
+        self.assertIn("departments", default_res["sql"])
+        self.assertIn("employees", default_res["sql"])
+
 
 if __name__ == "__main__":
     unittest.main()
