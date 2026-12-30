@@ -94,7 +94,7 @@ CONNECTOR_CATALOG: list[dict[str, Any]] = [
             {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "placeholder": "app_db"},
             {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "readonly"},
             {"key": "password", "label": "Password", "type": "password", "required": True},
-            {"key": "sslmode", "label": "TLS Mode", "type": "select", "options": ["require", "preferred"], "default": "require"},
+            {"key": "sslmode", "label": "TLS Mode", "type": "select", "options": ["require", "prefer"], "default": "require"},
         ],
     },
     {
@@ -112,7 +112,7 @@ CONNECTOR_CATALOG: list[dict[str, Any]] = [
             {"key": "dbname", "label": "Database Name", "type": "text", "required": True, "placeholder": "reporting"},
             {"key": "db_user", "label": "Username", "type": "text", "required": True, "placeholder": "reader"},
             {"key": "password", "label": "Password", "type": "password", "required": True},
-            {"key": "sslmode", "label": "TLS Mode", "type": "select", "options": ["require", "preferred"], "default": "require"},
+            {"key": "sslmode", "label": "TLS Mode", "type": "select", "options": ["require", "prefer"], "default": "require"},
         ],
     },
     {
@@ -601,7 +601,7 @@ def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: st
         ssl_ctx = ssl.create_default_context()
         ssl_ctx.check_hostname = mode != "verify-ca"
         ssl_ctx.verify_mode = ssl.CERT_REQUIRED
-    elif mode != "preferred":
+    elif mode not in ("prefer", "preferred"):
         raise ConnectorError(f"Unsupported SSL mode: '{sslmode}'.")
     return pymysql.connect(
         host=clean_host,
@@ -635,7 +635,7 @@ def _mssql_connect(
     if mode in ("require", "verify-ca", "verify-full"):
         cafile = _default_cafile()
         validate_host = mode != "verify-ca"
-    elif mode != "preferred":
+    elif mode not in ("prefer", "preferred"):
         raise ConnectorError(f"Unsupported SSL mode: '{sslmode}'.")
     return pytds.connect(
         server=clean_host,
@@ -769,8 +769,17 @@ def _turso_query(db_url: str, auth_token: str, sql: str) -> tuple[list[str], lis
         headers={"Authorization": f"Bearer {auth_token}", "Content-Type": "application/json"},
         timeout=12,
     )
-    results = payload.get("results") or []
-    first = results[0] if results and isinstance(results[0], dict) else {}
+    raw_results = payload.get("results")
+    if raw_results is None:
+        results: list[Any] = []
+    elif isinstance(raw_results, list):
+        results = raw_results
+    else:
+        raise ConnectorError("Turso returned a malformed results payload.")
+    first_raw = results[0] if results else {}
+    if first_raw is not None and not isinstance(first_raw, dict):
+        raise ConnectorError("Turso returned a malformed result entry.")
+    first = first_raw if isinstance(first_raw, dict) else {}
     if first.get("type") == "error":
         raw_err = first.get("error")
         if isinstance(raw_err, dict):
@@ -780,10 +789,27 @@ def _turso_query(db_url: str, auth_token: str, sql: str) -> tuple[list[str], lis
         else:
             err_msg = "Turso query failed."
         raise ConnectorError(f"Turso query failed: {err_msg[:220]}")
-    res_item = ((first.get("response") or {}).get("result") or {})
-    cols = [str(c.get("name") or "") for c in res_item.get("cols", [])]
+    raw_response = first.get("response")
+    if raw_response is not None and not isinstance(raw_response, dict):
+        raise ConnectorError("Turso returned a malformed response payload.")
+    res_raw = (raw_response or {}).get("result")
+    if res_raw is not None and not isinstance(res_raw, dict):
+        raise ConnectorError("Turso returned a malformed result payload.")
+    res_item = res_raw or {}
+    raw_cols = res_item.get("cols")
+    if raw_cols is not None and not isinstance(raw_cols, list):
+        raise ConnectorError("Turso returned malformed columns metadata.")
+    cols = [
+        str(c.get("name") or "") if isinstance(c, dict) else str(c)
+        for c in (raw_cols or [])
+    ]
+    raw_rows = res_item.get("rows")
+    if raw_rows is not None and not isinstance(raw_rows, list):
+        raise ConnectorError("Turso returned malformed rows payload.")
     out_rows: list[dict[str, Any]] = []
-    for raw_r in res_item.get("rows", []):
+    for raw_r in (raw_rows or []):
+        if not isinstance(raw_r, (list, tuple)):
+            raise ConnectorError("Turso returned a malformed row entry.")
         row_dict: dict[str, Any] = {}
         for idx, col in enumerate(cols):
             cell = raw_r[idx] if idx < len(raw_r) else {}
@@ -805,11 +831,23 @@ def _cloudflare_d1_query(account_id: str, db_id: str, api_token: str, sql: str) 
         timeout=12,
     )
     if payload.get("success") is False or payload.get("errors"):
-        errors = payload.get("errors") or []
-        first_err = errors[0] if errors and isinstance(errors[0], dict) else {}
-        err_msg = str(first_err.get("message") or "Cloudflare D1 query failed.")
+        raw_errors = payload.get("errors")
+        if raw_errors is None:
+            err_msg = "Cloudflare D1 query failed."
+        elif isinstance(raw_errors, list) and raw_errors:
+            first_err = raw_errors[0]
+            if isinstance(first_err, dict):
+                err_msg = str(first_err.get("message") or "Cloudflare D1 query failed.")
+            elif first_err:
+                err_msg = str(first_err)
+            else:
+                err_msg = "Cloudflare D1 query failed."
+        else:
+            err_msg = str(raw_errors)
         raise ConnectorError(f"Cloudflare D1 query failed: {err_msg[:220]}")
     raw_results = payload.get("result")
+    if raw_results is not None and not isinstance(raw_results, list):
+        raise ConnectorError("Cloudflare D1 returned a malformed result payload.")
     first = (
         raw_results[0]
         if isinstance(raw_results, list) and raw_results and isinstance(raw_results[0], dict)
@@ -817,7 +855,10 @@ def _cloudflare_d1_query(account_id: str, db_id: str, api_token: str, sql: str) 
     )
     if first.get("success") is False:
         raise ConnectorError("Cloudflare D1 query did not succeed.")
-    rows = list(first.get("results") or [])
+    raw_rows = first.get("results")
+    if raw_rows is not None and not isinstance(raw_rows, list):
+        raise ConnectorError("Cloudflare D1 returned malformed rows payload.")
+    rows = list(raw_rows or [])
     cols = list(rows[0].keys()) if rows and isinstance(rows[0], dict) else []
     return cols, rows
 
@@ -841,17 +882,47 @@ def _databricks_query(host: str, http_path: str, token: str, catalog: str, schem
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         timeout=25,
     )
-    st_obj = payload.get("status") or {}
+    raw_status = payload.get("status")
+    if raw_status is not None and not isinstance(raw_status, dict):
+        raise ConnectorError("Databricks returned a malformed status payload.")
+    st_obj = raw_status or {}
     st_state = str(st_obj.get("state") or "").upper()
     if st_state in ("FAILED", "CANCELED", "CLOSED"):
-        err_msg = str(((st_obj.get("error") or {}).get("message")) or f"Databricks statement {st_state.lower()}.")
+        raw_err = st_obj.get("error")
+        if isinstance(raw_err, dict):
+            err_msg = str(raw_err.get("message") or f"Databricks statement {st_state.lower()}.")
+        elif raw_err:
+            err_msg = str(raw_err)
+        else:
+            err_msg = f"Databricks statement {st_state.lower()}."
         raise ConnectorError(err_msg[:220])
     if st_state in ("PENDING", "RUNNING"):
         raise ConnectorError(f"Databricks statement timed out in {st_state} state.")
-    manifest = payload.get("manifest") or {}
-    cols = [str(c.get("name") or "") for c in (manifest.get("schema") or {}).get("columns", [])]
-    data_array = (payload.get("result") or {}).get("data_array") or []
-    rows = [dict(zip(cols, r)) for r in data_array]
+    raw_manifest = payload.get("manifest")
+    if raw_manifest is not None and not isinstance(raw_manifest, dict):
+        raise ConnectorError("Databricks returned a malformed manifest payload.")
+    manifest = raw_manifest or {}
+    raw_schema = manifest.get("schema")
+    if raw_schema is not None and not isinstance(raw_schema, dict):
+        raise ConnectorError("Databricks returned a malformed schema payload.")
+    raw_columns = (raw_schema or {}).get("columns")
+    if raw_columns is not None and not isinstance(raw_columns, list):
+        raise ConnectorError("Databricks returned malformed columns metadata.")
+    cols = [
+        str(c.get("name") or "") if isinstance(c, dict) else str(c)
+        for c in (raw_columns or [])
+    ]
+    raw_result = payload.get("result")
+    if raw_result is not None and not isinstance(raw_result, dict):
+        raise ConnectorError("Databricks returned a malformed result payload.")
+    raw_data_array = (raw_result or {}).get("data_array")
+    if raw_data_array is not None and not isinstance(raw_data_array, list):
+        raise ConnectorError("Databricks returned malformed data_array payload.")
+    rows = []
+    for r in (raw_data_array or []):
+        if not isinstance(r, (list, tuple)):
+            raise ConnectorError("Databricks returned a malformed row entry.")
+        rows.append(dict(zip(cols, r)))
     return cols, rows
 
 
@@ -908,17 +979,41 @@ def _bigquery_query(project_id: str, sa_json_str: str, sql: str) -> tuple[list[s
         timeout=20,
     )
     if payload.get("errors"):
-        errors = payload.get("errors") or []
-        first_err = errors[0] if errors and isinstance(errors[0], dict) else {}
-        err_msg = str(first_err.get("message") or "BigQuery query failed.")
+        raw_errors = payload.get("errors")
+        if isinstance(raw_errors, list) and raw_errors:
+            first_err = raw_errors[0]
+            if isinstance(first_err, dict):
+                err_msg = str(first_err.get("message") or "BigQuery query failed.")
+            elif first_err:
+                err_msg = str(first_err)
+            else:
+                err_msg = "BigQuery query failed."
+        else:
+            err_msg = str(raw_errors)
         raise ConnectorError(f"BigQuery query failed: {err_msg[:220]}")
     if payload.get("jobComplete") is False:
         raise ConnectorError("BigQuery query did not complete before timeout.")
-    fields = (payload.get("schema") or {}).get("fields", [])
-    cols = [str(f.get("name") or "") for f in fields]
+    raw_schema = payload.get("schema")
+    if raw_schema is not None and not isinstance(raw_schema, dict):
+        raise ConnectorError("BigQuery returned a malformed schema payload.")
+    raw_fields = (raw_schema or {}).get("fields")
+    if raw_fields is not None and not isinstance(raw_fields, list):
+        raise ConnectorError("BigQuery returned malformed schema fields.")
+    cols = [
+        str(f.get("name") or "") if isinstance(f, dict) else str(f)
+        for f in (raw_fields or [])
+    ]
+    raw_rows = payload.get("rows")
+    if raw_rows is not None and not isinstance(raw_rows, list):
+        raise ConnectorError("BigQuery returned malformed rows payload.")
     out_rows: list[dict[str, Any]] = []
-    for r in payload.get("rows", []):
-        vals = [c.get("v") for c in r.get("f", [])]
+    for r in (raw_rows or []):
+        if not isinstance(r, dict):
+            raise ConnectorError("BigQuery returned a malformed row entry.")
+        raw_f = r.get("f")
+        if raw_f is not None and not isinstance(raw_f, list):
+            raise ConnectorError("BigQuery returned malformed row fields.")
+        vals = [c.get("v") if isinstance(c, dict) else c for c in (raw_f or [])]
         out_rows.append(dict(zip(cols, vals)))
     return cols, out_rows
 
@@ -1101,7 +1196,8 @@ def discover_connector_schema(
             tname = str(tr.get("name") or "")
             if not tname:
                 continue
-            _, col_rows = _turso_query(host, password, f'PRAGMA table_info("{tname.replace(chr(34), "")}")')
+            safe_tbl = tname.replace('"', '""')
+            _, col_rows = _turso_query(host, password, f'PRAGMA table_info("{safe_tbl}")')
             schema[tname] = [{"column": str(c.get("name") or ""), "type": str(c.get("type") or "TEXT")} for c in col_rows]
 
     elif provider == "cloudflare_d1":
@@ -1111,7 +1207,8 @@ def discover_connector_schema(
             tname = str(tr.get("name") or "")
             if not tname:
                 continue
-            _, col_rows = _cloudflare_d1_query(acct, dbname, password, f'PRAGMA table_info("{tname.replace(chr(34), "")}")')
+            safe_tbl = tname.replace('"', '""')
+            _, col_rows = _cloudflare_d1_query(acct, dbname, password, f'PRAGMA table_info("{safe_tbl}")')
             schema[tname] = [{"column": str(c.get("name") or ""), "type": str(c.get("type") or "TEXT")} for c in col_rows]
 
     elif provider == "databricks":

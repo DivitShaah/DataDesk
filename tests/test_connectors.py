@@ -1104,6 +1104,411 @@ class ConnectorsTests(unittest.TestCase):
             mock_post.assert_not_called()
             mock_get.assert_not_called()
 
+    def test_m14_dedupe_names_avoids_collisions(self) -> None:
+        from services.dataset_service import _dedupe_names
+
+        self.assertEqual(_dedupe_names(["a", "a_2", "A"]), ["a", "a_2", "a_3"])
+        self.assertEqual(_dedupe_names(["a_2", "a", "A", "a"]), ["a_2", "a", "a_3", "a_4"])
+        self.assertEqual(_dedupe_names(["x", "x", "x_2", "X"]), ["x", "x_2", "x_2_2", "x_3"])
+
+    def test_m15_sslmode_prefer_ssrf_unicode_error_and_engine_lock_release(self) -> None:
+        from cryptography.fernet import Fernet
+        from unittest.mock import MagicMock
+        from services.connection_service import (
+            ALLOWED_SSLMODES,
+            _ENGINE_CACHE,
+            _ENGINE_LOCK,
+            ConnectionServiceError,
+            get_tenant_engine,
+            validate_connection_inputs,
+        )
+        from services.security import SSRFValidationError, encrypt_secret, validate_remote_host_ssrf
+
+        self.assertIn("prefer", ALLOWED_SSLMODES)
+        self.assertNotIn("preferred", ALLOWED_SSLMODES)
+
+        with patch("services.connection_service.validate_remote_host_ssrf", return_value=["1.1.1.1"]):
+            ok = validate_connection_inputs(
+                name="PG Prefer",
+                provider="postgresql",
+                host="db.example.com",
+                port=5432,
+                dbname="app",
+                db_user="ro",
+                sslmode="prefer",
+            )
+            self.assertEqual(ok["sslmode"], "prefer")
+            with self.assertRaises(ConnectionServiceError):
+                validate_connection_inputs(
+                    name="PG Preferred",
+                    provider="postgresql",
+                    host="db.example.com",
+                    port=5432,
+                    dbname="app",
+                    db_user="ro",
+                    sslmode="preferred",
+                )
+
+        def _bad_resolver(*_a, **_kw):
+            raise UnicodeError("invalid idna label")
+
+        with self.assertRaises(SSRFValidationError):
+            validate_remote_host_ssrf("bad.example.com", resolver=_bad_resolver)
+
+        # Ensure _ENGINE_LOCK is NOT held while building the engine.
+        fernet_key = Fernet.generate_key().decode("ascii")
+        enc_pw = encrypt_secret("pw", encryption_key=fernet_key)
+        lock_acquired_inside: list[bool] = []
+        fake_engine = MagicMock()
+
+        def _fake_build(**_kw):
+            acquired = _ENGINE_LOCK.acquire(blocking=False)
+            lock_acquired_inside.append(acquired)
+            if acquired:
+                _ENGINE_LOCK.release()
+            return fake_engine
+
+        with patch("services.connection_service.build_customer_postgres_engine", side_effect=_fake_build):
+            try:
+                eng = get_tenant_engine(
+                    user_id="m15-u1",
+                    connection_id="m15-c1",
+                    host="db.example.com",
+                    port=5432,
+                    dbname="app",
+                    db_user="ro",
+                    encrypted_password=enc_pw,
+                    sslmode="require",
+                    encryption_key=fernet_key,
+                )
+                self.assertIs(eng, fake_engine)
+                self.assertEqual(lock_acquired_inside, [True])
+            finally:
+                with _ENGINE_LOCK:
+                    for k in [k for k in _ENGINE_CACHE if k[0] == "m15-u1" and k[1] == "m15-c1"]:
+                        _ENGINE_CACHE.pop(k, None)
+
+    def test_m15_refresh_audit_failure_empty_selected_tables_and_tenant_scoping(self) -> None:
+        from unittest.mock import MagicMock
+        from services.connection_service import (
+            format_schema_for_prompt,
+            get_owned_connection_engine,
+            refresh_connection_schema,
+        )
+
+        # format_schema_for_prompt must not auto-select tables when selected_tables=[].
+        schema = {"orders": [{"column": "id", "type": "int"}], "secrets": [{"column": "k", "type": "text"}]}
+        prompt_empty = format_schema_for_prompt(schema, selected_tables=[])
+        self.assertNotIn("orders", prompt_empty)
+        self.assertNotIn("secrets", prompt_empty)
+
+        # refresh_connection_schema preserves selected_tables=[] and doesn't overwrite last_status='ok' on audit failure.
+        row = {
+            "id": "conn-m15",
+            "user_id": "u-1",
+            "tenant_id": "t-1",
+            "name": "Conn M15",
+            "provider": "postgresql",
+            "host": "db.example.com",
+            "port": 5432,
+            "dbname": "app",
+            "db_user": "ro",
+            "sslmode": "require",
+            "encrypted_password": "enc",
+            "selected_tables": [],
+            "cached_schema": {},
+            "last_status": "untested",
+            "last_tested_at": None,
+        }
+        updates: list[dict] = []
+
+        class _FakeConnTbl:
+            def __init__(self) -> None:
+                self.op = ""
+                self.eq_calls: list[tuple[str, str]] = []
+
+            def select(self, *_a):
+                self.op = "select"
+                return self
+
+            def update(self, payload: dict):
+                self.op = "update"
+                updates.append(dict(payload))
+                return self
+
+            def eq(self, col: str, val: str):
+                self.eq_calls.append((col, val))
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self.op == "select":
+                    return type("Resp", (), {"data": [dict(row)]})()
+                merged = dict(row)
+                merged.update(updates[-1])
+                return type("Resp", (), {"data": [merged]})()
+
+        fake_tbl = _FakeConnTbl()
+        fake_svc = type("Svc", (), {"table": lambda _s, _n: fake_tbl})()
+
+        with patch("services.connection_service.get_tenant_engine", return_value=MagicMock()), \
+             patch("services.connection_service.discover_public_schema", return_value=schema), \
+             patch("services.connection_service.write_audit_log", side_effect=RuntimeError("audit down")):
+            summary = refresh_connection_schema(
+                user_id="u-1",
+                user_email="u@example.com",
+                connection_id="conn-m15",
+                tenant_id="t-1",
+                service_client_factory=lambda: fake_svc,
+            )
+        self.assertEqual(summary.last_status, "ok")
+        self.assertEqual(summary.selected_tables, [])
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]["last_status"], "ok")
+        self.assertEqual(updates[0]["selected_tables"], [])
+
+        # get_owned_connection_engine scopes by tenant_id when passed.
+        eng_tbl = _FakeConnTbl()
+        eng_svc = type("Svc", (), {"table": lambda _s, _n: eng_tbl})()
+        with patch("services.connection_service.get_tenant_engine", return_value=MagicMock()) as mock_gte:
+            get_owned_connection_engine(
+                user_id="u-1",
+                connection_id="conn-m15",
+                tenant_id="t-1",
+                service_client_factory=lambda: eng_svc,
+            )
+        self.assertIn(("tenant_id", "t-1"), eng_tbl.eq_calls)
+        self.assertEqual(mock_gte.call_args.kwargs["user_id"], "t-1")
+
+    def test_m16_malformed_json_shapes_and_turso_d1_pragma_escaping(self) -> None:
+        from services.connectors import (
+            ConnectorError,
+            _bigquery_query,
+            _cloudflare_d1_query,
+            _databricks_query,
+            _turso_query,
+            discover_connector_schema,
+        )
+
+        bad_dbx = [
+            {"status": "not-a-dict"},
+            {"manifest": "not-a-dict"},
+            {"manifest": {"schema": "not-a-dict"}},
+            {"manifest": {"schema": {"columns": "not-a-list"}}},
+            {"result": "not-a-dict"},
+            {"result": {"data_array": "not-a-list"}},
+            {"result": {"data_array": ["not-a-row-list"]}},
+        ]
+        for payload in bad_dbx:
+            with self.subTest(provider="databricks", payload=payload), \
+                 patch("services.connectors._pinned_http_post_json", return_value=payload):
+                with self.assertRaises(ConnectorError):
+                    _databricks_query("dbc.cloud.databricks.com", "/sql/1.0/warehouses/wh1", "tok", "dev", "def", "SELECT 1")
+
+        bad_turso = [
+            {"results": "not-a-list"},
+            {"results": ["not-a-dict"]},
+            {"results": [{"response": "not-a-dict"}]},
+            {"results": [{"response": {"result": "not-a-dict"}}]},
+            {"results": [{"response": {"result": {"cols": "not-a-list"}}}]},
+            {"results": [{"response": {"result": {"rows": "not-a-list"}}}]},
+            {"results": [{"response": {"result": {"rows": ["not-a-row"]}}}]},
+        ]
+        for payload in bad_turso:
+            with self.subTest(provider="turso", payload=payload), \
+                 patch("services.connectors._pinned_http_post_json", return_value=payload):
+                with self.assertRaises(ConnectorError):
+                    _turso_query("libsql://db.turso.io", "tok", "SELECT 1")
+
+        bad_d1 = [
+            {"errors": "boom"},
+            {"success": True, "result": "not-a-list"},
+            {"success": True, "result": [{"results": "not-a-list"}]},
+        ]
+        for payload in bad_d1:
+            with self.subTest(provider="cloudflare_d1", payload=payload), \
+                 patch("services.connectors._pinned_http_post_json", return_value=payload):
+                with self.assertRaises(ConnectorError):
+                    _cloudflare_d1_query("acct", "db", "tok", "SELECT 1")
+
+        bad_bq = [
+            {"errors": "boom"},
+            {"schema": "not-a-dict"},
+            {"schema": {"fields": "not-a-list"}},
+            {"rows": "not-a-list"},
+            {"rows": ["not-a-dict"]},
+            {"rows": [{"f": "not-a-list"}]},
+        ]
+        with patch("services.connectors._bigquery_access_token", return_value="ya29.tok"):
+            for payload in bad_bq:
+                with self.subTest(provider="bigquery", payload=payload), \
+                     patch("services.connectors._pinned_http_post_json", return_value=payload):
+                    with self.assertRaises(ConnectorError):
+                        _bigquery_query("proj", "{}", "SELECT 1")
+
+        # Turso & D1 escape '"' as '""' in PRAGMA table_info.
+        turso_sqls: list[str] = []
+
+        def _fake_turso(_h, _t, sql: str):
+            turso_sqls.append(sql)
+            if "sqlite_master" in sql:
+                return [], [{"name": 'a"b'}]
+            return [], [{"name": "id", "type": "INTEGER"}]
+
+        with patch("services.connectors._turso_query", side_effect=_fake_turso):
+            sch = discover_connector_schema(provider="turso", host="libsql://db.turso.io", password="tok")
+        self.assertIn('a"b', sch)
+        self.assertIn('PRAGMA table_info("a""b")', turso_sqls[1])
+
+        d1_sqls: list[str] = []
+
+        def _fake_d1(_a, _d, _t, sql: str):
+            d1_sqls.append(sql)
+            if "sqlite_master" in sql:
+                return [], [{"name": 'x"y'}]
+            return [], [{"name": "id", "type": "INTEGER"}]
+
+        with patch("services.connectors._cloudflare_d1_query", side_effect=_fake_d1):
+            sch_d1 = discover_connector_schema(
+                provider="cloudflare_d1",
+                dbname="db-id",
+                password="tok",
+                extra={"account_id": "acct-id"},
+            )
+        self.assertIn('x"y', sch_d1)
+        self.assertIn('PRAGMA table_info("x""y")', d1_sqls[1])
+
+    def test_m17_join_23505_uses_existing_role_and_onboarding_checks_is_active(self) -> None:
+        from services.tenant_service import complete_pending_tenant_onboarding, join_tenant_with_invite
+
+        tenant = {"id": "t-1", "name": "Acme", "slug": "acme", "is_active": True}
+        inv = {"id": "inv-1", "tenant_id": "t-1", "role_id": "r-invite", "invite_code": "CODE1", "used_by": None, "used_at": None}
+        invite_role = {"id": "r-invite", "name": "Viewer", "is_admin": False, "can_manage_sources": False, "can_query": True, "can_export": False}
+        actual_role = {"id": "r-actual", "name": "Company Admin", "is_admin": True, "can_manage_sources": True, "can_query": True, "can_export": True}
+
+        class _FakeJoinTable:
+            def __init__(self, name: str) -> None:
+                self.name = name
+                self.op = ""
+                self.eq_map: dict[str, object] = {}
+                self.mem_selects = 0
+
+            def select(self, *_a):
+                self.op = "select"
+                self.eq_map = {}
+                return self
+
+            def insert(self, _p):
+                self.op = "insert"
+                return self
+
+            def update(self, _p):
+                self.op = "update"
+                return self
+
+            def eq(self, col: str, val: object):
+                self.eq_map[col] = val
+                return self
+
+            def is_(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self.name == "tenant_memberships":
+                    if self.op == "insert":
+                        raise RuntimeError("23505 duplicate key")
+                    self.mem_selects += 1
+                    if self.mem_selects == 1:
+                        return type("Resp", (), {"data": []})()
+                    return type("Resp", (), {"data": [{"id": "m-1", "role_id": "r-actual", "is_active": True}]})()
+                if self.name == "tenant_roles":
+                    rid = self.eq_map.get("id")
+                    return type("Resp", (), {"data": [actual_role] if rid == "r-actual" else [invite_role]})()
+                if self.name == "tenant_invites":
+                    return type("Resp", (), {"data": [inv]})()
+                return type("Resp", (), {"data": []})()
+
+        tables = {n: _FakeJoinTable(n) for n in ("tenant_memberships", "tenant_roles", "tenant_invites")}
+        fake_client = type("Client", (), {"table": lambda _s, n: tables[n]})()
+
+        with patch("services.tenant_service.create_service_client", return_value=fake_client), \
+             patch("services.tenant_service._validate_invite_for_join", return_value=(tenant, inv, invite_role)):
+            ctx = join_tenant_with_invite(
+                user_id="u-1",
+                email="u@example.com",
+                company_slug="acme",
+                invite_code="CODE1",
+            )
+        self.assertEqual(ctx.role_id, "r-actual")
+        self.assertEqual(ctx.role_name, "Company Admin")
+        self.assertTrue(ctx.is_admin)
+
+        # complete_pending_tenant_onboarding returns recovery_required for disabled existing membership.
+        pending_row = {
+            "user_id": "u-1",
+            "mode": "join_company",
+            "company_slug": "acme",
+            "invite_code": "CODE1",
+            "claim_token": None,
+            "claim_expires_at": None,
+            "expires_at": None,
+        }
+        deleted_pending: list[bool] = []
+
+        class _FakeOnboardTable:
+            def __init__(self, name: str) -> None:
+                self.name = name
+                self.op = ""
+
+            def select(self, *_a):
+                self.op = "select"
+                return self
+
+            def update(self, _p):
+                self.op = "update"
+                return self
+
+            def delete(self):
+                self.op = "delete"
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def is_(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                if self.name == "pending_tenant_onboarding":
+                    if self.op == "delete":
+                        deleted_pending.append(True)
+                    return type("Resp", (), {"data": [dict(pending_row)]})()
+                if self.name == "tenant_memberships":
+                    return type("Resp", (), {"data": [{"id": "m-1", "is_active": False}]})()
+                return type("Resp", (), {"data": []})()
+
+        onb_tables = {n: _FakeOnboardTable(n) for n in ("pending_tenant_onboarding", "tenant_memberships")}
+        onb_client = type("Client", (), {"table": lambda _s, n: onb_tables[n]})()
+
+        with patch("services.tenant_service.create_service_client", return_value=onb_client), \
+             patch("services.tenant_service.get_tenant_by_slug", return_value=tenant):
+            res = complete_pending_tenant_onboarding(
+                user_id="u-1",
+                email="u@example.com",
+                email_verified=True,
+            )
+        self.assertEqual(res["status"], "recovery_required")
+        self.assertIn("disabled", res["reason"].lower())
+        self.assertTrue(deleted_pending)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -117,7 +117,7 @@ def validate_remote_host_ssrf(
     resolve_fn = resolver or socket.getaddrinfo
     try:
         addr_infos = resolve_fn(cleaned, None, proto=socket.IPPROTO_TCP)
-    except socket.gaierror as exc:
+    except (socket.gaierror, UnicodeError) as exc:
         raise SSRFValidationError(
             "Database hostname could not be resolved."
         ) from exc

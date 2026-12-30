@@ -34,7 +34,7 @@ from services.security import (
 from services.supabase_client import create_service_client
 
 ALLOWED_PROVIDERS = REMOTE_PROVIDERS
-ALLOWED_SSLMODES = frozenset({"require", "verify-ca", "verify-full", "preferred"})
+ALLOWED_SSLMODES = frozenset({"require", "verify-ca", "verify-full", "prefer"})
 MAX_TABLES_IN_PROMPT = 40
 MAX_COLUMNS_PER_TABLE_IN_PROMPT = 30
 _MONGO_ATLAS_HOST_RE = re.compile(
@@ -176,7 +176,7 @@ def validate_connection_inputs(
     cleaned_ssl = (sslmode or "require").strip().lower()
     if cleaned_ssl not in ALLOWED_SSLMODES:
         raise ConnectionServiceError(
-            "SSL mode must be one of: require, verify-ca, verify-full, preferred."
+            "SSL mode must be one of: require, verify-ca, verify-full, prefer."
         )
 
     return {
@@ -252,6 +252,7 @@ def get_tenant_engine(
     digest = hashlib.sha256(digest_source.encode("utf-8")).hexdigest()[:24]
     cache_key = (user_id, connection_id, digest)
 
+    stale_engines: list[Engine] = []
     with _ENGINE_LOCK:
         # Evict any older config versions for the same (user_id, connection_id).
         stale_keys = [
@@ -260,19 +261,46 @@ def get_tenant_engine(
             if key[0] == user_id and key[1] == connection_id and key != cache_key
         ]
         for stale in stale_keys:
-            old_engine = _ENGINE_CACHE.pop(stale)
-            old_engine.dispose()
+            stale_engines.append(_ENGINE_CACHE.pop(stale))
+        cached_engine = _ENGINE_CACHE.get(cache_key)
 
-        if cache_key not in _ENGINE_CACHE:
-            _ENGINE_CACHE[cache_key] = build_customer_postgres_engine(
-                host=host,
-                port=port,
-                dbname=dbname,
-                db_user=db_user,
-                password=plaintext_password,
-                sslmode=sslmode,
-            )
-        return _ENGINE_CACHE[cache_key]
+    for old_engine in stale_engines:
+        old_engine.dispose()
+    if cached_engine is not None:
+        return cached_engine
+
+    # Build engine (including DNS SSRF check) outside _ENGINE_LOCK.
+    new_engine = build_customer_postgres_engine(
+        host=host,
+        port=port,
+        dbname=dbname,
+        db_user=db_user,
+        password=plaintext_password,
+        sslmode=sslmode,
+    )
+    stale_after: list[Engine] = []
+    duplicate_engine: Engine | None = None
+    with _ENGINE_LOCK:
+        stale_keys = [
+            key
+            for key in _ENGINE_CACHE
+            if key[0] == user_id and key[1] == connection_id and key != cache_key
+        ]
+        for stale in stale_keys:
+            stale_after.append(_ENGINE_CACHE.pop(stale))
+        existing = _ENGINE_CACHE.get(cache_key)
+        if existing is not None:
+            result_engine = existing
+            duplicate_engine = new_engine
+        else:
+            _ENGINE_CACHE[cache_key] = new_engine
+            result_engine = new_engine
+
+    for old_engine in stale_after:
+        old_engine.dispose()
+    if duplicate_engine is not None:
+        duplicate_engine.dispose()
+    return result_engine
 
 
 def dispose_tenant_engines(user_id: str, connection_id: str | None = None) -> int:
@@ -399,7 +427,7 @@ def format_schema_for_prompt(
     """Format permitted tables and columns concisely for the LLM prompt."""
     tables = (
         [t for t in selected_tables if t in schema]
-        if selected_tables
+        if selected_tables is not None
         else list(schema.keys())
     )
     if provider and provider not in POSTGRES_WIRE_PROVIDERS:
@@ -691,10 +719,11 @@ def refresh_connection_schema(
                 sslmode=str(row.get("sslmode", "require")),
                 extra=extra,
             )
-        existing_selected = [
-            t for t in (row.get("selected_tables") or []) if t in schema_map
-        ]
-        selected = existing_selected or list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
+        raw_selected = row.get("selected_tables")
+        if raw_selected is None:
+            selected = list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]
+        else:
+            selected = [t for t in raw_selected if t in schema_map]
         now_iso = datetime.now(timezone.utc).isoformat()
         update_query = (
             client.table("user_connections")
@@ -711,17 +740,6 @@ def refresh_connection_schema(
         update_query = update_query.eq("tenant_id", tenant_id) if tenant_id else update_query.eq("user_id", user_id)
         updated = update_query.execute()
         updated_rows = getattr(updated, "data", None) or []
-        write_audit_log(
-            event_type="connection_tested",
-            email=user_email,
-            user_id=user_id,
-            tenant_id=tenant_id,
-            actor_role="user",
-            status="success",
-            detail=f"Refreshed schema for '{row['name']}' ({len(schema_map)} tables)",
-            service_client_factory=service_client_factory,
-        )
-        return _row_to_summary(updated_rows[0] if updated_rows else {**row, "cached_schema": schema_map, "selected_tables": selected, "last_status": "ok", "last_tested_at": now_iso})
     except Exception as exc:
         now_iso = datetime.now(timezone.utc).isoformat()
         err_query = (
@@ -745,32 +763,49 @@ def refresh_connection_schema(
             "Connection health check failed. Verify credentials and network reachability."
         ) from exc
 
+    # Audit outside try/except so an audit outage never overwrites last_status='ok'.
+    try:
+        write_audit_log(
+            event_type="connection_tested",
+            email=user_email,
+            user_id=user_id,
+            tenant_id=tenant_id,
+            actor_role="user",
+            status="success",
+            detail=f"Refreshed schema for '{row['name']}' ({len(schema_map)} tables)",
+            service_client_factory=service_client_factory,
+        )
+    except Exception as audit_exc:
+        logger.warning(
+            "Failed writing connection_tested audit log for %s: %s",
+            connection_id,
+            audit_exc.__class__.__name__,
+        )
+    return _row_to_summary(updated_rows[0] if updated_rows else {**row, "cached_schema": schema_map, "selected_tables": selected, "last_status": "ok", "last_tested_at": now_iso})
+
 
 def get_owned_connection_engine(
     *,
     user_id: str,
     connection_id: str,
+    tenant_id: str | None = None,
     encryption_key: str | None = None,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> tuple[ConnectionSummary, Engine]:
-    """Fetch a connection owned strictly by `user_id` and return its isolated Engine."""
+    """Fetch a connection owned strictly by `tenant_id` (or `user_id`) and return its isolated Engine."""
     client = service_client_factory()
-    response = (
-        client.table("user_connections")
-        .select("*")
-        .eq("id", connection_id)
-        .eq("user_id", user_id)
-        .limit(1)
-        .execute()
-    )
+    query = client.table("user_connections").select("*").eq("id", connection_id)
+    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    response = query.limit(1).execute()
     rows = getattr(response, "data", None) or []
     if not rows:
         raise ConnectionServiceError(
             "Database connection not found or access denied."
         )
     row = rows[0]
+    scope_owner = tenant_id or user_id
     engine = get_tenant_engine(
-        user_id=user_id,
+        user_id=scope_owner,
         connection_id=str(row["id"]),
         host=str(row["host"]),
         port=int(row["port"]),

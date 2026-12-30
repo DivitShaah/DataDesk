@@ -78,13 +78,21 @@ def _sanitize_identifier(name: str, fallback: str = "col") -> str:
 
 
 def _dedupe_names(names: list[str], fallback: str = "col") -> list[str]:
-    seen: dict[str, int] = {}
+    used: set[str] = set()
+    next_idx: dict[str, int] = {}
     out: list[str] = []
     for raw in names:
         base = _sanitize_identifier(str(raw), fallback=fallback)
-        count = seen.get(base, 0) + 1
-        seen[base] = count
-        out.append(base if count == 1 else f"{base}_{count}")
+        if base not in used:
+            candidate = base
+        else:
+            count = next_idx.get(base, 2)
+            while f"{base}_{count}" in used:
+                count += 1
+            candidate = f"{base}_{count}"
+            next_idx[base] = count + 1
+        used.add(candidate)
+        out.append(candidate)
     return out
 
 

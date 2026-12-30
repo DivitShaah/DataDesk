@@ -454,7 +454,16 @@ def join_tenant_with_invite(
             if verify_mem:
                 if not bool(verify_mem[0].get("is_active", True)):
                     raise TenantServiceError("Your membership in this company has been disabled.")
-                return _build_ctx(role)
+                mem_role_rows = (
+                    client.table("tenant_roles")
+                    .select("*")
+                    .eq("id", verify_mem[0]["role_id"])
+                    .limit(1)
+                    .execute()
+                    .data
+                    or []
+                )
+                return _build_ctx(mem_role_rows[0] if mem_role_rows else role)
             raise TenantServiceError("You are already a member of this company.") from exc
         # Keep invite bound to user_id so same user can safely retry without another worker's claim being reset.
         raise
@@ -1448,7 +1457,7 @@ def complete_pending_tenant_onboarding(
                 if target_tenant:
                     existing_member = (
                         client.table("tenant_memberships")
-                        .select("id")
+                        .select("id,is_active")
                         .eq("tenant_id", target_tenant["id"])
                         .eq("user_id", user_id)
                         .limit(1)
@@ -1458,6 +1467,11 @@ def complete_pending_tenant_onboarding(
                     )
                     if existing_member:
                         _delete_claimed_onboarding(client, str(user_id), claim_token)
+                        if not bool(existing_member[0].get("is_active", True)):
+                            return {
+                                "status": "recovery_required",
+                                "reason": "Your membership in this company has been disabled.",
+                            }
                         return {"status": "completed", "reason": ""}
                 ctx = join_tenant_with_invite(
                     user_id=str(user_id),
