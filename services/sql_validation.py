@@ -308,6 +308,7 @@ def parse_read_only_select(
     *,
     allowed_tables: frozenset[str] | set[str] | None = None,
     allowed_functions: frozenset[str] | set[str] | None = None,
+    allowed_schemas: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
     allow_placeholders: bool = False,
 ) -> exp.Expression:
@@ -423,14 +424,22 @@ def parse_read_only_select(
         )
         if not name:
             raise SQLValidationError("Only approved public tables may be queried.")
-        is_warehouse_dialect = sql_dialect not in ("postgres", "sqlite")
+        is_warehouse_dialect = sql_dialect in ("databricks", "bigquery")
+        schemas_allowlist = (
+            frozenset(s.strip().lower() for s in allowed_schemas if s and s.strip())
+            if allowed_schemas is not None
+            else None
+        )
         if catalog:
             full_three = f"{catalog}.{schema}.{name}" if schema else f"{catalog}.{name}"
-            if full_three in tables_allowlist or (
+            if full_three in tables_allowlist:
+                continue
+            if (
                 is_warehouse_dialect
                 and catalog.lower() not in _SYSTEM_SCHEMAS
                 and schema.lower() not in _SYSTEM_SCHEMAS
                 and name in tables_allowlist
+                and (schemas_allowlist is None or not schema or schema.lower() in schemas_allowlist)
             ):
                 continue
             raise SQLValidationError("Only approved public tables may be queried.")
@@ -441,7 +450,15 @@ def parse_read_only_select(
             if qualified in tables_allowlist:
                 continue
             if (
-                is_warehouse_dialect
+                schemas_allowlist is not None
+                and schema.lower() not in _SYSTEM_SCHEMAS
+                and schema.lower() in schemas_allowlist
+                and name in tables_allowlist
+            ):
+                continue
+            if (
+                schemas_allowlist is None
+                and is_warehouse_dialect
                 and schema.lower() not in _SYSTEM_SCHEMAS
                 and name in tables_allowlist
             ):

@@ -18,19 +18,17 @@ MAX_SUB_QUERIES = 4
 MAX_SQL_RETRIES = 2
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
-_MARATHI_MARKERS = (
-    "आहे",
-    "आहेत",
-    "किती",
-    "मध्ये",
-    "कोण",
-    "कोणत्या",
-    "दाखवा",
-    "सांगा",
-    "कर्मचारी",
-    "विभाग",
-    "पगार",
-    "यादी",
+_MARATHI_MARKERS = frozenset(
+    {
+        "आहे",
+        "आहेत",
+        "किती",
+        "मध्ये",
+        "कोणत्या",
+        "दाखवा",
+        "सांगा",
+        "यादी",
+    }
 )
 _HINGLISH_MARKERS = frozenset(
     {
@@ -100,9 +98,9 @@ def detect_language(question: str) -> str:
         return "en"
 
     if _DEVANAGARI_RE.search(text):
-        for marker in _MARATHI_MARKERS:
-            if marker in text:
-                return "mr"
+        dev_words = set(re.findall(r"[\u0900-\u097F]+", text))
+        if dev_words & _MARATHI_MARKERS:
+            return "mr"
         return "hi"
 
     words = set(re.findall(r"[a-z]+", text.lower()))
@@ -222,42 +220,64 @@ def _offline_aggregate_summary(stats: dict[str, Any], language: str) -> str:
             "The query returned 0 matching rows. Try broadening the filter or checking the selected tables.",
         )
 
+    non_id_aggs = {
+        k: v
+        for k, v in num_aggs.items()
+        if k.strip().lower() != "id" and not k.strip().lower().endswith("_id")
+    }
+    chosen_aggs = non_id_aggs or ({} if all(k.strip().lower() == "id" or k.strip().lower().endswith("_id") for k in num_aggs) else num_aggs)
+
     first_metric_text = ""
-    if num_aggs:
-        first_col, vals = next(iter(num_aggs.items()))
-        first_metric_text = (
-            f" For `{first_col}`, values range from {vals['min']} to {vals['max']} "
-            f"(average {vals['avg']})."
-        )
+    if chosen_aggs:
+        first_col, vals = next(iter(chosen_aggs.items()))
+        if rows == 1 or vals["min"] == vals["max"]:
+            first_metric_text = f" `{first_col}` is {vals['avg']}."
+        else:
+            first_metric_text = (
+                f" `{first_col}` spans {vals['min']} to {vals['max']} "
+                f"(average {vals['avg']})."
+            )
 
     if language == "hi":
         return (
             f"क्वेरी ने {len(cols)} कॉलम के साथ {rows} रिकॉर्ड लौटाए हैं।"
             + (
-                f" `{next(iter(num_aggs))}` का मान {next(iter(num_aggs.values()))['min']} से "
-                f"{next(iter(num_aggs.values()))['max']} (औसत {next(iter(num_aggs.values()))['avg']}) के बीच है।"
-                if num_aggs
-                else " परिणामों का सारांश केवल कुल सांख्यिकी पर आधारित है।"
+                f" `{next(iter(chosen_aggs))}` का मान {next(iter(chosen_aggs.values()))['avg']} है।"
+                if chosen_aggs and (rows == 1 or next(iter(chosen_aggs.values()))["min"] == next(iter(chosen_aggs.values()))["max"])
+                else (
+                    f" `{next(iter(chosen_aggs))}` का मान {next(iter(chosen_aggs.values()))['min']} से "
+                    f"{next(iter(chosen_aggs.values()))['max']} (औसत {next(iter(chosen_aggs.values()))['avg']}) के बीच है।"
+                    if chosen_aggs
+                    else " परिणाम तालिका में पूरा विवरण देखें।"
+                )
             )
         )
     if language == "mr":
         return (
             f"क्वेरीने {len(cols)} कॉलमसह {rows} नोंदी परत केल्या आहेत."
             + (
-                f" `{next(iter(num_aggs))}` चे मूल्य {next(iter(num_aggs.values()))['min']} ते "
-                f"{next(iter(num_aggs.values()))['max']} (सरासरी {next(iter(num_aggs.values()))['avg']}) दरम्यान आहे."
-                if num_aggs
-                else " हा सारांश केवळ एकत्रित आकडेवारीवर आधारित आहे."
+                f" `{next(iter(chosen_aggs))}` चे मूल्य {next(iter(chosen_aggs.values()))['avg']} आहे."
+                if chosen_aggs and (rows == 1 or next(iter(chosen_aggs.values()))["min"] == next(iter(chosen_aggs.values()))["max"])
+                else (
+                    f" `{next(iter(chosen_aggs))}` चे मूल्य {next(iter(chosen_aggs.values()))['min']} ते "
+                    f"{next(iter(chosen_aggs.values()))['max']} (सरासरी {next(iter(chosen_aggs.values()))['avg']}) दरम्यान आहे."
+                    if chosen_aggs
+                    else " संपूर्ण तपशील खालील तक्त्यात पहा."
+                )
             )
         )
     if language == "hinglish":
         return (
-            f"Query ne {len(cols)} columns ke saath {rows} rows return kiye hain."
+            f"Query ne {len(cols)} columns ke saath {rows} row{'s' if rows != 1 else ''} return kiye hain."
             + (
-                f" `{next(iter(num_aggs))}` ki value {next(iter(num_aggs.values()))['min']} se "
-                f"{next(iter(num_aggs.values()))['max']} (average {next(iter(num_aggs.values()))['avg']}) tak hai."
-                if num_aggs
-                else " Yeh summary sirf aggregate statistics par based hai."
+                f" `{next(iter(chosen_aggs))}` ki value {next(iter(chosen_aggs.values()))['avg']} hai."
+                if chosen_aggs and (rows == 1 or next(iter(chosen_aggs.values()))["min"] == next(iter(chosen_aggs.values()))["max"])
+                else (
+                    f" `{next(iter(chosen_aggs))}` ki value {next(iter(chosen_aggs.values()))['min']} se "
+                    f"{next(iter(chosen_aggs.values()))['max']} (average {next(iter(chosen_aggs.values()))['avg']}) tak hai."
+                    if chosen_aggs
+                    else " Neeche table mein details dekhein."
+                )
             )
         )
 

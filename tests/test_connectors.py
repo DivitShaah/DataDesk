@@ -172,9 +172,12 @@ class ConnectorsTests(unittest.TestCase):
 
         fake_pymysql = MagicMock()
         fake_pymysql.cursors.Cursor = object
+        fake_sock = MagicMock()
         with patch.dict(sys.modules, {"pymysql": fake_pymysql}), \
-             patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]):
+             patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]), \
+             patch("services.connectors.socket.create_connection", return_value=fake_sock) as mock_conn:
             _mysql_connect("mysql.example.com", 3306, "app", "ro", "pw", "verify-full")
+            mock_conn.assert_called_with(("93.184.216.34", 3306), timeout=8)
             kw = fake_pymysql.connect.call_args.kwargs
             self.assertEqual(kw["host"], "mysql.example.com")
             self.assertIsInstance(kw["ssl"], ssl.SSLContext)
@@ -193,8 +196,10 @@ class ConnectorsTests(unittest.TestCase):
         fake_pytds = MagicMock()
         with patch.dict(sys.modules, {"pytds": fake_pytds}), \
              patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]), \
+             patch("services.connectors.socket.create_connection", return_value=fake_sock) as mock_tds_conn, \
              patch("services.connectors._default_cafile", return_value="/etc/ssl/certs/ca.pem"):
             _mssql_connect("sql.example.com", 1433, "dw", "ro", "pw", "require")
+            mock_tds_conn.assert_called_with(("93.184.216.34", 1433), timeout=10)
             mkw = fake_pytds.connect.call_args.kwargs
             self.assertEqual(mkw["server"], "sql.example.com")
             self.assertEqual(mkw["cafile"], "/etc/ssl/certs/ca.pem")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime
 import decimal
@@ -17,6 +18,16 @@ import pandas as pd
 from dotenv import load_dotenv
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+
+
+async def _run_in_pool(fn, *args, **kwargs):
+    """Run blocking I/O in Starlette's threadpool when an asyncio loop is active."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return fn(*args, **kwargs)
+    return await run_in_threadpool(fn, *args, **kwargs)
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
@@ -43,6 +54,7 @@ from services.auth_service import (
     record_query_log,
     request_password_reset,
     sign_up,
+    update_user_password,
     verify_session,
     write_audit_log,
 )
@@ -439,6 +451,10 @@ async def page_login(request: Request) -> HTMLResponse:
     return _render_html_page(request, "login.html")
 
 
+async def page_reset_password(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "reset_password.html")
+
+
 async def page_workspace(request: Request) -> HTMLResponse:
     return _render_html_page(request, "workspace.html")
 
@@ -648,14 +664,18 @@ async def api_demo_query(request: Request) -> JSONResponse:
     from services.ai_gateway import reset_ai_request_context, set_ai_request_context
     from services.billing_service import BillingBlockedError
 
-    ai_token = set_ai_request_context(workspace_scope="public_demo")
+    def _run_demo() -> dict[str, Any]:
+        ai_token = set_ai_request_context(workspace_scope="public_demo")
+        try:
+            outcome = process_demo_question(question, _get_demo_engine)
+        finally:
+            reset_ai_request_context(ai_token)
+        return _serialize_outcome(outcome, row_cap=DEMO_MAX_ROWS)
+
     try:
-        outcome = process_demo_question(question, _get_demo_engine)
+        serialized = await _run_in_pool(_run_demo)
     except BillingBlockedError as exc:
         return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=exc.status_code)
-    finally:
-        reset_ai_request_context(ai_token)
-    serialized = _serialize_outcome(outcome, row_cap=DEMO_MAX_ROWS)
 
     bg_task = None
     if serialized["status"] not in ("empty", "clarify") and is_supabase_admin_configured():
@@ -796,7 +816,7 @@ async def api_auth_login(request: Request) -> JSONResponse:
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     requested_company = str(body.get("company_slug") or "").strip() or None
-    try:
+    def _sync_login() -> tuple[AuthenticatedUser, dict[str, Any], TenantContext | None]:
         user = login(str(body.get("email") or ""), str(body.get("password") or ""))
         onboarding_res = complete_pending_tenant_onboarding(
             user_id=user.user_id,
@@ -804,6 +824,10 @@ async def api_auth_login(request: Request) -> JSONResponse:
             email_verified=user.email_verified,
         )
         tenant_ctx = resolve_user_tenant_context(user.user_id, requested_company_slug=requested_company)
+        return user, onboarding_res, tenant_ctx
+
+    try:
+        user, onboarding_res, tenant_ctx = await _run_in_pool(_sync_login)
         out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
         if onboarding_res.get("status") == "recovery_required":
             out["onboarding_recovery_required"] = True
@@ -837,8 +861,12 @@ async def api_auth_reset(request: Request) -> JSONResponse:
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     try:
-        reset_redirect = _public_base_url(request) + "/login"
-        request_password_reset(str(body.get("email") or ""), redirect_to=reset_redirect)
+        reset_redirect = _public_base_url(request) + "/reset-password"
+        await _run_in_pool(
+            request_password_reset,
+            str(body.get("email") or ""),
+            redirect_to=reset_redirect,
+        )
         return JSONResponse(
             {"message": "If an account exists for that email, a password reset link was sent."}
         )
@@ -846,8 +874,44 @@ async def api_auth_reset(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
-async def api_auth_me(request: Request) -> JSONResponse:
+async def api_auth_update_password(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="update_password")
+    if limited is not None:
+        return limited
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    new_pw = str(body.get("new_password") or "")
+    confirm_pw = str(body.get("confirm_password") or "")
+    if confirm_pw and new_pw != confirm_pw:
+        return JSONResponse({"error": "Passwords do not match."}, status_code=400)
+
+    access_token, refresh_token = _extract_bearer_tokens(request)
+    if not access_token:
+        access_token = str(body.get("recovery_access_token") or "").strip()
+        refresh_token = str(body.get("recovery_refresh_token") or "").strip()
+    if not access_token:
+        return JSONResponse({"error": "Valid reset link or active session required."}, status_code=401)
     try:
+        user = await _run_in_pool(
+            update_user_password,
+            access_token,
+            new_pw,
+            refresh_token=refresh_token,
+        )
+        tenant_ctx = await _run_in_pool(resolve_user_tenant_context, user.user_id)
+        return _set_session_cookies(
+            JSONResponse({"status": "ok", "message": "Password updated."}),
+            user,
+            request,
+            company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
+        )
+    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_me(request: Request) -> JSONResponse:
+    def _sync_me() -> tuple[AuthenticatedUser, dict[str, Any], TenantContext | None]:
         user = _require_verified_user(request)
         onboarding_res = complete_pending_tenant_onboarding(
             user_id=user.user_id,
@@ -855,6 +919,10 @@ async def api_auth_me(request: Request) -> JSONResponse:
             email_verified=user.email_verified,
         )
         tenant_ctx = _resolve_tenant_ctx(user, request)
+        return user, onboarding_res, tenant_ctx
+
+    try:
+        user, onboarding_res, tenant_ctx = await _run_in_pool(_sync_me)
         out: dict[str, Any] = {"user": _user_payload(user, tenant_ctx)}
         if onboarding_res.get("status") == "recovery_required":
             out["onboarding_recovery_required"] = True
@@ -2071,80 +2139,83 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
     limited = _rate_limit_response(_QUERY_RATE_LIMITER, request, scope="dash_refresh")
     if limited is not None:
         return limited
-    try:
-        user = _require_verified_user(request)
-        tenant_ctx = _resolve_tenant_ctx(user, request)
-    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
-        return JSONResponse({"error": str(exc)}, status_code=401)
-    if tenant_ctx is not None and not tenant_ctx.can_query:
-        return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
-    tenant_id = tenant_ctx.tenant_id if tenant_ctx else None
-    try:
-        widget = get_dashboard_widget(
-            user_id=user.user_id,
-            tenant_id=tenant_id,
-            widget_id=request.path_params["widget_id"],
-        )
-    except DashboardServiceError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=404)
-
-    source_type = widget["source_type"]
-    source_id = widget["source_id"]
-    raw_sql = widget["saved_sql"]
-
-    if source_type == "connection":
+    def _sync_refresh() -> JSONResponse:
         try:
-            summary, engine, secret, extra = get_owned_connection_context(
+            user = _require_verified_user(request)
+            tenant_ctx = _resolve_tenant_ctx(user, request)
+        except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
+        if tenant_ctx is not None and not tenant_ctx.can_query:
+            return JSONResponse({"error": "No access. Contact your admin."}, status_code=403)
+        tenant_id = tenant_ctx.tenant_id if tenant_ctx else None
+        try:
+            widget = get_dashboard_widget(
                 user_id=user.user_id,
-                connection_id=source_id,
                 tenant_id=tenant_id,
+                widget_id=request.path_params["widget_id"],
             )
-        except ConnectionServiceError as exc:
+        except DashboardServiceError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
-        base_permitted = summary.selected_tables or list(summary.cached_schema.keys())
-        has_access, permitted = filter_tables_for_role(
-            tenant_ctx,
-            source_type="connection",
-            source_id=summary.id,
-            source_tables=base_permitted,
-        )
-        if not has_access or not permitted:
-            return JSONResponse({"error": "Access denied for your role on this data source."}, status_code=403)
+
+        source_type = widget["source_type"]
+        source_id = widget["source_id"]
+        raw_sql = widget["saved_sql"]
+
+        if source_type == "connection":
+            try:
+                summary, engine, secret, extra = get_owned_connection_context(
+                    user_id=user.user_id,
+                    connection_id=source_id,
+                    tenant_id=tenant_id,
+                )
+            except ConnectionServiceError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=404)
+            base_permitted = summary.selected_tables or list(summary.cached_schema.keys())
+            has_access, permitted = filter_tables_for_role(
+                tenant_ctx,
+                source_type="connection",
+                source_id=summary.id,
+                source_tables=base_permitted,
+            )
+            if not has_access or not permitted:
+                return JSONResponse({"error": "Access denied for your role on this data source."}, status_code=403)
+            try:
+                payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
+            except (SQLValidationError, ConnectorError) as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            except Exception as exc:
+                logger.warning("Dashboard widget refresh failed (%s): %s", summary.provider, exc.__class__.__name__)
+                return JSONResponse({"error": "Widget query failed."}, status_code=400)
+            return JSONResponse(payload)
+
+        owner_key = tenant_id if tenant_id else user.user_id
         try:
-            payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
-        except (SQLValidationError, ConnectorError) as exc:
+            _ef, _sp, base_tables = get_owned_dataset_context(owner_key, source_id)
+        except DatasetServiceError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        has_access, role_tables = filter_tables_for_role(
+            tenant_ctx,
+            source_type="dataset",
+            source_id=source_id,
+            source_tables=sorted(base_tables),
+        )
+        if not has_access or not role_tables:
+            return JSONResponse({"error": "Access denied for your role on this dataset."}, status_code=403)
+        engine_factory, _sp2, _allowed = get_owned_dataset_context(
+            owner_key,
+            source_id,
+            allowed_tables_filter=set(role_tables),
+        )
+        try:
+            payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
+        except SQLValidationError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
-            logger.warning("Dashboard widget refresh failed (%s): %s", summary.provider, exc.__class__.__name__)
+            logger.warning("Dashboard dataset widget refresh failed: %s", exc.__class__.__name__)
             return JSONResponse({"error": "Widget query failed."}, status_code=400)
         return JSONResponse(payload)
 
-    owner_key = tenant_id if tenant_id else user.user_id
-    try:
-        _ef, _sp, base_tables = get_owned_dataset_context(owner_key, source_id)
-    except DatasetServiceError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=404)
-    has_access, role_tables = filter_tables_for_role(
-        tenant_ctx,
-        source_type="dataset",
-        source_id=source_id,
-        source_tables=sorted(base_tables),
-    )
-    if not has_access or not role_tables:
-        return JSONResponse({"error": "Access denied for your role on this dataset."}, status_code=403)
-    engine_factory, _sp2, _allowed = get_owned_dataset_context(
-        owner_key,
-        source_id,
-        allowed_tables_filter=set(role_tables),
-    )
-    try:
-        payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
-    except SQLValidationError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    except Exception as exc:
-        logger.warning("Dashboard dataset widget refresh failed: %s", exc.__class__.__name__)
-        return JSONResponse({"error": "Widget query failed."}, status_code=400)
-    return JSONResponse(payload)
+    return await _run_in_pool(_sync_refresh)
 
 
 def _require_tenant_admin(request: Request) -> tuple[AuthenticatedUser, TenantContext]:
@@ -2804,6 +2875,7 @@ async def api_admin_user_role(request: Request) -> JSONResponse:
 routes = [
     Route("/", page_landing, methods=["GET"]),
     Route("/login", page_login, methods=["GET"]),
+    Route("/reset-password", page_reset_password, methods=["GET"]),
     Route("/workspace", page_workspace, methods=["GET"]),
     Route("/app", page_app, methods=["GET"]),
     Route("/privacy", page_privacy, methods=["GET"]),
@@ -2818,6 +2890,7 @@ routes = [
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/auth/reset-password", api_auth_reset, methods=["POST"]),
+    Route("/api/auth/update-password", api_auth_update_password, methods=["POST"]),
     Route("/api/auth/me", api_auth_me, methods=["GET"]),
     Route("/api/auth/session", api_auth_session, methods=["POST"]),
     Route("/api/auth/oauth/exchange", api_auth_oauth_exchange, methods=["POST"]),

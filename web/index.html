@@ -964,29 +964,9 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   modalEl.addEventListener("click", function(e){ if(e.target === modalEl) closeModal(); });
   document.addEventListener("keydown", function(e){ if(e.key === "Escape") closeModal(); });
 
-  if(window.location.hash && window.location.hash.indexOf("access_token=") !== -1){
-    var hp = new URLSearchParams(window.location.hash.slice(1));
-    var ht = hp.get("access_token");
-    var hr = hp.get("refresh_token") || "";
-    if(ht){
-      history.replaceState(null, "", window.location.pathname + window.location.search);
-      fetch("/api/auth/session", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
-        body: JSON.stringify({access_token: ht, refresh_token: hr})
-      }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
-        if(d && d.user){
-          saveUserHint(d.user);
-          window.location.replace("/workspace");
-        } else {
-          bootLandingPage();
-        }
-      }).catch(function(){
-        bootLandingPage();
-      });
-      return;
-    }
+  // S2: Strip any fragment access_token without auto-logging in so crafted links cannot swap sessions.
+  if(window.location.hash && /(?:^#|&)(?:access_token|refresh_token)=/i.test(window.location.hash)){
+    history.replaceState(null, "", window.location.pathname + window.location.search);
   }
   function bootLandingPage(){
   // Animated How It Works showcase controller

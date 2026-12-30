@@ -838,6 +838,20 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 <button type="button" id="ai-agent-save-btn" class="btn btn-ghost btn-sm">Save Verification Settings</button>
                 <div id="ai-agent-fb" style="margin-top:8px"></div>
               </div>
+              <div style="border-top:1px solid var(--border-soft);padding-top:14px;margin-top:14px">
+                <div class="row-between" style="margin-bottom:8px">
+                  <strong style="font-size:13.5px">Account Security</strong>
+                  <span class="muted" style="font-size:11.5px">Change password</span>
+                </div>
+                <form id="ws-change-pw-form" style="display:flex;flex-direction:column;gap:8px">
+                  <input type="password" id="ws-new-pw" minlength="8" autocomplete="new-password" placeholder="New password (min 8 characters)" required>
+                  <input type="password" id="ws-confirm-pw" minlength="8" autocomplete="new-password" placeholder="Confirm new password" required>
+                  <div style="display:flex;align-items:center;gap:10px">
+                    <button type="submit" id="ws-change-pw-btn" class="btn btn-ghost btn-sm">Update Password</button>
+                  </div>
+                </form>
+                <div id="ws-change-pw-fb" style="margin-top:8px"></div>
+              </div>
             </div>
           </div>
           </div>
@@ -3590,7 +3604,31 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     if(r.ok){
       fb.innerHTML = '<div class="ok-box">Billing settings updated.</div>';
       loadTenantAiKeyPanel();
-      loadAiStatusLine();
+      var wsChangePwForm = document.getElementById("ws-change-pw-form");
+  if(wsChangePwForm){
+    wsChangePwForm.addEventListener("submit", async function(e){
+      e.preventDefault();
+      var p1 = document.getElementById("ws-new-pw").value;
+      var p2 = document.getElementById("ws-confirm-pw").value;
+      var fb = document.getElementById("ws-change-pw-fb");
+      var btn = document.getElementById("ws-change-pw-btn");
+      if(p1.length < 8){ fb.innerHTML = '<div class="error-box">Password must be at least 8 characters.</div>'; return; }
+      if(p1 !== p2){ fb.innerHTML = '<div class="error-box">Passwords do not match.</div>'; return; }
+      btn.disabled = true; btn.textContent = "Updating...";
+      try{
+        var r = await api("/api/auth/update-password", {method:"POST", body: JSON.stringify({new_password: p1, confirm_password: p2})});
+        if(r.ok){
+          wsChangePwForm.reset();
+          fb.innerHTML = '<div class="ok-box">Password updated. Other sessions signed out.</div>';
+        } else {
+          fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update password.")+'</div>';
+        }
+      } finally {
+        btn.disabled = false; btn.textContent = "Update Password";
+      }
+    });
+  }
+  loadAiStatusLine();
     } else {
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update billing settings.")+'</div>';
     }
@@ -3718,7 +3756,31 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         : 'Validated and encrypted ('+esc(r.data.masked_key || "")+'). Your personal API key is now active.';
       fb.innerHTML = '<div class="ok-box">'+saveMsg+'</div>';
       loadTenantAiKeyPanel();
-      loadAiStatusLine();
+      var wsChangePwForm = document.getElementById("ws-change-pw-form");
+  if(wsChangePwForm){
+    wsChangePwForm.addEventListener("submit", async function(e){
+      e.preventDefault();
+      var p1 = document.getElementById("ws-new-pw").value;
+      var p2 = document.getElementById("ws-confirm-pw").value;
+      var fb = document.getElementById("ws-change-pw-fb");
+      var btn = document.getElementById("ws-change-pw-btn");
+      if(p1.length < 8){ fb.innerHTML = '<div class="error-box">Password must be at least 8 characters.</div>'; return; }
+      if(p1 !== p2){ fb.innerHTML = '<div class="error-box">Passwords do not match.</div>'; return; }
+      btn.disabled = true; btn.textContent = "Updating...";
+      try{
+        var r = await api("/api/auth/update-password", {method:"POST", body: JSON.stringify({new_password: p1, confirm_password: p2})});
+        if(r.ok){
+          wsChangePwForm.reset();
+          fb.innerHTML = '<div class="ok-box">Password updated. Other sessions signed out.</div>';
+        } else {
+          fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update password.")+'</div>';
+        }
+      } finally {
+        btn.disabled = false; btn.textContent = "Update Password";
+      }
+    });
+  }
+  loadAiStatusLine();
     } else {
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not validate API key.")+'</div>';
     }
@@ -3733,11 +3795,59 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         : "API key revoked. Reverted to platform default.";
       fb.innerHTML = '<div class="ok-box">'+revokeMsg+'</div>';
       loadTenantAiKeyPanel();
-      loadAiStatusLine();
+      var wsChangePwForm = document.getElementById("ws-change-pw-form");
+  if(wsChangePwForm){
+    wsChangePwForm.addEventListener("submit", async function(e){
+      e.preventDefault();
+      var p1 = document.getElementById("ws-new-pw").value;
+      var p2 = document.getElementById("ws-confirm-pw").value;
+      var fb = document.getElementById("ws-change-pw-fb");
+      var btn = document.getElementById("ws-change-pw-btn");
+      if(p1.length < 8){ fb.innerHTML = '<div class="error-box">Password must be at least 8 characters.</div>'; return; }
+      if(p1 !== p2){ fb.innerHTML = '<div class="error-box">Passwords do not match.</div>'; return; }
+      btn.disabled = true; btn.textContent = "Updating...";
+      try{
+        var r = await api("/api/auth/update-password", {method:"POST", body: JSON.stringify({new_password: p1, confirm_password: p2})});
+        if(r.ok){
+          wsChangePwForm.reset();
+          fb.innerHTML = '<div class="ok-box">Password updated. Other sessions signed out.</div>';
+        } else {
+          fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update password.")+'</div>';
+        }
+      } finally {
+        btn.disabled = false; btn.textContent = "Update Password";
+      }
+    });
+  }
+  loadAiStatusLine();
     } else {
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not revoke API key.")+'</div>';
     }
   });
+  var wsChangePwForm = document.getElementById("ws-change-pw-form");
+  if(wsChangePwForm){
+    wsChangePwForm.addEventListener("submit", async function(e){
+      e.preventDefault();
+      var p1 = document.getElementById("ws-new-pw").value;
+      var p2 = document.getElementById("ws-confirm-pw").value;
+      var fb = document.getElementById("ws-change-pw-fb");
+      var btn = document.getElementById("ws-change-pw-btn");
+      if(p1.length < 8){ fb.innerHTML = '<div class="error-box">Password must be at least 8 characters.</div>'; return; }
+      if(p1 !== p2){ fb.innerHTML = '<div class="error-box">Passwords do not match.</div>'; return; }
+      btn.disabled = true; btn.textContent = "Updating...";
+      try{
+        var r = await api("/api/auth/update-password", {method:"POST", body: JSON.stringify({new_password: p1, confirm_password: p2})});
+        if(r.ok){
+          wsChangePwForm.reset();
+          fb.innerHTML = '<div class="ok-box">Password updated. Other sessions signed out.</div>';
+        } else {
+          fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update password.")+'</div>';
+        }
+      } finally {
+        btn.disabled = false; btn.textContent = "Update Password";
+      }
+    });
+  }
   loadAiStatusLine();
 
   function _setRbacSubtab(tab){

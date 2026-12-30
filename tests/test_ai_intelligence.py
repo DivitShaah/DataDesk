@@ -199,6 +199,17 @@ class AIIntelligenceTests(unittest.TestCase):
             self.assertEqual(res["status"], "blocked")
             gen_mock.assert_not_called()
 
+    def test_f3_hindi_vibhag_not_misdetected_as_marathi_and_f4_skips_id_column(self):
+        from services.ai_intelligence import detect_language, summarize_aggregates
+
+        self.assertEqual(detect_language("कौन से विभाग में सबसे ज्यादा औसत वेतन है?"), "hi")
+        self.assertEqual(detect_language("कर्मचारी यादी दाखवा"), "mr")
+
+        df = pd.DataFrame({"id": [1, 2, 3], "salary": [100000, 120000, 140000]})
+        summary = summarize_aggregates("Top salaries", df, language="en")
+        self.assertNotIn("`id`", summary)
+        self.assertIn("`salary`", summary)
+
 
 if __name__ == "__main__":
     unittest.main()

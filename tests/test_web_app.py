@@ -346,7 +346,7 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             self.assertIn("If an account exists", json.loads(res.body.decode("utf-8"))["message"])
             mock_reset.assert_called_once()
-            self.assertTrue(mock_reset.call_args.kwargs["redirect_to"].endswith("/login"))
+            self.assertTrue(mock_reset.call_args.kwargs["redirect_to"].endswith("/reset-password"))
 
         # Cookie-authenticated POST without Origin/Referer and without X-Requested-With is blocked by CSRF
         req_no_csrf = _make_request(
@@ -1754,6 +1754,82 @@ class WebAppTests(unittest.TestCase):
         self.assertIn('datadesk_theme', html)
         self.assertIn('id="cust-dash-tab-btn"', html)
         self.assertIn('run-sql-btn', html)
+
+    def test_batch1_password_reset_s2_hash_guard_and_s3_s4_hardening(self):
+        # F1: /reset-password route & /api/auth/update-password endpoint
+        rp_page = _run(web_app.page_reset_password(_make_request("GET", "/reset-password")))
+        self.assertEqual(rp_page.status_code, 200)
+        self.assertIn("Set a new password", rp_page.body.decode("utf-8"))
+
+        fake_user = AuthenticatedUser(
+            user_id="u-1",
+            email="u1@example.com",
+            role="user",
+            full_name="User One",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-1",
+            refresh_token="ref-1",
+        )
+        with (
+            patch("web_app.update_user_password", return_value=fake_user) as upd_mock,
+            patch("web_app.resolve_user_tenant_context", return_value=None),
+        ):
+            req = _make_request(
+                "POST",
+                "/api/auth/update-password",
+                json_body={"new_password": "NewStrongPassword123", "confirm_password": "NewStrongPassword123"},
+                headers={"cookie": "nl2sql_access_token=tok-1; nl2sql_refresh_token=ref-1"},
+            )
+            res = _run(web_app.api_auth_update_password(req))
+            self.assertEqual(res.status_code, 200)
+            upd_mock.assert_called_once()
+
+        # S2: index.html and login.html must not auto-login via fragment access_token -> /api/auth/session
+        root_dir = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root_dir, "web", "index.html"), "r", encoding="utf-8") as fh:
+            idx_html = fh.read()
+        with open(os.path.join(root_dir, "web", "login.html"), "r", encoding="utf-8") as fh:
+            login_html = fh.read()
+        self.assertNotIn("/api/auth/session", idx_html)
+        self.assertNotIn("/api/auth/session", login_html)
+
+        # S3: Non-Postgres cross-schema table bypass blocked
+        from services.sql_validation import SQLValidationError, parse_read_only_select
+
+        with self.assertRaises(SQLValidationError):
+            parse_read_only_select(
+                "SELECT * FROM other_schema.orders",
+                allowed_tables=frozenset({"orders"}),
+                allowed_schemas=frozenset({"sales_db"}),
+                dialect="mysql",
+            )
+        with self.assertRaises(SQLValidationError):
+            parse_read_only_select(
+                "SELECT * FROM other_schema.orders",
+                allowed_tables=frozenset({"orders"}),
+                dialect="tsql",
+            )
+
+        # S4: SQLite execution registers a progress handler timeout
+        import sqlite3
+        from sqlalchemy import create_engine
+        from services.dataset_service import execute_readonly_sqlite_query
+
+        eng = create_engine("sqlite:///:memory:")
+        try:
+            with eng.begin() as c:
+                c.exec_driver_sql("CREATE TABLE items (id INT, price INT)")
+                c.exec_driver_sql("INSERT INTO items VALUES (1, 50)")
+            df = execute_readonly_sqlite_query(
+                eng,
+                "SELECT id, price FROM items",
+                allowed_tables=frozenset({"items"}),
+                timeout_seconds=5.0,
+            )
+            self.assertEqual(len(df), 1)
+        finally:
+            eng.dispose()
 
 
 if __name__ == "__main__":

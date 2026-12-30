@@ -347,29 +347,17 @@ button,input{font-family:inherit;color:inherit}
       }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
   } else if(window.location.hash && window.location.hash.length > 1){
     var hp = new URLSearchParams(window.location.hash.slice(1));
-    var hashToken = hp.get("access_token");
-    var hashRefresh = hp.get("refresh_token") || "";
+    var hashType = (hp.get("type") || "").toLowerCase();
     var hashErr = hp.get("error_description") || hp.get("error");
-    if(hashToken){
-      if(overlay) overlay.classList.remove("hidden");
+    if(hashType === "recovery" && hp.get("access_token")){
+      window.location.replace("/reset-password" + window.location.hash);
+      return;
+    }
+    if(hp.has("access_token") || hp.has("refresh_token")){
+      // S2: Reject fragment-based session replacement on /login.
       history.replaceState(null, "", window.location.pathname + window.location.search);
-      fetch("/api/auth/session", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
-        body: JSON.stringify({access_token: hashToken, refresh_token: hashRefresh})
-      }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
-        if(d && d.user){
-          if(d.onboarding_recovery_required){
-            sessionStorage.setItem("nl2sql_onboarding_warning", String(d.onboarding_warning || "Your company setup needs recovery. Open Team & RBAC in Workspace to retry or contact an administrator."));
-          } else if(d.user.tenant){
-            sessionStorage.removeItem("nl2sql_onboarding_warning");
-          }
-          setTokens(d.user.access_token, d.user.refresh_token || "", d.user);
-          window.location.replace("/workspace");
-        } else if(overlay){ overlay.classList.add("hidden"); }
-      }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
-    } else if(hashErr){
+    }
+    if(hashErr){
       setTimeout(function(){
         var fb = document.getElementById("auth-feedback");
         if(fb) fb.innerHTML = '<div class="error-box">'+esc(hashErr.replace(/\+/g, " "))+'</div>';

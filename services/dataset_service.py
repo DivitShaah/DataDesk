@@ -10,6 +10,7 @@ import re
 import sqlite3
 import tempfile
 import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -390,6 +391,7 @@ def execute_readonly_sqlite_query(
     *,
     allowed_tables: frozenset[str],
     max_rows: int = 100,
+    timeout_seconds: float = 5.0,
 ) -> pd.DataFrame:
     """Validate and execute a single SELECT against a user's uploaded SQLite dataset."""
     ast = parse_read_only_select(
@@ -402,10 +404,30 @@ def execute_readonly_sqlite_query(
     wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS dataset_result LIMIT {int(max_rows)}"
 
     with engine.connect() as conn:
-        result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
-        rows = result.fetchall()
-        columns = list(result.keys())
-        return pd.DataFrame(rows, columns=columns)
+        raw_conn = getattr(conn.connection, "driver_connection", None) or conn.connection
+        has_progress = callable(getattr(raw_conn, "set_progress_handler", None))
+        if has_progress and timeout_seconds > 0:
+            deadline = time.monotonic() + float(timeout_seconds)
+
+            def _abort_on_timeout() -> int:
+                return 1 if time.monotonic() > deadline else 0
+
+            raw_conn.set_progress_handler(_abort_on_timeout, 10000)
+        try:
+            result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
+            rows = result.fetchall()
+            columns = list(result.keys())
+            return pd.DataFrame(rows, columns=columns)
+        except Exception as exc:
+            if "interrupted" in str(exc).lower():
+                raise DatasetServiceError("Query timed out after 5 seconds. Please simplify the query.") from exc
+            raise
+        finally:
+            if has_progress:
+                try:
+                    raw_conn.set_progress_handler(None, 0)
+                except Exception:
+                    pass
 
 
 def get_owned_dataset_context(

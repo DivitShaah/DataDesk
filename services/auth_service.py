@@ -555,6 +555,55 @@ def request_password_reset(
     )
 
 
+def update_user_password(
+    access_token: str,
+    new_password: str,
+    *,
+    refresh_token: str = "",
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> AuthenticatedUser:
+    """Update the authenticated user's password and best-effort revoke other sessions."""
+    if not isinstance(new_password, str) or len(new_password) < 8:
+        raise AuthenticationError("Password must be at least 8 characters.")
+    if len(new_password) > 256:
+        raise AuthenticationError("Password is too long.")
+
+    user = verify_session(
+        access_token,
+        refresh_token=refresh_token,
+        anon_client_factory=anon_client_factory,
+        service_client_factory=service_client_factory,
+    )
+    try:
+        anon = anon_client_factory()
+        if user.access_token and user.refresh_token:
+            anon.auth.set_session(user.access_token, user.refresh_token)
+        elif user.access_token:
+            anon.auth.set_session(user.access_token, "")
+        anon.auth.update_user({"password": new_password})
+        try:
+            anon.auth.sign_out({"scope": "others"})
+        except Exception:
+            pass
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Password update failed: %s", exc.__class__.__name__)
+        raise AuthenticationError("Could not update password. Please request a new reset link.") from exc
+
+    write_audit_log(
+        event_type="password_updated",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="success",
+        detail="User updated account password",
+        service_client_factory=service_client_factory,
+    )
+    return user
+
+
 def _check_supabase_provider_enabled(provider: str) -> bool | None:
     """Best-effort check of Supabase /auth/v1/settings external provider flags."""
     url = (get_setting("SUPABASE_URL") or "").strip().rstrip("/")

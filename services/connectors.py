@@ -594,7 +594,8 @@ def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: st
     import pymysql
 
     clean_host = _extract_hostname(host)
-    _ssrf_check_host(clean_host)
+    resolved = _ssrf_check_host(clean_host)
+    pinned_ip = resolved[0] if resolved else clean_host
     mode = (sslmode or "require").strip().lower()
     ssl_ctx: ssl.SSLContext | None = None
     if mode in ("require", "verify-ca", "verify-full"):
@@ -603,7 +604,7 @@ def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: st
         ssl_ctx.verify_mode = ssl.CERT_REQUIRED
     elif mode != "preferred":
         raise ConnectorError(f"Unsupported SSL mode: '{sslmode}'.")
-    return pymysql.connect(
+    conn = pymysql.connect(
         host=clean_host,
         port=int(port),
         user=db_user,
@@ -612,9 +613,17 @@ def _mysql_connect(host: str, port: int, dbname: str, db_user: str, password: st
         connect_timeout=8,
         read_timeout=10,
         write_timeout=10,
+        defer_connect=True,
         ssl=ssl_ctx,
         cursorclass=pymysql.cursors.Cursor,
     )
+    sock = socket.create_connection((pinned_ip, int(port)), timeout=8)
+    try:
+        conn.connect(sock=sock)
+    except Exception:
+        sock.close()
+        raise
+    return conn
 
 
 def _mssql_connect(
@@ -628,7 +637,8 @@ def _mssql_connect(
     import pytds
 
     clean_host = _extract_hostname(host)
-    _ssrf_check_host(clean_host)
+    resolved = _ssrf_check_host(clean_host)
+    pinned_ip = resolved[0] if resolved else clean_host
     mode = (sslmode or "require").strip().lower()
     cafile: str | None = None
     validate_host = False
@@ -637,17 +647,23 @@ def _mssql_connect(
         validate_host = mode != "verify-ca"
     elif mode != "preferred":
         raise ConnectorError(f"Unsupported SSL mode: '{sslmode}'.")
-    return pytds.connect(
-        server=clean_host,
-        port=int(port),
-        database=dbname,
-        user=db_user,
-        password=password,
-        timeout=10,
-        login_timeout=10,
-        cafile=cafile,
-        validate_host=validate_host,
-    )
+    sock = socket.create_connection((pinned_ip, int(port)), timeout=10)
+    try:
+        return pytds.connect(
+            server=clean_host,
+            port=int(port),
+            database=dbname,
+            user=db_user,
+            password=password,
+            timeout=10,
+            login_timeout=10,
+            cafile=cafile,
+            sock=sock,
+            validate_host=validate_host,
+        )
+    except Exception:
+        sock.close()
+        raise
 
 
 def _oracle_connect(host: str, port: int, service_name: str, db_user: str, password: str):
@@ -947,11 +963,16 @@ def _mongo_client(host: str, port: int, db_user: str, password: str):
     resolved = _ssrf_check_host(clean_host)
     if clean_host.lower().endswith(".mongodb.net"):
         uri = f"mongodb+srv://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{clean_host}/?retryWrites=true&w=majority"
-    else:
-        target = resolved[0] if resolved else clean_host
-        url_host = _bracket_ipv6_host(target)
-        uri = f"mongodb://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{url_host}:{int(port)}/"
-    return pymongo.MongoClient(uri, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000)
+        return pymongo.MongoClient(uri, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000)
+    target = resolved[0] if resolved else clean_host
+    url_host = _bracket_ipv6_host(target)
+    uri = f"mongodb://{urllib.parse.quote_plus(db_user)}:{urllib.parse.quote_plus(password)}@{url_host}:{int(port)}/"
+    return pymongo.MongoClient(
+        uri,
+        directConnection=True,
+        serverSelectionTimeoutMS=8000,
+        connectTimeoutMS=8000,
+    )
 
 
 def test_connector_connection(
@@ -1269,7 +1290,29 @@ def execute_connector_readonly_query(
             query_json=sql, allowed_collections=allowed_tables, max_rows=max_rows,
         )
 
-    ast = parse_read_only_select(sql, allowed_tables=allowed_tables, dialect=dialect)
+    schema_candidates: set[str] = set()
+    if provider in ("mysql", "mariadb", "clickhouse") and dbname:
+        schema_candidates.add(dbname.strip().lower())
+    elif provider == "mssql":
+        schema_candidates.add(str((extra or {}).get("schema_name") or "dbo").strip().lower())
+    elif provider == "oracle" and db_user:
+        schema_candidates.add(db_user.strip().lower())
+    elif provider in ("snowflake", "databricks"):
+        sch = str((extra or {}).get("schema_name") or ("PUBLIC" if provider == "snowflake" else "default")).strip().lower()
+        if sch:
+            schema_candidates.add(sch)
+    elif provider == "bigquery":
+        sch = str((extra or {}).get("schema_name") or "").strip().lower()
+        if sch:
+            schema_candidates.add(sch)
+    allowed_schemas = frozenset(schema_candidates) if schema_candidates else None
+
+    ast = parse_read_only_select(
+        sql,
+        allowed_tables=allowed_tables,
+        allowed_schemas=allowed_schemas,
+        dialect=dialect,
+    )
     limited_ast = _apply_max_rows_limit(ast, int(max_rows))
     wrapped_sql = limited_ast.sql(dialect=dialect)
 
