@@ -78,7 +78,7 @@ class ConnectionSummary:
     """Public metadata for a user's saved database connection (never holds passwords)."""
 
     id: str
-    user_id: str
+    user_id: str | None
     name: str
     provider: str
     host: str
@@ -400,9 +400,10 @@ def format_schema_for_prompt(
 
 
 def _row_to_summary(row: dict[str, Any]) -> ConnectionSummary:
+    raw_uid = row.get("user_id")
     return ConnectionSummary(
         id=str(row["id"]),
-        user_id=str(row["user_id"]),
+        user_id=str(raw_uid) if raw_uid is not None else None,
         name=str(row["name"]),
         provider=str(row.get("provider", "postgresql")),
         host=str(row["host"]),

@@ -2678,6 +2678,38 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(summary.name, "Prod DB")
         self.assertIn(("tenant_id", "null"), is_calls)
 
+    def test_review_item2_migration_016_and_null_user_id_safety(self):
+        from services.connection_service import _row_to_summary
+
+        # 1. NULL user_id in user_connections never becomes the string "None"
+        summary = _row_to_summary({
+            "id": "c-1",
+            "user_id": None,
+            "name": "Company DB",
+            "provider": "postgresql",
+            "host": "db.example.com",
+            "port": 5432,
+            "dbname": "app",
+            "db_user": "ro",
+            "sslmode": "require",
+        })
+        self.assertIsNone(summary.user_id)
+
+        # 2. Migration 016 is transactional, idempotent, has pre/post checks, solo cleanup trigger, CHECK, and rollback
+        root_dir = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root_dir, "migrations", "016_account_deletion_preserve_tenant_data.sql"), "r", encoding="utf-8") as fh:
+            m16 = fh.read()
+        self.assertIn("BEGIN;", m16)
+        self.assertIn("COMMIT;", m16)
+        self.assertIn("Migration 016 pre-check failed", m16)
+        self.assertIn("Migration 016 post-check failed", m16)
+        self.assertIn("CHECK (user_id IS NOT NULL OR tenant_id IS NOT NULL)", m16)
+        self.assertIn("BEFORE DELETE ON auth.users", m16)
+        self.assertIn("DELETE FROM public.user_connections WHERE user_id = OLD.id AND tenant_id IS NULL;", m16)
+        self.assertIn("DELETE FROM public.dashboards WHERE user_id = OLD.id AND tenant_id IS NULL;", m16)
+        self.assertIn("DELETE FROM public.dashboard_widgets WHERE user_id = OLD.id AND tenant_id IS NULL;", m16)
+        self.assertIn("ROLLBACK SQL", m16)
+
 
 if __name__ == "__main__":
     unittest.main()
