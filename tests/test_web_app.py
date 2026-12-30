@@ -1901,10 +1901,117 @@ class WebAppTests(unittest.TestCase):
 
         # P2: DELETE /api/auth/account
         with patch("web_app.delete_user_account") as del_mock:
-            del_req = _make_request("DELETE", "/api/auth/account", headers={"cookie": "nl2sql_access_token=tok-1; nl2sql_refresh_token=ref-1"})
+            del_req = _make_request(
+                "DELETE",
+                "/api/auth/account",
+                json_body={"confirmation": "DELETE", "current_password": "StrongPass99"},
+                headers={"cookie": "nl2sql_access_token=tok-1; nl2sql_refresh_token=ref-1"},
+            )
             del_res = _run(web_app.api_auth_delete_account(del_req))
             self.assertEqual(del_res.status_code, 200)
             del_mock.assert_called_once()
+
+    def test_item1_account_deletion_safeguards_reassignment_and_cleanup(self):
+        import base64
+        import time
+        from services.auth_service import AuthenticationError, delete_user_account
+
+        def _fake_jwt(iat: int) -> str:
+            hdr = base64.urlsafe_b64encode(b'{"alg":"HS256"}').rstrip(b"=").decode()
+            pay = base64.urlsafe_b64encode(json.dumps({"iat": iat}).encode()).rstrip(b"=").decode()
+            return f"{hdr}.{pay}.sig"
+
+        fresh_user = AuthenticatedUser(
+            user_id="u-member", email="m@co.com", full_name="Member", role="user",
+            is_active=True, email_verified=True, access_token=_fake_jwt(int(time.time())), refresh_token="r1",
+        )
+        stale_user = AuthenticatedUser(
+            user_id="u-member", email="m@co.com", full_name="Member", role="user",
+            is_active=True, email_verified=True, access_token=_fake_jwt(int(time.time()) - 3600), refresh_token="r1",
+        )
+
+        # 1. Requires exact "DELETE" confirmation
+        with self.assertRaisesRegex(AuthenticationError, "DELETE"):
+            delete_user_account("tok", confirmation="delete")
+
+        # 2. Stale session without current_password is rejected
+        with patch("services.auth_service.verify_session", return_value=stale_user):
+            with self.assertRaisesRegex(AuthenticationError, "current password|sign in again"):
+                delete_user_account("tok", confirmation="DELETE", current_password="")
+
+        # 3. Last active Company Admin is blocked
+        class _FakeQuery:
+            def __init__(self, tbl, store):
+                self.tbl = tbl
+                self.store = store
+                self._filters = {}
+                self._upd = None
+            def select(self, *_a): return self
+            def update(self, data): self._upd = data; return self
+            def eq(self, k, v): self._filters[k] = v; return self
+            def execute(self):
+                if self._upd is not None:
+                    self.store["updates"].append((self.tbl, dict(self._filters), dict(self._upd)))
+                    if self.store.get("fail_table") == self.tbl:
+                        raise RuntimeError("db write failed")
+                    return SimpleNamespace(data=[{}])
+                return SimpleNamespace(data=self.store.get(self.tbl + "_rows", []))
+
+        class _FakeSvc:
+            def __init__(self, store):
+                self.store = store
+                self.auth = SimpleNamespace(admin=SimpleNamespace(delete_user=MagicMock()))
+            def table(self, name): return _FakeQuery(name, self.store)
+
+        from types import SimpleNamespace
+        sole_admin_store = {
+            "tenant_memberships_rows": [
+                {"tenant_id": "t-1", "user_id": "u-member", "is_active": True, "tenant_roles": {"is_admin": True}, "tenants": {"name": "Acme"}},
+            ],
+            "updates": [],
+        }
+        sole_svc = _FakeSvc(sole_admin_store)
+        with patch("services.auth_service.verify_session", return_value=fresh_user):
+            with self.assertRaisesRegex(AuthenticationError, "last active admin"):
+                delete_user_account("tok", confirmation="DELETE", service_client_factory=lambda: sole_svc)
+        sole_svc.auth.admin.delete_user.assert_not_called()
+
+        # 4. Partial reassignment failure aborts before deleting user
+        fail_store = {
+            "tenant_memberships_rows": [
+                {"tenant_id": "t-1", "user_id": "u-member", "is_active": True, "tenant_roles": {"is_admin": False}, "tenants": {"name": "Acme"}},
+                {"tenant_id": "t-1", "user_id": "u-admin2", "is_active": True, "tenant_roles": {"is_admin": True}, "tenants": {"name": "Acme"}},
+            ],
+            "fail_table": "dashboards",
+            "updates": [],
+        }
+        fail_svc = _FakeSvc(fail_store)
+        with patch("services.auth_service.verify_session", return_value=fresh_user):
+            with self.assertRaisesRegex(AuthenticationError, "aborted"):
+                delete_user_account("tok", confirmation="DELETE", service_client_factory=lambda: fail_svc)
+        fail_svc.auth.admin.delete_user.assert_not_called()
+
+        # 5. Valid deletion reassigns tenant connections/dashboards/widgets, cleans solo datasets, evicts cache
+        ok_store = {
+            "tenant_memberships_rows": [
+                {"tenant_id": "t-1", "user_id": "u-member", "is_active": True, "tenant_roles": {"is_admin": False}, "tenants": {"name": "Acme"}},
+                {"tenant_id": "t-1", "user_id": "u-admin2", "is_active": True, "tenant_roles": {"is_admin": True}, "tenants": {"name": "Acme"}},
+            ],
+            "updates": [],
+        }
+        ok_svc = _FakeSvc(ok_store)
+        with (
+            patch("services.auth_service.verify_session", return_value=fresh_user),
+            patch("services.dataset_service.delete_all_user_datasets") as del_ds_mock,
+            patch("services.auth_service.evict_user_sessions") as evict_mock,
+        ):
+            delete_user_account("tok", confirmation="DELETE", service_client_factory=lambda: ok_svc)
+        reassigned_tables = [u[0] for u in ok_store["updates"]]
+        self.assertEqual(reassigned_tables, ["user_connections", "dashboards", "dashboard_widgets"])
+        self.assertTrue(all(u[2]["user_id"] == "u-admin2" for u in ok_store["updates"]))
+        del_ds_mock.assert_called_once_with("u-member")
+        evict_mock.assert_called_once_with("u-member")
+        ok_svc.auth.admin.delete_user.assert_called_once_with("u-member")
 
 
 if __name__ == "__main__":

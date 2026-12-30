@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -456,6 +457,14 @@ def get_owned_dataset_context(
         return create_readonly_sqlite_engine(db_path)
 
     return _engine_factory, schema_text, allowed_tables
+
+
+def delete_all_user_datasets(user_id: str) -> None:
+    """Remove all uploaded dataset files and metadata for a solo user."""
+    user_dir = _safe_user_dir(user_id)
+    with _META_LOCK:
+        if user_dir.exists():
+            shutil.rmtree(user_dir)
 
 
 def import_url_dataset(

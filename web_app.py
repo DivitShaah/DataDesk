@@ -944,8 +944,19 @@ async def api_auth_delete_account(request: Request) -> JSONResponse:
     access_token, refresh_token = _extract_bearer_tokens(request)
     if not access_token:
         return JSONResponse({"error": "Authentication required."}, status_code=401)
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    confirmation = str(body.get("confirmation") or "")
+    current_password = str(body.get("current_password") or "")
     try:
-        await _run_in_pool(delete_user_account, access_token, refresh_token=refresh_token)
+        await _run_in_pool(
+            delete_user_account,
+            access_token,
+            refresh_token=refresh_token,
+            confirmation=confirmation,
+            current_password=current_password,
+        )
     except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return _clear_session_cookies(JSONResponse({"status": "ok"}))

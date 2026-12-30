@@ -617,22 +617,127 @@ def update_user_password(
     return user
 
 
+def _jwt_auth_age_seconds(access_token: str) -> float | None:
+    """Decode unverified JWT payload claims (iat/auth_time) for freshness checks after server verification."""
+    import base64
+    import time
+
+    parts = (access_token or "").split(".")
+    if len(parts) < 2:
+        return None
+    try:
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        issued = claims.get("auth_time") or claims.get("iat")
+        if isinstance(issued, (int, float)):
+            return max(0.0, time.time() - float(issued))
+    except Exception:
+        return None
+    return None
+
+
 def delete_user_account(
     access_token: str,
     *,
     refresh_token: str = "",
+    confirmation: str = "",
+    current_password: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> None:
-    """Delete the authenticated user's Supabase Auth account and log the deletion."""
+    """Re-authenticate, preserve tenant data, clean solo datasets, and delete the user."""
+    if (confirmation or "").strip() != "DELETE":
+        raise AuthenticationError("Type DELETE to confirm account deletion.")
+
     user = verify_session(
         access_token,
         refresh_token=refresh_token,
         anon_client_factory=anon_client_factory,
         service_client_factory=service_client_factory,
     )
+
+    if current_password:
+        try:
+            anon = anon_client_factory()
+            anon.auth.sign_in_with_password({"email": user.email, "password": current_password})
+        except SupabaseConfigError:
+            raise
+        except Exception as exc:
+            raise AuthenticationError("Current password is incorrect.") from exc
+    else:
+        age = _jwt_auth_age_seconds(user.access_token)
+        if age is None or age > 600:
+            raise AuthenticationError(
+                "Please enter your current password or sign in again within the last 10 minutes before deleting your account."
+            )
+
+    svc = service_client_factory()
+    # Check active company memberships: block last active admin & find successors for tenant-owned rows.
     try:
-        svc = service_client_factory()
+        mem_resp = (
+            svc.table("tenant_memberships")
+            .select("tenant_id, is_active, tenant_roles(is_admin), tenants(name)")
+            .eq("user_id", user.user_id)
+            .eq("is_active", True)
+            .execute()
+        )
+        memberships = getattr(mem_resp, "data", None) or []
+    except Exception as exc:
+        logger.warning("Membership check failed during account deletion: %s", exc.__class__.__name__)
+        raise AuthenticationError("Could not verify company memberships before deletion.") from exc
+
+    tenant_successors: dict[str, str | None] = {}
+    for m in memberships:
+        tid = str(m.get("tenant_id") or "")
+        if not tid:
+            continue
+        role_info = m.get("tenant_roles") or {}
+        is_admin = bool(role_info.get("is_admin")) if isinstance(role_info, dict) else False
+        t_info = m.get("tenants") or {}
+        t_name = str(t_info.get("name") or "your company") if isinstance(t_info, dict) else "your company"
+        try:
+            all_mems = (
+                svc.table("tenant_memberships")
+                .select("user_id, is_active, tenant_roles(is_admin)")
+                .eq("tenant_id", tid)
+                .eq("is_active", True)
+                .execute()
+            )
+            peers = getattr(all_mems, "data", None) or []
+        except Exception as exc:
+            raise AuthenticationError("Could not verify company admins before deletion.") from exc
+        other_admins = [
+            str(p.get("user_id"))
+            for p in peers
+            if str(p.get("user_id") or "") != user.user_id
+            and isinstance(p.get("tenant_roles"), dict)
+            and p["tenant_roles"].get("is_admin")
+        ]
+        if is_admin and not other_admins:
+            raise AuthenticationError(
+                f"Cannot delete account: you are the last active admin for '{t_name}'. Transfer admin ownership first."
+            )
+        tenant_successors[tid] = other_admins[0] if other_admins else None
+
+    # Preserve/reassign tenant-owned connections, dashboards, and widgets before user deletion.
+    for tid, successor_id in tenant_successors.items():
+        for tbl in ("user_connections", "dashboards", "dashboard_widgets"):
+            try:
+                svc.table(tbl).update({"user_id": successor_id}).eq("tenant_id", tid).eq("user_id", user.user_id).execute()
+            except Exception as exc:
+                logger.warning("Failed to reassign %s for tenant %s: %s", tbl, tid, exc.__class__.__name__)
+                raise AuthenticationError("Could not preserve shared company data; account deletion aborted.") from exc
+
+    # Clean up solo uploaded datasets before removing the user.
+    try:
+        from services.dataset_service import delete_all_user_datasets
+
+        delete_all_user_datasets(user.user_id)
+    except Exception as exc:
+        logger.warning("Solo dataset cleanup failed for %s: %s", user.user_id, exc.__class__.__name__)
+        raise AuthenticationError("Could not clean up uploaded dataset files; account deletion aborted.") from exc
+
+    try:
         svc.auth.admin.delete_user(user.user_id)
     except SupabaseConfigError:
         raise
@@ -640,10 +745,11 @@ def delete_user_account(
         logger.warning("Account deletion failed for %s: %s", user.user_id, exc.__class__.__name__)
         raise AuthenticationError("Could not delete account right now.") from exc
 
+    evict_user_sessions(user.user_id)
     write_audit_log(
         event_type="account_deleted",
         email=user.email,
-        user_id=user.user_id,
+        user_id=None,
         actor_role=user.role,
         status="info",
         detail="User deleted their account",
