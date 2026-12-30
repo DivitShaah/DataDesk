@@ -314,8 +314,18 @@ button,input{font-family:inherit;color:inherit}
   }
   var overlay = document.getElementById("auth-overlay");
 
-  // Handle Supabase OAuth / email-confirmation callbacks (?code=... or #access_token=...)
+  // Handle Supabase token_hash links, OAuth PKCE callbacks (?code=...), or hash errors
   var params = new URLSearchParams(window.location.search);
+  var urlTokenHash = (params.get("token_hash") || "").trim();
+  var urlOtpType = (params.get("type") || "").trim().toLowerCase();
+  if(urlTokenHash){
+    if(urlOtpType === "recovery"){
+      window.location.replace("/reset-password" + window.location.search);
+    } else {
+      window.location.replace("/confirm-email" + window.location.search);
+    }
+    return;
+  }
   var authCode = params.get("code");
   if(authCode){
     if(overlay) overlay.classList.remove("hidden");
@@ -354,12 +364,7 @@ button,input{font-family:inherit;color:inherit}
       }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
   } else if(window.location.hash && window.location.hash.length > 1){
     var hp = new URLSearchParams(window.location.hash.slice(1));
-    var hashType = (hp.get("type") || "").toLowerCase();
     var hashErr = hp.get("error_description") || hp.get("error");
-    if(hashType === "recovery" && hp.get("access_token")){
-      window.location.replace("/reset-password" + window.location.hash);
-      return;
-    }
     if(hp.has("access_token") || hp.has("refresh_token")){
       // S2: Reject fragment-based session replacement on /login.
       history.replaceState(null, "", window.location.pathname + window.location.search);

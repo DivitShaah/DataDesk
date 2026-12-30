@@ -46,6 +46,8 @@ from services.admin_service import (
 from services.auth_service import (
     AuthenticationError,
     AuthenticatedUser,
+    complete_password_reset_with_token_hash,
+    confirm_signup_with_token_hash,
     delete_user_account,
     exchange_oauth_code,
     get_oauth_flow,
@@ -458,6 +460,10 @@ async def page_login(request: Request) -> HTMLResponse:
 
 async def page_reset_password(request: Request) -> HTMLResponse:
     return _render_html_page(request, "reset_password.html")
+
+
+async def page_confirm_email(request: Request) -> HTMLResponse:
+    return _render_html_page(request, "confirm_email.html")
 
 
 async def page_workspace(request: Request) -> HTMLResponse:
@@ -901,8 +907,8 @@ async def api_auth_reset(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
-async def api_auth_update_password(request: Request) -> JSONResponse:
-    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="update_password")
+async def api_auth_reset_confirm(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="reset_confirm")
     if limited is not None:
         return limited
     body, err = await _read_json_object(request)
@@ -912,28 +918,102 @@ async def api_auth_update_password(request: Request) -> JSONResponse:
     confirm_pw = str(body.get("confirm_password") or "")
     if confirm_pw and new_pw != confirm_pw:
         return JSONResponse({"error": "Passwords do not match."}, status_code=400)
+    token_hash = str(body.get("token_hash") or "").strip()
+    otp_type = str(body.get("type") or "recovery").strip()
+    try:
+        res = await _run_in_pool(
+            complete_password_reset_with_token_hash,
+            token_hash,
+            new_pw,
+            otp_type=otp_type,
+        )
+        msg = (
+            "Password updated. Please sign in with your new password."
+            if res.get("revoked_other_sessions")
+            else "Password updated. Other active sessions could not be revoked automatically; please sign in again on other devices."
+        )
+        return _clear_session_cookies(
+            JSONResponse(
+                {
+                    "status": "ok",
+                    "message": msg,
+                    "revoked_other_sessions": bool(res.get("revoked_other_sessions")),
+                }
+            )
+        )
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_confirm_email(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="confirm_email")
+    if limited is not None:
+        return limited
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    token_hash = str(body.get("token_hash") or "").strip()
+    otp_type = str(body.get("type") or "signup").strip()
+    try:
+        res = await _run_in_pool(
+            confirm_signup_with_token_hash,
+            token_hash,
+            otp_type=otp_type,
+        )
+        return JSONResponse(res)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_update_password(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="update_password")
+    if limited is not None:
+        return limited
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    new_pw = str(body.get("new_password") or "")
+    confirm_pw = str(body.get("confirm_password") or "")
+    current_pw = str(body.get("current_password") or "")
+    if confirm_pw and new_pw != confirm_pw:
+        return JSONResponse({"error": "Passwords do not match."}, status_code=400)
 
     access_token, refresh_token = _extract_bearer_tokens(request)
     if not access_token:
-        access_token = str(body.get("recovery_access_token") or "").strip()
-        refresh_token = str(body.get("recovery_refresh_token") or "").strip()
-    if not access_token:
-        return JSONResponse({"error": "Valid reset link or active session required."}, status_code=401)
+        return JSONResponse({"error": "Active session required to change your password."}, status_code=401)
     try:
         user = await _run_in_pool(
             update_user_password,
             access_token,
             new_pw,
             refresh_token=refresh_token,
+            current_password=current_pw,
         )
-        tenant_ctx = await _run_in_pool(resolve_user_tenant_context, user.user_id)
+        tenant_slug: str | None = None
+        try:
+            tenant_ctx = await _run_in_pool(resolve_user_tenant_context, user.user_id)
+            tenant_slug = tenant_ctx.tenant_slug if tenant_ctx else None
+        except Exception:
+            tenant_slug = (request.cookies.get("nl2sql_company_slug") or "").strip() or None
+        revoked_others = bool(getattr(user, "revoked_other_sessions", True))
+        msg = (
+            "Password updated and other sessions were revoked."
+            if revoked_others
+            else "Password updated, though other active sessions could not be revoked automatically."
+        )
         return _set_session_cookies(
-            JSONResponse({"status": "ok", "message": "Password updated."}),
+            JSONResponse(
+                {
+                    "status": "ok",
+                    "message": msg,
+                    "revoked_other_sessions": revoked_others,
+                }
+            ),
             user,
             request,
-            company_slug=tenant_ctx.tenant_slug if tenant_ctx else None,
+            company_slug=tenant_slug,
         )
-    except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
+    except (AuthenticationError, SupabaseConfigError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
@@ -2966,6 +3046,7 @@ routes = [
     Route("/", page_landing, methods=["GET"]),
     Route("/login", page_login, methods=["GET"]),
     Route("/reset-password", page_reset_password, methods=["GET"]),
+    Route("/confirm-email", page_confirm_email, methods=["GET"]),
     Route("/workspace", page_workspace, methods=["GET"]),
     Route("/app", page_app, methods=["GET"]),
     Route("/privacy", page_privacy, methods=["GET"]),
@@ -2982,6 +3063,8 @@ routes = [
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/auth/reset-password", api_auth_reset, methods=["POST"]),
+    Route("/api/auth/reset-password/confirm", api_auth_reset_confirm, methods=["POST"]),
+    Route("/api/auth/confirm-email", api_auth_confirm_email, methods=["POST"]),
     Route("/api/auth/update-password", api_auth_update_password, methods=["POST"]),
     Route("/api/auth/account", api_auth_delete_account, methods=["DELETE"]),
     Route("/api/auth/me", api_auth_me, methods=["GET"]),

@@ -75,6 +75,7 @@ class AuthenticatedUser:
     email_verified: bool
     access_token: str
     refresh_token: str
+    revoked_other_sessions: bool = True
 
 
 def _safe_utc_now_iso() -> str:
@@ -571,15 +572,148 @@ def request_password_reset(
     )
 
 
+def complete_password_reset_with_token_hash(
+    token_hash: str,
+    new_password: str,
+    *,
+    otp_type: str = "recovery",
+    anon_client_factory: Callable[[], Any] | None = None,
+    service_client_factory: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Verify a one-time recovery token_hash and update only that recovery user's password."""
+    _validate_password_strength(new_password)
+    cleaned_token = (token_hash or "").strip()
+    if not cleaned_token:
+        raise AuthenticationError("Reset link is missing or invalid. Please request a new reset link.")
+    cleaned_type = (otp_type or "recovery").strip().lower()
+    if cleaned_type != "recovery":
+        raise AuthenticationError("Invalid password reset link type.")
+
+    anon_factory = anon_client_factory or create_anon_client
+    svc_factory = service_client_factory or create_service_client
+    try:
+        anon = anon_factory()
+        verify_resp = anon.auth.verify_otp({"token_hash": cleaned_token, "type": "recovery"})
+        session_obj = _extract_attr(verify_resp, "session", None)
+        user_obj = _extract_attr(verify_resp, "user", None) or _extract_attr(session_obj, "user", None)
+        rec_access = str(_extract_attr(session_obj, "access_token", "") or "")
+        rec_refresh = str(_extract_attr(session_obj, "refresh_token", "") or "")
+        rec_user_id = str(_extract_attr(user_obj, "id", "") or "")
+        rec_email = str(_extract_attr(user_obj, "email", "") or "").lower()
+        if not rec_user_id or not rec_access:
+            raise AuthenticationError("Reset link is invalid or expired. Please request a new reset link.")
+        try:
+            anon.auth.set_session(rec_access, rec_refresh)
+        except Exception:
+            pass
+        anon.auth.update_user({"password": new_password})
+        revoked_other_sessions = False
+        try:
+            anon.auth.sign_out({"scope": "others"})
+            revoked_other_sessions = True
+        except Exception:
+            revoked_other_sessions = False
+    except SupabaseConfigError:
+        raise
+    except AuthenticationError:
+        raise
+    except Exception as exc:
+        logger.warning("Recovery token_hash password reset failed: %s", exc.__class__.__name__)
+        raise AuthenticationError("Reset link is invalid or expired. Please request a new reset link.") from exc
+
+    evict_user_sessions(rec_user_id)
+    write_audit_log(
+        event_type="password_reset_completed",
+        email=rec_email,
+        user_id=rec_user_id,
+        actor_role="user",
+        status="success",
+        detail=f"Password reset via recovery token_hash (other_sessions_revoked={revoked_other_sessions})",
+        service_client_factory=svc_factory,
+    )
+    return {
+        "user_id": rec_user_id,
+        "email": rec_email,
+        "revoked_other_sessions": revoked_other_sessions,
+    }
+
+
+def confirm_signup_with_token_hash(
+    token_hash: str,
+    *,
+    otp_type: str = "signup",
+    anon_client_factory: Callable[[], Any] | None = None,
+    service_client_factory: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Verify an email confirmation token_hash without establishing or replacing any browser session."""
+    cleaned_token = (token_hash or "").strip()
+    if not cleaned_token:
+        raise AuthenticationError("Confirmation link is missing or invalid.")
+    cleaned_type = (otp_type or "signup").strip().lower()
+    if cleaned_type not in ("signup", "email", "email_change"):
+        raise AuthenticationError("Invalid email confirmation link type.")
+
+    anon_factory = anon_client_factory or create_anon_client
+    svc_factory = service_client_factory or create_service_client
+    try:
+        anon = anon_factory()
+        verify_resp = anon.auth.verify_otp({"token_hash": cleaned_token, "type": cleaned_type})
+        session_obj = _extract_attr(verify_resp, "session", None)
+        user_obj = _extract_attr(verify_resp, "user", None) or _extract_attr(session_obj, "user", None)
+        user_id = str(_extract_attr(user_obj, "id", "") or "")
+        email = str(_extract_attr(user_obj, "email", "") or "").lower()
+        if not user_id and not email:
+            raise AuthenticationError("Confirmation link is invalid or expired.")
+    except SupabaseConfigError:
+        raise
+    except AuthenticationError:
+        raise
+    except Exception as exc:
+        logger.warning("Signup token_hash confirmation failed: %s", exc.__class__.__name__)
+        raise AuthenticationError("Confirmation link is invalid or expired.") from exc
+
+    write_audit_log(
+        event_type="email_confirmed",
+        email=email,
+        user_id=user_id or None,
+        actor_role="user",
+        status="success",
+        detail=f"Email confirmed via token_hash (type={cleaned_type})",
+        service_client_factory=svc_factory,
+    )
+    return {
+        "status": "ok",
+        "email": email,
+        "message": "Email confirmed! You can now sign in with your email and password.",
+    }
+
+
+def _is_oauth_only_user(anon_client: Any, access_token: str) -> bool:
+    """Return True only when Supabase reports OAuth-only identities without an email/password provider."""
+    try:
+        user_resp = anon_client.auth.get_user(access_token)
+        user_obj = _extract_attr(user_resp, "user", None)
+        app_meta = _extract_attr(user_obj, "app_metadata", {}) or {}
+        providers = _extract_attr(app_meta, "providers", None)
+        if isinstance(providers, (list, tuple, set)):
+            normalized = {str(p).strip().lower() for p in providers if str(p).strip()}
+            return bool(normalized) and "email" not in normalized
+        single_provider = str(_extract_attr(app_meta, "provider", "") or "").strip().lower()
+        return bool(single_provider) and single_provider != "email"
+    except Exception:
+        return False
+
+
 def update_user_password(
     access_token: str,
     new_password: str,
     *,
     refresh_token: str = "",
+    current_password: str = "",
     anon_client_factory: Callable[[], Any] = create_anon_client,
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> AuthenticatedUser:
-    """Update the authenticated user's password and best-effort revoke other sessions."""
+    """Update the authenticated user's password after re-auth and best-effort revoke other sessions."""
     _validate_password_strength(new_password)
 
     user = verify_session(
@@ -590,31 +724,62 @@ def update_user_password(
     )
     try:
         anon = anon_client_factory()
+        cleaned_current = current_password or ""
+        if cleaned_current:
+            try:
+                reauth_client = anon_client_factory()
+                reauth_client.auth.sign_in_with_password({"email": user.email, "password": cleaned_current})
+            except Exception as exc:
+                raise AuthenticationError("Current password is incorrect.") from exc
+        else:
+            if not _is_oauth_only_user(anon, user.access_token):
+                raise AuthenticationError("Current password is required to change your password.")
+            auth_age = _jwt_auth_age_seconds(user.access_token)
+            if auth_age is None or auth_age > 600:
+                raise AuthenticationError(
+                    "Please sign in with Google again before setting a password."
+                )
+
         if user.access_token and user.refresh_token:
             anon.auth.set_session(user.access_token, user.refresh_token)
         elif user.access_token:
             anon.auth.set_session(user.access_token, "")
         anon.auth.update_user({"password": new_password})
+        revoked_other_sessions = False
         try:
             anon.auth.sign_out({"scope": "others"})
+            revoked_other_sessions = True
         except Exception:
-            pass
+            revoked_other_sessions = False
     except SupabaseConfigError:
+        raise
+    except AuthenticationError:
         raise
     except Exception as exc:
         logger.warning("Password update failed: %s", exc.__class__.__name__)
-        raise AuthenticationError("Could not update password. Please request a new reset link.") from exc
+        raise AuthenticationError("Could not update password right now.") from exc
 
+    evict_user_sessions(user.user_id)
     write_audit_log(
         event_type="password_updated",
         email=user.email,
         user_id=user.user_id,
         actor_role=user.role,
         status="success",
-        detail="User updated account password",
+        detail=f"User updated account password (other_sessions_revoked={revoked_other_sessions})",
         service_client_factory=service_client_factory,
     )
-    return user
+    return AuthenticatedUser(
+        user_id=user.user_id,
+        email=user.email,
+        full_name=user.full_name,
+        role=user.role,
+        is_active=user.is_active,
+        email_verified=user.email_verified,
+        access_token=user.access_token,
+        refresh_token=user.refresh_token,
+        revoked_other_sessions=revoked_other_sessions,
+    )
 
 
 def _jwt_auth_age_seconds(access_token: str) -> float | None:

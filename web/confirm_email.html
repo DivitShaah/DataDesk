@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Confirm Email — DataDesk</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#060608;--card:#0e0f13;--line:rgba(255,255,255,.10);--text:#f5f6fa;--muted:#9aa0ab;--accent:#3b82f6;--danger:#ef4444;--ok:#10b981}
+html,body{height:100%;font-family:"Inter",system-ui,sans-serif;background:var(--bg);color:var(--text)}
+.wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px}
+.card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:30px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:15px;color:#fff;text-decoration:none;margin-bottom:20px}
+.brand-mark{width:10px;height:10px;border-radius:3px;background:var(--accent)}
+h1{font-family:"Instrument Serif",Georgia,serif;font-weight:400;font-size:32px;line-height:1.1;margin-bottom:8px}
+p.sub{font-size:13.5px;color:var(--muted);line-height:1.5;margin-bottom:22px}
+.btn{width:100%;padding:12px 16px;border-radius:10px;border:0;background:#fff;color:#0a0b0e;font-weight:600;font-size:14px;cursor:pointer;text-align:center;display:inline-block;text-decoration:none}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.fb{margin-top:14px;font-size:13px;line-height:1.45;padding:10px 12px;border-radius:10px;display:none}
+.fb.err{display:block;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#fca5a5}
+.fb.ok{display:block;background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.35);color:#86efac}
+.links{margin-top:18px;font-size:12.5px;color:var(--muted);text-align:center}
+.links a{color:#cbd5e1;text-decoration:none}
+.links a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <a href="/" class="brand"><span class="brand-mark"></span>DataDesk</a>
+    <h1>Confirm your email</h1>
+    <p class="sub">Click the button below to verify your email address for DataDesk. No active session will be changed.</p>
+    <button type="button" id="ce-btn" class="btn">Confirm Email</button>
+    <div id="ce-fb" class="fb"></div>
+    <div class="links"><a id="ce-login-link" href="/login">Go to Sign In</a></div>
+  </div>
+</div>
+<script nonce="__CSP_NONCE__">
+(function(){
+  var params = new URLSearchParams(window.location.search);
+  var tokenHash = (params.get("token_hash") || "").trim();
+  var otpType = (params.get("type") || "signup").trim().toLowerCase();
+
+  // Strip sensitive token_hash from the address bar without consuming it on load.
+  if(window.location.search || window.location.hash){
+    history.replaceState(null, "", window.location.pathname);
+  }
+
+  var btn = document.getElementById("ce-btn");
+  var fb = document.getElementById("ce-fb");
+
+  function showFb(msg, isOk){
+    fb.textContent = msg;
+    fb.className = "fb " + (isOk ? "ok" : "err");
+  }
+
+  if(!tokenHash){
+    showFb("Your confirmation link is missing or expired. Please request a new confirmation email or try signing in.", false);
+    if(btn) btn.disabled = true;
+    return;
+  }
+
+  btn.addEventListener("click", function(){
+    btn.disabled = true;
+    btn.textContent = "Confirming...";
+    fetch("/api/auth/confirm-email", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
+      body: JSON.stringify({
+        token_hash: tokenHash,
+        type: otpType
+      })
+    }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
+      .then(function(res){
+        if(res.ok){
+          showFb((res.d && res.d.message) || "Email confirmed! You can now sign in.", true);
+          btn.style.display = "none";
+        } else {
+          showFb((res.d && res.d.error) || "Could not confirm email.", false);
+          btn.disabled = false;
+          btn.textContent = "Confirm Email";
+        }
+      }).catch(function(){
+        showFb("Network error. Please try again.", false);
+        btn.disabled = false;
+        btn.textContent = "Confirm Email";
+      });
+  });
+})();
+</script>
+</body>
+</html>

@@ -2013,6 +2013,188 @@ class WebAppTests(unittest.TestCase):
         evict_mock.assert_called_once_with("u-member")
         ok_svc.auth.admin.delete_user.assert_called_once_with("u-member")
 
+    def test_item2_token_hash_reset_confirmation_and_inapp_password_change(self):
+        from types import SimpleNamespace
+        from services.auth_service import (
+            AuthenticationError,
+            AuthenticatedUser,
+            complete_password_reset_with_token_hash,
+            confirm_signup_with_token_hash,
+            update_user_password,
+        )
+
+        # 1. Weak password rejected BEFORE verify_otp so token_hash is not burned
+        anon_weak = MagicMock()
+        with self.assertRaises(AuthenticationError):
+            complete_password_reset_with_token_hash(
+                "hash-1",
+                "short",
+                anon_client_factory=lambda: anon_weak,
+                service_client_factory=lambda: MagicMock(),
+            )
+        anon_weak.auth.verify_otp.assert_not_called()
+
+        # 2. Valid token_hash recovery updates only recovery user, ignores active session cookies, clears cookies
+        anon_ok = MagicMock()
+        anon_ok.auth.verify_otp.return_value = SimpleNamespace(
+            session=SimpleNamespace(access_token="rec-acc", refresh_token="rec-ref"),
+            user=SimpleNamespace(id="u-user-b", email="userb@example.com"),
+        )
+        anon_ok.auth.sign_out.side_effect = RuntimeError("revoke failed")
+        with (
+            patch("services.auth_service.create_anon_client", return_value=anon_ok),
+            patch("services.auth_service.write_audit_log"),
+            patch("services.auth_service.evict_user_sessions") as evict_mock,
+        ):
+            req = _make_request(
+                "POST",
+                "/api/auth/reset-password/confirm",
+                json_body={
+                    "token_hash": "hash-b",
+                    "type": "recovery",
+                    "new_password": "StrongPassword123",
+                    "confirm_password": "StrongPassword123",
+                },
+                headers={"cookie": "nl2sql_access_token=user-a-tok; nl2sql_refresh_token=user-a-ref"},
+            )
+            res = _run(web_app.api_auth_reset_confirm(req))
+        self.assertEqual(res.status_code, 200)
+        body = json.loads(res.body.decode("utf-8"))
+        self.assertFalse(body["revoked_other_sessions"])
+        self.assertIn("could not be revoked", body["message"].lower())
+        anon_ok.auth.verify_otp.assert_called_once_with({"token_hash": "hash-b", "type": "recovery"})
+        anon_ok.auth.set_session.assert_called_once_with("rec-acc", "rec-ref")
+        anon_ok.auth.update_user.assert_called_once_with({"password": "StrongPassword123"})
+        evict_mock.assert_called_once_with("u-user-b")
+        set_cookies = [v.decode("latin1") if isinstance(v, bytes) else v for k, v in res.raw_headers if k.lower() == b"set-cookie"]
+        self.assertTrue(any("nl2sql_access_token=" in c and "max-age=0" in c.lower() for c in set_cookies))
+
+        # 3. Signup confirmation via token_hash confirms without setting/replacing session cookies
+        anon_conf = MagicMock()
+        anon_conf.auth.verify_otp.return_value = SimpleNamespace(
+            session=None,
+            user=SimpleNamespace(id="u-new", email="new@example.com"),
+        )
+        with (
+            patch("services.auth_service.create_anon_client", return_value=anon_conf),
+            patch("services.auth_service.write_audit_log"),
+        ):
+            req_ce = _make_request(
+                "POST",
+                "/api/auth/confirm-email",
+                json_body={"token_hash": "signup-hash-1", "type": "signup"},
+                headers={"cookie": "nl2sql_access_token=existing-user-tok"},
+            )
+            res_ce = _run(web_app.api_auth_confirm_email(req_ce))
+        self.assertEqual(res_ce.status_code, 200)
+        self.assertIn("confirmed", json.loads(res_ce.body.decode("utf-8"))["message"].lower())
+        ce_cookies = [v for k, v in res_ce.raw_headers if k.lower() == b"set-cookie"]
+        self.assertEqual(ce_cookies, [])
+
+        # 4. recovery_access_token path is removed from /api/auth/update-password
+        req_legacy = _make_request(
+            "POST",
+            "/api/auth/update-password",
+            json_body={
+                "recovery_access_token": "tok-rec",
+                "new_password": "StrongPassword123",
+                "confirm_password": "StrongPassword123",
+            },
+        )
+        res_legacy = _run(web_app.api_auth_update_password(req_legacy))
+        self.assertEqual(res_legacy.status_code, 401)
+
+        # 5. In-app update_user_password requires current_password for email accounts, allows recent OAuth-only
+        email_user = AuthenticatedUser(
+            user_id="u-email",
+            email="email@example.com",
+            full_name="Email User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-email",
+            refresh_token="ref-email",
+        )
+        anon_pw = MagicMock()
+        anon_pw.auth.get_user.return_value = SimpleNamespace(
+            user=SimpleNamespace(id="u-email", app_metadata={"providers": ["email"]})
+        )
+        with (
+            patch("services.auth_service.verify_session", return_value=email_user),
+            patch("services.auth_service.write_audit_log"),
+        ):
+            with self.assertRaisesRegex(AuthenticationError, "Current password is required"):
+                update_user_password(
+                    "tok-email",
+                    "NewStrongPass123",
+                    current_password="",
+                    anon_client_factory=lambda: anon_pw,
+                    service_client_factory=lambda: MagicMock(),
+                )
+
+        # Google-only with recent sign-in succeeds even when sign_out fails, and evicts session cache
+        oauth_user = AuthenticatedUser(
+            user_id="u-google",
+            email="g@example.com",
+            full_name="Google User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-google",
+            refresh_token="ref-google",
+        )
+        anon_google = MagicMock()
+        anon_google.auth.get_user.return_value = SimpleNamespace(
+            user=SimpleNamespace(id="u-google", app_metadata={"providers": ["google"]})
+        )
+        anon_google.auth.sign_out.side_effect = RuntimeError("revoke fail")
+        with (
+            patch("services.auth_service.verify_session", return_value=oauth_user),
+            patch("services.auth_service._jwt_auth_age_seconds", return_value=60.0),
+            patch("services.auth_service.evict_user_sessions") as evict_g,
+            patch("services.auth_service.write_audit_log"),
+        ):
+            updated_g = update_user_password(
+                "tok-google",
+                "NewStrongPass123",
+                current_password="",
+                anon_client_factory=lambda: anon_google,
+                service_client_factory=lambda: MagicMock(),
+            )
+        self.assertFalse(updated_g.revoked_other_sessions)
+        evict_g.assert_called_once_with("u-google")
+
+        # 6. Post-update tenant lookup failure must NOT fail password update response
+        with (
+            patch("web_app.update_user_password", return_value=email_user),
+            patch("web_app.resolve_user_tenant_context", side_effect=RuntimeError("db blip")),
+        ):
+            req_ok = _make_request(
+                "POST",
+                "/api/auth/update-password",
+                json_body={"current_password": "Old1", "new_password": "NewStrongPassword123", "confirm_password": "NewStrongPassword123"},
+                headers={"cookie": "nl2sql_access_token=tok-email; nl2sql_refresh_token=ref-email"},
+            )
+            res_ok = _run(web_app.api_auth_update_password(req_ok))
+        self.assertEqual(res_ok.status_code, 200)
+
+        # 7. workspace.html binds ws-change-pw-form and ws-delete-acct-btn exactly once
+        root_dir = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root_dir, "web", "workspace.html"), "r", encoding="utf-8") as fh:
+            ws_html = fh.read()
+        self.assertEqual(ws_html.count('document.getElementById("ws-change-pw-form")'), 1)
+        self.assertEqual(ws_html.count('document.getElementById("ws-delete-acct-btn")'), 1)
+
+        # 8. reset_password.html & confirm_email.html strip token_hash from URL on load
+        with open(os.path.join(root_dir, "web", "reset_password.html"), "r", encoding="utf-8") as fh:
+            rp_html = fh.read()
+        with open(os.path.join(root_dir, "web", "confirm_email.html"), "r", encoding="utf-8") as fh:
+            ce_html = fh.read()
+        self.assertIn("history.replaceState", rp_html)
+        self.assertIn("/api/auth/reset-password/confirm", rp_html)
+        self.assertIn("history.replaceState", ce_html)
+        self.assertIn("/api/auth/confirm-email", ce_html)
+
 
 if __name__ == "__main__":
     unittest.main()
