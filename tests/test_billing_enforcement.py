@@ -1478,6 +1478,107 @@ class Milestone2BillingTests(unittest.TestCase):
             reset_ai_request_context(tok)
         self.assertNotIn(key, ai_gateway._DEFERRED_TRIAL_INFLIGHT)
 
+    def test_get_platform_limits_fails_closed_on_db_error_and_default_solo_quota_is_25(self):
+        from services.billing_service import DEFAULT_PLATFORM_LIMITS, get_platform_limits
+
+        self.assertEqual(DEFAULT_PLATFORM_LIMITS["solo_free_quota_total"], "25")
+
+        def _failing_factory():
+            raise RuntimeError("db connection lost")
+
+        # Non-schema DB error fails closed even outside prod
+        with patch.dict(os.environ, {"APP_ENV": "dev", "BILLING_FAIL_CLOSED": "0"}, clear=False):
+            with self.assertRaises(BillingBlockedError) as ctx:
+                get_platform_limits(service_client_factory=_failing_factory)
+            self.assertEqual(ctx.exception.code, "billing_unavailable")
+            self.assertEqual(ctx.exception.status_code, 503)
+
+        def _missing_table_factory():
+            err = RuntimeError("relation platform_limits does not exist")
+            err.code = "42P01"
+            raise err
+
+        # Missing schema falls back in dev, but fails closed in prod / strict mode
+        with patch.dict(os.environ, {"APP_ENV": "dev", "BILLING_FAIL_CLOSED": "0"}, clear=False):
+            dev_limits = get_platform_limits(service_client_factory=_missing_table_factory)
+            self.assertEqual(dev_limits["solo_free_quota_total"], "25")
+
+        with patch.dict(os.environ, {"APP_ENV": "production", "BILLING_FAIL_CLOSED": "0"}, clear=False):
+            with self.assertRaises(BillingBlockedError) as ctx_prod:
+                get_platform_limits(service_client_factory=_missing_table_factory)
+            self.assertEqual(ctx_prod.exception.code, "billing_unavailable")
+            self.assertEqual(ctx_prod.exception.status_code, 503)
+
+        with patch.dict(os.environ, {"APP_ENV": "dev", "BILLING_FAIL_CLOSED": "1"}, clear=False):
+            with self.assertRaises(BillingBlockedError) as ctx_strict:
+                get_platform_limits(service_client_factory=_missing_table_factory)
+            self.assertEqual(ctx_strict.exception.code, "billing_unavailable")
+            self.assertEqual(ctx_strict.exception.status_code, 503)
+
+    def test_reserve_rpcs_fail_closed_on_missing_or_malformed_allowed(self):
+        from services.billing_service import (
+            reserve_public_demo_usage,
+            reserve_solo_usage,
+            reserve_tenant_usage,
+        )
+
+        class _StaticRpcClient:
+            def __init__(self, response):
+                self._response = response
+
+            def rpc(self, _name: str, _params: dict):
+                resp = self._response
+                return type("RpcCall", (), {"execute": lambda _self: resp})()
+
+        bad_responses = [
+            None,
+            MagicMock(data=None),
+            MagicMock(data={}),
+            MagicMock(data={"reason": "unknown"}),
+            MagicMock(data={"allowed": "true"}),
+            MagicMock(data={"allowed": 1}),
+            MagicMock(data=["unexpected"]),
+        ]
+        for bad_resp in bad_responses:
+            factory = lambda r=bad_resp: _StaticRpcClient(r)
+            with self.assertRaises(BillingBlockedError) as ctx_s:
+                reserve_solo_usage(
+                    request_id="req-s",
+                    user_id="u-1",
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    limits={"solo_free_quota_total": "25"},
+                    service_client_factory=factory,
+                )
+            self.assertEqual(ctx_s.exception.code, "billing_unavailable")
+            self.assertEqual(ctx_s.exception.status_code, 503)
+
+            with self.assertRaises(BillingBlockedError) as ctx_d:
+                reserve_public_demo_usage(
+                    request_id="req-d",
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    limits={"public_demo_daily_cap": "200"},
+                    service_client_factory=factory,
+                )
+            self.assertEqual(ctx_d.exception.code, "billing_unavailable")
+            self.assertEqual(ctx_d.exception.status_code, 503)
+
+            with self.assertRaises(BillingBlockedError) as ctx_t:
+                reserve_tenant_usage(
+                    request_id="req-t",
+                    tenant_id="t-1",
+                    user_id="u-1",
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    key_source="platform",
+                    estimated_tokens=10,
+                    reserved_minor=1,
+                    service_client_factory=factory,
+                )
+            self.assertEqual(ctx_t.exception.code, "billing_unavailable")
+            self.assertEqual(ctx_t.exception.status_code, 503)
+
 
 if __name__ == "__main__":
     unittest.main()

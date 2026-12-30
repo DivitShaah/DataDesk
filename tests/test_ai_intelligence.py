@@ -39,6 +39,9 @@ class AIIntelligenceTests(unittest.TestCase):
     def test_detect_language_for_en_hi_mr_and_hinglish(self):
         self.assertEqual(detect_language("Show top 5 employees by salary"), "en")
         self.assertEqual(detect_language("सबसे ज्यादा सैलरी वाले 5 लोग दिखाओ"), "hi")
+        # Shared Hindi/Marathi nouns without Marathi markers must stay Hindi
+        self.assertEqual(detect_language("सभी कर्मचारी दिखाओ"), "hi")
+        self.assertEqual(detect_language("सभी विभाग दिखाओ"), "hi")
         self.assertEqual(
             detect_language("प्रत्येक विभागातील सरासरी पगार किती आहे ते दाखवा"),
             "mr",
@@ -47,6 +50,8 @@ class AIIntelligenceTests(unittest.TestCase):
             detect_language("Sabse zyada salary wale top 5 employees dikhao"),
             "hinglish",
         )
+        for token in ("kitni", "kaun", "kya", "dikha", "bata"):
+            self.assertEqual(detect_language(f"employees {token}"), "hinglish")
 
     def test_aggregate_summary_never_sends_raw_pii_to_groq(self):
         df = pd.DataFrame(

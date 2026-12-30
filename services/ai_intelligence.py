@@ -27,8 +27,6 @@ _MARATHI_MARKERS = (
     "कोणत्या",
     "दाखवा",
     "सांगा",
-    "कर्मचारी",
-    "विभाग",
     "पगार",
     "यादी",
 )
@@ -108,7 +106,20 @@ def detect_language(question: str) -> str:
     words = set(re.findall(r"[a-z]+", text.lower()))
     if len(words & _HINGLISH_MARKERS) >= 2:
         return "hinglish"
-    if words & {"dikhao", "batao", "kitne", "kitna", "sabse", "dakhva", "sanga"}:
+    if words & {
+        "dikhao",
+        "dikha",
+        "batao",
+        "bata",
+        "kitne",
+        "kitna",
+        "kitni",
+        "kaun",
+        "kya",
+        "sabse",
+        "dakhva",
+        "sanga",
+    }:
         return "hinglish"
 
     return "en"

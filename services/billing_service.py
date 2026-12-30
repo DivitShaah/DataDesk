@@ -24,7 +24,7 @@ DEFAULT_PLATFORM_LIMITS: dict[str, str] = {
     "uncertain_daily_cap_per_tenant": "10",
     "uncertain_daily_cap_per_solo_user": "3",
     "public_demo_daily_cap": "200",
-    "solo_free_quota_total": "40",
+    "solo_free_quota_total": "25",
     "default_tenant_free_quota": "50",
     "max_prompt_chars": "24000",
     "max_output_tokens": "1500",
@@ -246,9 +246,9 @@ def get_platform_limits(*, service_client_factory=None) -> dict[str, str]:
             k = str(row.get("key") or "")
             if k:
                 limits[k] = str(row.get("value") or "")
-    except Exception:
-        # Safe in-memory defaults remain active; platform-funded caps still fail closed in check_platform_caps().
-        pass
+    except Exception as exc:
+        if not _is_missing_billing_schema_error(exc):
+            _raise_billing_unavailable(exc)
     env_kill = (get_setting("PLATFORM_AI_KILL_SWITCH") or os.environ.get("PLATFORM_AI_KILL_SWITCH") or "").strip().lower()
     if env_kill in ("1", "true", "yes", "on"):
         limits["platform_kill_switch"] = "true"
@@ -543,7 +543,7 @@ def reserve_solo_usage(
     service_client_factory=None,
 ) -> dict[str, Any]:
     """Atomically reserve 1 solo free-allowance slot & uncertain cap before calling provider."""
-    default_quota = max(int(limits.get("solo_free_quota_total") or 40), 0)
+    default_quota = max(int(limits.get("solo_free_quota_total") or 25), 0)
     uncertain_cap = max(int(limits.get("uncertain_daily_cap_per_solo_user") or 3), 1)
     clean_step = step if step in _VALID_AGENT_STEPS else None
     rpc_params: dict[str, Any] = {
@@ -573,8 +573,9 @@ def reserve_solo_usage(
                 res = svc.rpc("billing_reserve_solo_usage", rpc_params).execute()
             else:
                 raise
-        payload = res.data if isinstance(res.data, dict) else {}
-        if payload and payload.get("allowed") is False:
+        raw_data = getattr(res, "data", None)
+        payload = raw_data if isinstance(raw_data, dict) else {}
+        if payload.get("allowed") is False:
             reason = str(payload.get("reason") or "solo_quota_exhausted")
             if reason == "global_daily_cap":
                 raise BillingBlockedError(
@@ -592,6 +593,8 @@ def reserve_solo_usage(
                 "solo_quota_exhausted",
                 "Create or join a company to continue.",
             )
+        if payload.get("allowed") is not True:
+            _raise_billing_unavailable(ValueError("Malformed billing_reserve_solo_usage RPC response"))
         return payload
     except BillingBlockedError:
         raise
@@ -667,8 +670,9 @@ def reserve_public_demo_usage(
     try:
         svc = (service_client_factory or create_service_client)()
         res = svc.rpc("billing_reserve_public_demo_usage", rpc_params).execute()
-        payload = res.data if isinstance(res.data, dict) else {}
-        if payload and payload.get("allowed") is False:
+        raw_data = getattr(res, "data", None)
+        payload = raw_data if isinstance(raw_data, dict) else {}
+        if payload.get("allowed") is False:
             reason = str(payload.get("reason") or "public_demo_daily_cap")
             if reason == "global_daily_cap":
                 raise BillingBlockedError(
@@ -681,6 +685,8 @@ def reserve_public_demo_usage(
                 "Public Demo daily AI limit reached. Sign in to continue.",
                 status_code=429,
             )
+        if payload.get("allowed") is not True:
+            _raise_billing_unavailable(ValueError("Malformed billing_reserve_public_demo_usage RPC response"))
         return payload
     except BillingBlockedError:
         raise
@@ -782,7 +788,8 @@ def reserve_tenant_usage(
                 res = svc.rpc("billing_reserve_usage", rpc_params).execute()
             else:
                 raise
-        data = res.data if isinstance(res.data, dict) else {}
+        raw_data = getattr(res, "data", None)
+        data = raw_data if isinstance(raw_data, dict) else {}
         if data.get("allowed") is False:
             reason = str(data.get("reason") or "blocked")
             if reason == "global_daily_cap":
@@ -800,6 +807,8 @@ def reserve_tenant_usage(
                 "insufficient_credits",
                 "Insufficient credits balance. Add your own API key or top up credits to continue.",
             )
+        if data.get("allowed") is not True:
+            _raise_billing_unavailable(ValueError("Malformed billing_reserve_usage RPC response"))
         return data
     except BillingBlockedError:
         raise
@@ -927,7 +936,7 @@ def get_tenant_billing_summary(
     """Return billing status: full summary for Company Admin, read-only quota line for others."""
     if not tenant_id:
         limits = get_platform_limits(service_client_factory=service_client_factory)
-        default_solo = int(limits.get("solo_free_quota_total") or 40)
+        default_solo = int(limits.get("solo_free_quota_total") or 25)
         used = 0
         has_solo_key = False
         solo_provider = "groq"
