@@ -4511,8 +4511,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
           method: "POST",
           body: JSON.stringify({
             current_password: curPw,
-            new_password: newPw,
-            password: newPw
+            new_password: newPw
           })
         });
         if(!res.ok){
@@ -4558,7 +4557,6 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
               method: "DELETE",
               body: JSON.stringify({
                 confirmation: confText,
-                confirm: confText,
                 current_password: curPw
               })
             });
