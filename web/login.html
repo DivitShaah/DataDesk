@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DataDesk — Sign in</title>
+<meta name="description" content="Sign in or create a free DataDesk account to query PostgreSQL, Supabase, and uploaded datasets with validated read-only SQL.">
+<link rel="canonical" href="/login">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2309090b'/%3E%3Cg fill='%23ffffff' transform='translate(12 12) scale(0.74) translate(-12 -12) rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,6 +28,9 @@ button,input{font-family:inherit;color:inherit}
 /* Left visual + editorial pitch */
 .left{position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:28px 40px 44px;min-height:100vh}
 .left video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:1;z-index:0}
+.left video::-webkit-media-controls,.left video::-webkit-media-controls-start-playback-button{display:none!important;-webkit-appearance:none}
+.bg-toggle{position:absolute;right:20px;bottom:20px;z-index:3;height:30px;padding:0 11px;border-radius:7px;border:1px solid rgba(255,255,255,.22);background:rgba(12,12,14,.62);color:#e4e4e7;font-size:12px;font-weight:500;cursor:pointer;backdrop-filter:blur(10px);transition:border-color .18s,background .18s,color .18s}
+.bg-toggle:hover{border-color:rgba(255,255,255,.45);background:rgba(255,255,255,.12);color:#fff}
 .left::after{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(0,0,0,.35) 0%,rgba(0,0,0,.15) 42%,rgba(0,0,0,.78) 100%);pointer-events:none}
 .left-top,.left-bottom{position:relative;z-index:2}
 .left-top{display:flex;align-items:center;justify-content:space-between;gap:16px}
@@ -158,6 +163,7 @@ button,input{font-family:inherit;color:inherit}
         <p class="anim" style="--d:.24s">Connect PostgreSQL or Supabase databases with encrypted credentials, validated read-only queries, and multi-lingual intelligence.</p>
       </div>
     </div>
+    <button type="button" class="bg-toggle" id="bg-video-toggle" aria-pressed="false" aria-label="Pause background video">Pause bg</button>
   </section>
 
   <!-- RIGHT: Floating dark auth card -->
@@ -166,17 +172,17 @@ button,input{font-family:inherit;color:inherit}
       <h1 class="card-title" id="auth-heading">Sign in to <em>DataDesk</em></h1>
       <p class="card-sub" id="auth-sub">Open your database workspace</p>
 
-      <div class="mode-tabs" role="tablist">
-        <button type="button" class="mode-tab active" data-mode="login">Sign In</button>
-        <button type="button" class="mode-tab" data-mode="signup">Start Free</button>
-        <button type="button" class="mode-tab" data-mode="reset">Reset Key</button>
+      <div class="mode-tabs" role="tablist" aria-label="Authentication modes">
+        <button type="button" class="mode-tab active" id="tab-login" role="tab" aria-selected="true" aria-controls="form-login" data-mode="login">Sign In</button>
+        <button type="button" class="mode-tab" id="tab-signup" role="tab" aria-selected="false" aria-controls="form-signup" data-mode="signup">Start Free</button>
+        <button type="button" class="mode-tab" id="tab-reset" role="tab" aria-selected="false" aria-controls="form-reset" data-mode="reset">Reset Key</button>
       </div>
 
       <div id="auth-feedback" class="feedback" role="status" aria-live="polite"></div>
       <input type="text" id="hp-website" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
 
       <!-- LOGIN FORM -->
-      <form id="form-login">
+      <form id="form-login" role="tabpanel" aria-labelledby="tab-login">
         <div class="field">
           <label class="field-label" for="login-company">Company code <span style="color:#71717a;font-weight:400">(optional for solo/demo)</span></label>
           <input class="input" id="login-company" type="text" autocomplete="organization" placeholder="e.g. acme-corp">
@@ -189,7 +195,7 @@ button,input{font-family:inherit;color:inherit}
           <label class="field-label" for="login-password">Password</label>
           <div class="input-wrap">
             <input class="input input--pw" id="login-password" type="password" autocomplete="current-password" required placeholder="Enter your password">
-            <button type="button" class="reveal" data-target="login-password" aria-label="Show password">
+            <button type="button" class="reveal" data-target="login-password" aria-label="Show password" aria-pressed="false">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
@@ -205,11 +211,11 @@ button,input{font-family:inherit;color:inherit}
       </form>
 
       <!-- SIGN UP FORM -->
-      <form id="form-signup" class="hidden">
-        <div class="mode-tabs su-mode-tabs">
-          <button type="button" class="mode-tab active" data-su-mode="solo">Solo</button>
-          <button type="button" class="mode-tab" data-su-mode="create_company">Create Company</button>
-          <button type="button" class="mode-tab" data-su-mode="join_company">Join via Invite</button>
+      <form id="form-signup" class="hidden" role="tabpanel" aria-labelledby="tab-signup">
+        <div class="mode-tabs su-mode-tabs" role="tablist" aria-label="Account type">
+          <button type="button" class="mode-tab active" role="tab" aria-selected="true" aria-controls="form-signup" data-su-mode="solo">Solo</button>
+          <button type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="su-create-fields" data-su-mode="create_company">Create Company</button>
+          <button type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="su-join-fields" data-su-mode="join_company">Join via Invite</button>
         </div>
         <div id="su-create-fields" class="field-grid-2 hidden">
           <div class="field">
@@ -246,7 +252,7 @@ button,input{font-family:inherit;color:inherit}
             <label class="field-label" for="signup-password">Password (min 8)</label>
             <div class="input-wrap">
               <input class="input input--pw" id="signup-password" type="password" autocomplete="new-password" required minlength="8" placeholder="Min 8 chars">
-              <button type="button" class="reveal" data-target="signup-password" aria-label="Show password">
+              <button type="button" class="reveal" data-target="signup-password" aria-label="Show password" aria-pressed="false">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></svg>
               </button>
             </div>
@@ -267,7 +273,7 @@ button,input{font-family:inherit;color:inherit}
       </form>
 
       <!-- RESET PASSWORD FORM -->
-      <form id="form-reset" class="hidden">
+      <form id="form-reset" class="hidden" role="tabpanel" aria-labelledby="tab-reset">
         <div class="field" style="margin-bottom:18px">
           <label class="field-label" for="reset-email">Registered email</label>
           <input class="input" id="reset-email" type="email" autocomplete="email" required placeholder="you@company.com">
@@ -437,7 +443,11 @@ button,input{font-family:inherit;color:inherit}
 
   function setMode(mode){
     if(!modeMeta[mode]) mode = "login";
-    document.querySelectorAll("[data-mode]").forEach(function(b){ b.classList.toggle("active", b.dataset.mode === mode); });
+    document.querySelectorAll("[data-mode]").forEach(function(b){
+      var isAct = b.dataset.mode === mode;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
     ["login","signup","reset"].forEach(function(m){ document.getElementById("form-"+m).classList.toggle("hidden", m !== mode); });
     document.getElementById("auth-heading").innerHTML = modeMeta[mode].h;
     document.getElementById("auth-sub").textContent = modeMeta[mode].s;
@@ -458,6 +468,7 @@ button,input{font-family:inherit;color:inherit}
       var show = input.type === "password";
       input.type = show ? "text" : "password";
       btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
     });
   });
 
@@ -496,7 +507,11 @@ button,input{font-family:inherit;color:inherit}
     document.querySelectorAll("[data-su-mode]").forEach(function(b){
       b.addEventListener("click", function(){
         suMode = b.dataset.suMode;
-        document.querySelectorAll("[data-su-mode]").forEach(function(x){ x.classList.toggle("active", x===b); });
+        document.querySelectorAll("[data-su-mode]").forEach(function(x){
+          var isAct = x === b;
+          x.classList.toggle("active", isAct);
+          x.setAttribute("aria-selected", isAct ? "true" : "false");
+        });
         document.getElementById("su-create-fields").classList.toggle("hidden", suMode !== "create_company");
         document.getElementById("su-join-fields").classList.toggle("hidden", suMode !== "join_company");
       });
@@ -621,6 +636,30 @@ button,input{font-family:inherit;color:inherit}
     }
   }
   document.getElementById("oauth-google-btn").addEventListener("click", function(){ startOAuth("google"); });
+
+  (function(){
+    var v = document.querySelector(".left video");
+    var toggleBtn = document.getElementById("bg-video-toggle");
+    if(!v) return;
+    var rm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)");
+    var paused = Boolean(rm && rm.matches);
+    function syncToggle(){
+      if(!toggleBtn) return;
+      toggleBtn.textContent = paused ? "Play bg" : "Pause bg";
+      toggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", paused ? "Play background video" : "Pause background video");
+    }
+    function applyPaused(nextPaused){
+      paused = Boolean(nextPaused);
+      if(paused){ v.pause(); }
+      else { try{ var p = v.play(); if(p && p.catch) p.catch(function(){}); }catch(_e){} }
+      syncToggle();
+    }
+    if(paused){ v.removeAttribute("autoplay"); v.pause(); }
+    syncToggle();
+    if(toggleBtn){ toggleBtn.addEventListener("click", function(){ applyPaused(!paused); }); }
+    if(rm && rm.addEventListener){ rm.addEventListener("change", function(e){ if(e.matches) applyPaused(true); }); }
+  })();
 
   setMode(params.get("mode") || "login");
 })();

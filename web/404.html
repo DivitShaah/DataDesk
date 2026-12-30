@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DataDesk — 404</title>
+<meta name="description" content="Page not found on DataDesk. Return to the home page to query databases in plain language with read-only SQL validation.">
+<link rel="canonical" href="/404">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2309090b'/%3E%3Cg fill='%23ffffff' transform='translate(12 12) scale(0.74) translate(-12 -12) rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -16,6 +18,10 @@ a{color:inherit;text-decoration:none}
 
 .page{position:relative;min-height:100svh;width:100%;background:#000000;overflow-x:hidden}
 .bg-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:1;z-index:0;pointer-events:none}
+.bg-video::-webkit-media-controls,.bg-video::-webkit-media-controls-start-playback-button{display:none!important;-webkit-appearance:none}
+.bg-toggle{position:fixed;left:20px;bottom:20px;z-index:10;height:32px;padding:0 12px;border-radius:7px;border:1px solid rgba(255,255,255,.22);background:rgba(12,12,14,.65);color:#e4e4e7;font-size:12px;font-weight:500;cursor:pointer;backdrop-filter:blur(10px);transition:border-color .18s,background .18s,color .18s}
+.bg-toggle:hover{border-color:rgba(255,255,255,.45);background:rgba(255,255,255,.12);color:#fff}
+.bg-toggle:focus-visible,.cta-home:focus-visible,.brand:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 
 .brand{position:absolute;top:80px;left:50%;transform:translateX(-50%);z-index:2;display:inline-flex;align-items:center;gap:10px;height:40px;color:#ffffff;font-size:19px;font-weight:600;letter-spacing:-0.03em;white-space:nowrap}
 .brand svg{width:26px;height:26px;flex-shrink:0}
@@ -26,6 +32,8 @@ a{color:inherit;text-decoration:none}
 .divider{width:424px;height:1px;background:#ffffff}
 .message{width:100%;font-size:24px;font-weight:500;line-height:1.22;letter-spacing:-0.025em;color:#ffffff}
 .message em{font-family:"Instrument Serif","Times New Roman",Times,serif;font-style:italic;font-weight:400;font-size:1.12em;color:#e0e0e0}
+.cta-home{display:inline-flex;align-items:center;justify-content:center;height:44px;padding:0 22px;border-radius:8px;background:#f4f4f6;color:#111113;border:1px solid #f4f4f6;font-size:14.5px;font-weight:500;transition:background-color .18s,border-color .18s}
+.cta-home:hover{background:#ffffff;border-color:#ffffff}
 
 @media (max-width:640px){
   .brand{top:32px;transform:translateX(-50%) scale(0.85)}
@@ -34,8 +42,13 @@ a{color:inherit;text-decoration:none}
   .divider{width:100%}
   .message{font-size:clamp(16px,4.5vw,20px);letter-spacing:-0.02em}
 }
-@media (max-height:560px){
-  .page{min-height:620px}
+@media (max-height:640px){
+  .page{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;padding:24px 20px 64px;min-height:100svh}
+  .brand{position:relative;top:auto;left:auto;transform:none}
+  .center-group{position:relative;top:auto;left:auto;transform:none;width:min(100%,420px);gap:20px}
+  .code-404{font-size:clamp(108px,26vh,180px)}
+  .divider{width:100%}
+  .message{font-size:clamp(16px,3.2vh,22px)}
 }
 </style>
 </head>
@@ -51,8 +64,10 @@ a{color:inherit;text-decoration:none}
   <section class="center-group">
     <h1 class="code-404">404</h1>
     <div class="divider" aria-hidden="true"></div>
-    <p class="message">The path may be broken, but your <em>queries</em> aren&#8217;t. Let&#8217;s get you back</p>
+    <p class="message">The path may be broken, but your <em>queries</em> aren&#8217;t. Let&#8217;s get you back home.</p>
+    <a class="cta-home" href="/">Back to Home</a>
   </section>
+  <button type="button" class="bg-toggle" id="bg-video-toggle" aria-pressed="false" aria-label="Pause background video">Pause bg</button>
 </main>
 <script>
 (function(){
@@ -66,12 +81,29 @@ a{color:inherit;text-decoration:none}
   v1.parentNode.insertBefore(v2, v1.nextSibling);
   [v1, v2].forEach(function(v){ v.muted=true; v.defaultMuted=true; v.playsInline=true; v.loop=false; });
   var cur = v1, nxt = v2, fading = false, targetOp = getComputedStyle(v1).opacity || '1';
-  var kick = function(v){ try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
-  kick(cur);
+  var rm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+  var paused = Boolean(rm && rm.matches);
+  var toggleBtn = document.getElementById('bg-video-toggle');
+  function syncToggle(){
+    if(!toggleBtn) return;
+    toggleBtn.textContent = paused ? 'Play bg' : 'Pause bg';
+    toggleBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    toggleBtn.setAttribute('aria-label', paused ? 'Play background video' : 'Pause background video');
+  }
+  var kick = function(v){ if(paused) return; try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
+  function applyPaused(nextPaused){
+    paused = Boolean(nextPaused);
+    if(paused){ v1.pause(); v2.pause(); } else { kick(cur); }
+    syncToggle();
+  }
+  if(paused){ v1.removeAttribute('autoplay'); v1.pause(); v2.pause(); } else { kick(cur); }
+  syncToggle();
+  if(toggleBtn){ toggleBtn.addEventListener('click', function(){ applyPaused(!paused); }); }
+  if(rm && rm.addEventListener){ rm.addEventListener('change', function(e){ if(e.matches) applyPaused(true); }); }
   cur.addEventListener('canplay', function(){ kick(cur); }, {once:true});
   document.addEventListener('touchstart', function(){ kick(cur); }, {once:true, passive:true});
   function onTick(){
-    if(fading || !cur.duration || isNaN(cur.duration)) return;
+    if(paused || fading || !cur.duration || isNaN(cur.duration)) return;
     if(cur.currentTime >= cur.duration - 1.2){
       fading = true; nxt.currentTime = 0; kick(nxt);
       nxt.style.opacity = targetOp; cur.style.opacity = '0';
@@ -79,8 +111,8 @@ a{color:inherit;text-decoration:none}
     }
   }
   v1.addEventListener('timeupdate', onTick); v2.addEventListener('timeupdate', onTick);
-  v1.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
-  v2.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
+  v1.addEventListener('ended', function(){ if(!paused && !fading){ cur.currentTime = 0; kick(cur); } });
+  v2.addEventListener('ended', function(){ if(!paused && !fading){ cur.currentTime = 0; kick(cur); } });
 })();
 </script>
 </body>

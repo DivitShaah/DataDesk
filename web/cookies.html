@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cookie Policy — DataDesk</title>
+<meta name="description" content="DataDesk Cookie Policy explaining strictly necessary authentication cookies and essential browser storage.">
+<link rel="canonical" href="/cookies">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2309090b'/%3E%3Cg fill='%23ffffff' transform='translate(12 12) scale(0.74) translate(-12 -12) rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -28,10 +30,12 @@ h1 em{font-family:"Instrument Serif",serif;font-style:italic;color:#9a9a9a;font-
 h2{font-size:18px;font-weight:600;margin:28px 0 10px;color:#f4f4f5}
 p,li{font-size:15px;color:#c4c4ca;margin-bottom:12px}
 ul{padding-left:20px;margin-bottom:16px}
-table{width:100%;border-collapse:collapse;margin:16px 0 24px;font-size:14px}
+.table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin:16px 0 24px}
+table{width:100%;border-collapse:collapse;margin:0;font-size:14px}
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.12)}
 th{color:#fff;font-weight:600}
 td{color:#c4c4ca}
+@media (max-width:480px){.table-wrap table{min-width:500px}}
 footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.12);display:flex;gap:18px;flex-wrap:wrap;font-size:13.5px;color:#8e8e93}
 </style>
 </head>
@@ -53,6 +57,7 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
     <p>DataDesk uses <strong>strictly necessary cookies and browser storage only</strong>. We do not use analytics, advertising, or third-party tracking cookies.</p>
 
     <h2>1. Essential Cookies &amp; Storage</h2>
+    <div class="table-wrap">
     <table>
       <thead>
         <tr><th>Name</th><th>Purpose</th><th>Type &amp; Attributes</th></tr>
@@ -62,9 +67,11 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
         <tr><td><code>nl2sql_refresh_token</code></td><td>Maintains session continuity across page reloads</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
         <tr><td><code>nl2sql_company_slug</code></td><td>Remembers your active company workspace context</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
         <tr><td><code>nl2sql_cookie_ack</code></td><td>Remembers dismissal of the essential cookie notice</td><td>Essential Local Storage</td></tr>
+        <tr><td><code>nl2sql_user_hint</code></td><td>Caches non-sensitive display hint (email and role) to prevent header flashing on load</td><td>Essential Local Storage</td></tr>
         <tr><td><code>nl2sql_hero_seen</code></td><td>Prevents replaying entrance animations on reload</td><td>Essential Session Storage</td></tr>
       </tbody>
     </table>
+    </div>
 
     <h2>2. Browser Controls &amp; Consent</h2>
     <p>Because DataDesk sets only strictly necessary authentication/workspace cookies and uses zero third-party analytics or marketing cookies, we display a transparent essential-cookie notice rather than an advertising consent banner. You can clear cookies or browser storage at any time in your browser settings, or sign out to invalidate your session.</p>

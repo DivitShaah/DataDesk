@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DataDesk — Operational AI Data Infrastructure</title>
+<meta name="description" content="Query PostgreSQL, Supabase, and uploaded datasets in plain language with SQLGlot AST read-only validation, charts, and multi-lingual summaries.">
+<link rel="canonical" href="/">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2309090b'/%3E%3Cg fill='%23ffffff' transform='translate(12 12) scale(0.74) translate(-12 -12) rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -37,6 +39,8 @@ button,input,select,textarea{font-family:inherit;color:inherit}
 .hero-photo video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:1;pointer-events:none}
 .hero-photo video::-webkit-media-controls,.hero-photo video::-webkit-media-controls-start-playback-button{display:none!important;-webkit-appearance:none}
 .hero-photo::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.04) 45%,rgba(0,0,0,.62) 85%,rgba(0,0,0,.92) 100%);pointer-events:none}
+.bg-toggle{position:fixed;left:20px;bottom:20px;z-index:90;height:30px;padding:0 11px;border-radius:7px;border:1px solid rgba(255,255,255,.22);background:rgba(12,12,14,.72);color:#e4e4e7;font-size:12px;font-weight:500;cursor:pointer;backdrop-filter:blur(10px);transition:border-color .18s,background .18s,color .18s}
+.bg-toggle:hover{border-color:rgba(255,255,255,.45);background:rgba(255,255,255,.12);color:#fff}
 
 /* First-viewport exact hero frame */
 .page{position:relative;z-index:1;display:grid;grid-template-rows:auto 1fr auto;min-height:100vh;min-height:100dvh}
@@ -267,6 +271,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 <a class="skip-link" href="#demo">Skip to Public Demo</a>
 <div class="grain"></div>
 <div class="hero-photo"><video autoplay muted loop playsinline webkit-playsinline preload="auto" disablePictureInPicture aria-hidden="true" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4"></video></div>
+<button type="button" class="bg-toggle" id="bg-video-toggle" aria-pressed="false" aria-label="Pause background video">Pause bg</button>
 
 <!-- HERO VIEWPORT -->
 <div class="page">
@@ -518,12 +523,29 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     v1.parentNode.insertBefore(v2, v1.nextSibling);
     [v1, v2].forEach(function(v){ v.muted=true; v.defaultMuted=true; v.playsInline=true; v.loop=false; });
     var cur = v1, nxt = v2, fading = false, targetOp = getComputedStyle(v1).opacity || '1';
-    var kick = function(v){ try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
-    kick(cur);
+    var rm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+    var paused = Boolean(rm && rm.matches);
+    var toggleBtn = document.getElementById('bg-video-toggle');
+    function syncToggle(){
+      if(!toggleBtn) return;
+      toggleBtn.textContent = paused ? 'Play bg' : 'Pause bg';
+      toggleBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+      toggleBtn.setAttribute('aria-label', paused ? 'Play background video' : 'Pause background video');
+    }
+    var kick = function(v){ if(paused) return; try{ var p=(v||cur).play(); if(p&&p.catch) p.catch(function(){}); }catch(_e){} };
+    function applyPaused(nextPaused){
+      paused = Boolean(nextPaused);
+      if(paused){ v1.pause(); v2.pause(); } else { kick(cur); }
+      syncToggle();
+    }
+    if(paused){ v1.removeAttribute('autoplay'); v1.pause(); v2.pause(); } else { kick(cur); }
+    syncToggle();
+    if(toggleBtn){ toggleBtn.addEventListener('click', function(){ applyPaused(!paused); }); }
+    if(rm && rm.addEventListener){ rm.addEventListener('change', function(e){ if(e.matches) applyPaused(true); }); }
     cur.addEventListener('canplay', function(){ kick(cur); }, {once:true});
     document.addEventListener('touchstart', function(){ kick(cur); }, {once:true, passive:true});
     function onTick(){
-      if(fading || !cur.duration || isNaN(cur.duration)) return;
+      if(paused || fading || !cur.duration || isNaN(cur.duration)) return;
       if(cur.currentTime >= cur.duration - 1.2){
         fading = true; nxt.currentTime = 0; kick(nxt);
         nxt.style.opacity = targetOp; cur.style.opacity = '0';
@@ -531,8 +553,8 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       }
     }
     v1.addEventListener('timeupdate', onTick); v2.addEventListener('timeupdate', onTick);
-    v1.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
-    v2.addEventListener('ended', function(){ if(!fading){ cur.currentTime = 0; kick(cur); } });
+    v1.addEventListener('ended', function(){ if(!paused && !fading){ cur.currentTime = 0; kick(cur); } });
+    v2.addEventListener('ended', function(){ if(!paused && !fading){ cur.currentTime = 0; kick(cur); } });
   })();
   var els=[].slice.call(document.querySelectorAll('.appear,.hero-photo'));
   if(sessionStorage.getItem('nl2sql_hero_seen')){
@@ -552,7 +574,12 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   b.addEventListener('click',function(){setMenu(!document.body.classList.contains('menu-open'))});
   document.querySelectorAll('#site-nav a').forEach(function(a){a.addEventListener('click',function(){setMenu(false)})});
   document.querySelector('.menu-backdrop').addEventListener('click',function(){setMenu(false)});
-  document.addEventListener('keydown',function(e){if(e.key==='Escape')setMenu(false)});
+  document.addEventListener('keydown',function(e){
+    if(e.key==='Escape' && document.body.classList.contains('menu-open')){
+      setMenu(false);
+      b.focus();
+    }
+  });
   window.matchMedia('(min-width:901px)').addEventListener('change',function(m){if(m.matches)setMenu(false)});
 
   /* Integrated DataDesk App Logic */
@@ -647,6 +674,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     document.body.removeChild(a);
   }
 
+  var chartGradSeq = 0;
   function renderAutoChart(columns, rows, chartSpec, mode){
     if(!columns || columns.length < 2 || !rows || rows.length < 2) return "";
     function toNum(v){
@@ -702,10 +730,11 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       var dots = pts.map(function(p, i){
         return '<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="4" fill="#6ee7b7" stroke="#0c0c0f" stroke-width="2"><title>'+esc(slice[i][labelCol])+': '+esc(fmtNum(vals[i]))+'</title></circle>';
       }).join("");
+      var gradId = "nlAreaGrad-" + (++chartGradSeq);
       bodyHtml = '<svg viewBox="0 0 '+w+' '+h+'" style="width:100%;height:175px;display:block;overflow:visible">' +
-        '<defs><linearGradient id="nlAreaGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.28"/><stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.01"/></linearGradient></defs>' +
+        '<defs><linearGradient id="'+gradId+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.28"/><stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.01"/></linearGradient></defs>' +
         grids +
-        '<polygon points="'+areaPts+'" fill="url(#nlAreaGrad)"/>' +
+        '<polygon points="'+areaPts+'" fill="url(#'+gradId+')"/>' +
         '<polyline fill="none" stroke="#6ee7b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="'+polyPts+'"/>' +
         dots + '</svg>' +
         '<div class="row-between muted" style="font-size:11px;padding-left:52px;margin-top:2px"><span>'+esc(slice[0][labelCol])+'</span><span>'+esc(slice[slice.length-1][labelCol])+'</span></div>';
@@ -778,7 +807,8 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       var card = document.createElement("div");
       card.className = "panel";
       if(item.status !== "ok"){
-        card.innerHTML = '<div class="error-box">Sub-query '+(idx+1)+' failed ('+esc(item.status)+').</div>';
+        var itemDetail = item.error ? ': ' + esc(item.error) : '.';
+        card.innerHTML = '<div class="error-box">Sub-query '+(idx+1)+' failed ('+esc(item.status)+')'+itemDetail+'</div>';
         containerEl.appendChild(card);
         return;
       }
@@ -796,9 +826,19 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         truncNote +
         renderTableHtml(item.columns, item.rows);
       card.querySelector(".copy-sql-btn").addEventListener("click", function(e){
-        navigator.clipboard && navigator.clipboard.writeText(item.sql || "");
-        e.target.textContent = "Copied";
-        setTimeout(function(){ e.target.textContent = "Copy SQL"; }, 1200);
+        var btn = e.currentTarget;
+        if(navigator.clipboard && navigator.clipboard.writeText){
+          navigator.clipboard.writeText(item.sql || "").then(function(){
+            btn.textContent = "Copied";
+            setTimeout(function(){ btn.textContent = "Copy SQL"; }, 1200);
+          }).catch(function(){
+            btn.textContent = "Copy failed";
+            setTimeout(function(){ btn.textContent = "Copy SQL"; }, 1500);
+          });
+        } else {
+          btn.textContent = "Copy unavailable";
+          setTimeout(function(){ btn.textContent = "Copy SQL"; }, 1500);
+        }
       });
       card.querySelector(".export-pdf-btn").addEventListener("click", function(){
         downloadPdf(item.columns || [], item.rows || [], item.sql || "", "nl2sql_report_" + (idx + 1));
@@ -950,19 +990,47 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   };
 
   var modalEl = document.getElementById("info-modal");
-  function closeModal(){ modalEl.classList.add("hidden"); }
+  var modalCloseBtn = document.getElementById("modal-close-btn");
+  var lastModalTrigger = null;
+  function getModalFocusable(){
+    return [].slice.call(modalEl.querySelectorAll('a[href],button:not([disabled]),textarea,input,select,[tabindex]:not([tabindex="-1"])'))
+      .filter(function(el){ return el.offsetParent !== null; });
+  }
+  function closeModal(){
+    if(modalEl.classList.contains("hidden")) return;
+    modalEl.classList.add("hidden");
+    if(lastModalTrigger && typeof lastModalTrigger.focus === "function"){
+      lastModalTrigger.focus();
+      lastModalTrigger = null;
+    }
+  }
   document.querySelectorAll("[data-modal]").forEach(function(btn){
     btn.addEventListener("click", function(){
       var item = modalContent[btn.dataset.modal];
       if(!item) return;
+      lastModalTrigger = document.activeElement;
       document.getElementById("modal-title").innerHTML = item.title;
       document.getElementById("modal-body").innerHTML = item.html;
       modalEl.classList.remove("hidden");
+      if(modalCloseBtn) modalCloseBtn.focus();
     });
   });
-  document.getElementById("modal-close-btn").addEventListener("click", closeModal);
+  modalCloseBtn.addEventListener("click", closeModal);
   modalEl.addEventListener("click", function(e){ if(e.target === modalEl) closeModal(); });
-  document.addEventListener("keydown", function(e){ if(e.key === "Escape") closeModal(); });
+  document.addEventListener("keydown", function(e){
+    if(modalEl.classList.contains("hidden")) return;
+    if(e.key === "Escape"){ e.preventDefault(); closeModal(); return; }
+    if(e.key === "Tab"){
+      var focusable = getModalFocusable();
+      if(!focusable.length) return;
+      var first = focusable[0], last = focusable[focusable.length - 1];
+      if(e.shiftKey && (document.activeElement === first || !modalEl.contains(document.activeElement))){
+        e.preventDefault(); last.focus();
+      } else if(!e.shiftKey && (document.activeElement === last || !modalEl.contains(document.activeElement))){
+        e.preventDefault(); first.focus();
+      }
+    }
+  });
 
   if(window.location.hash && window.location.hash.indexOf("access_token=") !== -1){
     var hp = new URLSearchParams(window.location.hash.slice(1));
@@ -992,7 +1060,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   // Animated How It Works showcase controller
   (function initHowItWorks(){
     var promptStr = "Sales mein sabse zyada salary kiski hai?";
-    var sqlStr = "SELECT e.name, e.role, e.salary\nFROM employees e\nJOIN departments d ON d.id = e.department_id\nWHERE d.name = 'Sales'\nORDER BY e.salary DESC\nLIMIT 1;";
+    var sqlStr = "SELECT e.name, e.job_title, e.salary\nFROM employees e\nJOIN departments d ON d.id = e.department_id\nWHERE d.name = 'Sales'\nORDER BY e.salary DESC\nLIMIT 1;";
     var typedEl = document.getElementById("hiw-typed");
     var langEl = document.getElementById("hiw-lang");
     var askEl = document.getElementById("hiw-ask");
@@ -1113,12 +1181,6 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
         notice.classList.add("hidden");
       });
     }
-    document.addEventListener("keydown", function(e){
-      var m = document.getElementById("info-modal");
-      if(e.key === "Escape" && m && !m.classList.contains("hidden")){
-        m.classList.add("hidden");
-      }
-    });
   })();
 
   init();
