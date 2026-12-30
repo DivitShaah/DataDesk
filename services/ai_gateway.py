@@ -9,7 +9,7 @@ import threading
 import uuid
 from typing import Any
 
-from services.ai_key_crypto import redact_secrets
+from services.ai_key_crypto import AIKeyCryptoError, redact_secrets
 from services.ai_providers import (
     GeminiAdapter,
     GroqAdapter,
@@ -68,31 +68,43 @@ def _acquire_deferred_trial_inflight(
 ) -> bool:
     """Reserve one in-flight deferred-trial slot per (scope, id); True if newly acquired."""
     key = (scope, entity_id)
-    if req_ctx.get("_deferred_trial_reserved_key") == key:
-        return False
     with _DEFERRED_TRIAL_LOCK:
+        reserved = req_ctx.setdefault("_deferred_trial_reserved_keys", set())
+        if key in reserved:
+            return False
         inflight = _DEFERRED_TRIAL_INFLIGHT.get(key, 0)
         if remaining - inflight <= 0:
             raise BillingBlockedError(error_code, error_message, status_code=402)
         _DEFERRED_TRIAL_INFLIGHT[key] = inflight + 1
-        req_ctx["_deferred_trial_reserved_key"] = key
+        reserved.add(key)
     return True
 
 
-def _release_deferred_trial_inflight(req_ctx: dict[str, Any] | None) -> None:
-    """Release any in-flight deferred-trial slot held by req_ctx."""
+def _release_deferred_trial_inflight(
+    req_ctx: dict[str, Any] | None,
+    key: tuple[str, str] | None = None,
+) -> None:
+    """Release in-flight deferred-trial slot(s) held by req_ctx."""
     if not req_ctx:
         return
     with _DEFERRED_TRIAL_LOCK:
-        key = req_ctx.get("_deferred_trial_reserved_key")
-        if not key:
+        reserved = req_ctx.get("_deferred_trial_reserved_keys")
+        if not reserved:
             return
-        req_ctx["_deferred_trial_reserved_key"] = None
-        cur = _DEFERRED_TRIAL_INFLIGHT.get(key, 0)
-        if cur <= 1:
-            _DEFERRED_TRIAL_INFLIGHT.pop(key, None)
+        if key is not None:
+            if key not in reserved:
+                return
+            keys_to_release = [key]
+            reserved.discard(key)
         else:
-            _DEFERRED_TRIAL_INFLIGHT[key] = cur - 1
+            keys_to_release = list(reserved)
+            reserved.clear()
+        for k in keys_to_release:
+            cur = _DEFERRED_TRIAL_INFLIGHT.get(k, 0)
+            if cur <= 1:
+                _DEFERRED_TRIAL_INFLIGHT.pop(k, None)
+            else:
+                _DEFERRED_TRIAL_INFLIGHT[k] = cur - 1
 
 
 def set_ai_request_context(
@@ -118,7 +130,7 @@ def set_ai_request_context(
             "trial_unit_consumed": False,
             "defer_trial_unit": bool(defer_trial_unit),
             "_deferred_trial_pending": None,
-            "_deferred_trial_reserved_key": None,
+            "_deferred_trial_reserved_keys": set(),
         }
     )
 
@@ -233,7 +245,11 @@ def is_tenant_byok_active() -> bool:
         return False
     from services.ai_key_service import get_decrypted_tenant_ai_key
 
-    byok = get_decrypted_tenant_ai_key(tid)
+    try:
+        byok = get_decrypted_tenant_ai_key(tid)
+    except AIKeyCryptoError:
+        logger.warning("Could not decrypt tenant BYOK key for tenant_id=%s.", tid)
+        return False
     if not (byok and byok.get("api_key") and byok.get("provider")):
         return False
     limits = get_platform_limits()
@@ -369,8 +385,6 @@ def _execute_metered_platform_for_tenant(
 ) -> str:
     enforce_tenant_rate_limit(tenant_id)
     check_platform_caps(tenant_id=tenant_id, limits=limits, workspace_scope="tenant")
-    if billing_row is not None:
-        check_monthly_spend_limit_and_alerts(tenant_id, billing_row)
 
     model_name = groq_model or DEFAULT_GROQ_MODEL
     pricing = get_model_pricing("groq", model_name, strict=True)
@@ -378,6 +392,10 @@ def _execute_metered_platform_for_tenant(
     est_minor = estimate_reservation_minor(
         len(system_prompt) + len(user_prompt), max_output_tokens, pricing, strict=True
     )
+    if billing_row is not None:
+        check_monthly_spend_limit_and_alerts(
+            tenant_id, billing_row, reserved_minor=est_minor
+        )
 
     consume_trial = True
     defer_trial = bool(
@@ -391,7 +409,9 @@ def _execute_metered_platform_for_tenant(
     step = (req_ctx or {}).get("step") or ("generate" if req_ctx is not None else None)
     acquired_deferred_slot = False
     if defer_trial:
-        remaining = int(billing_row.get("free_quota_total") or 50) - int(billing_row.get("free_quota_used") or 0)
+        raw_total = billing_row.get("free_quota_total")
+        quota_total = 50 if raw_total is None else int(raw_total)
+        remaining = quota_total - int(billing_row.get("free_quota_used") or 0)
         acquired_deferred_slot = _acquire_deferred_trial_inflight(
             req_ctx,
             scope="tenant",
@@ -488,8 +508,17 @@ def _execute_metered_platform_for_tenant(
             evaluate_post_settlement_usage_alerts(tenant_id, billing_row)
         return resp.text
     except Exception:
-        if acquired_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
-            _release_deferred_trial_inflight(req_ctx)
+        pending = req_ctx.get("_deferred_trial_pending") if req_ctx is not None else None
+        pending_key = (
+            (
+                pending.get("scope"),
+                pending.get("tenant_id") if pending.get("scope") == "tenant" else pending.get("user_id"),
+            )
+            if isinstance(pending, dict)
+            else None
+        )
+        if acquired_deferred_slot and req_ctx is not None and pending_key != ("tenant", tenant_id):
+            _release_deferred_trial_inflight(req_ctx, key=("tenant", tenant_id))
         raise
 
 
@@ -559,7 +588,41 @@ def invoke_ai_chat(
             effective_tenant_id,
             default_free_quota=int(limits.get("default_tenant_free_quota") or 50),
         )
-        byok = get_decrypted_tenant_ai_key(effective_tenant_id)
+        byok = None
+        byok_crypto_error: AIKeyCryptoError | None = None
+        try:
+            byok = get_decrypted_tenant_ai_key(effective_tenant_id)
+        except AIKeyCryptoError as exc:
+            byok_crypto_error = exc
+            logger.warning(
+                "Could not decrypt tenant BYOK key for tenant_id=%s (%s).",
+                effective_tenant_id,
+                exc.__class__.__name__,
+            )
+        if byok_crypto_error is not None and (
+            billing_row is None or billing_row.get("billing_mode") == "own_key"
+        ):
+            allow_fallback = bool(billing_row and billing_row.get("allow_platform_fallback"))
+            if allow_fallback:
+                return _execute_metered_platform_for_tenant(
+                    tenant_id=effective_tenant_id,
+                    user_id=effective_user_id,
+                    billing_row=billing_row,
+                    limits=limits,
+                    key_source="platform_fallback",
+                    req_ctx=req_ctx,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    json_mode=json_mode,
+                    groq_model=groq_model,
+                    max_output_tokens=bounded_max_tokens,
+                    timeout_seconds=timeout_seconds,
+                    request_id=request_id,
+                )
+            raise RuntimeError(
+                "Stored tenant API key could not be decrypted. Please re-save your API key."
+            ) from byok_crypto_error
         use_byok = bool(byok and byok.get("api_key") and byok.get("provider")) and (
             billing_row is None or billing_row.get("billing_mode") == "own_key"
         )
@@ -651,7 +714,15 @@ def invoke_ai_chat(
     if workspace_scope == "solo" and effective_user_id:
         from services.ai_key_service import get_decrypted_user_ai_key
 
-        solo_byok = get_decrypted_user_ai_key(effective_user_id)
+        solo_byok = None
+        try:
+            solo_byok = get_decrypted_user_ai_key(effective_user_id)
+        except AIKeyCryptoError as exc:
+            logger.warning(
+                "Could not decrypt solo BYOK key for user_id=%s (%s).",
+                effective_user_id,
+                exc.__class__.__name__,
+            )
         if solo_byok and solo_byok.get("api_key") and solo_byok.get("provider"):
             adapter = get_provider_adapter(solo_byok["provider"])
             try:
@@ -740,8 +811,8 @@ def invoke_ai_chat(
                 )
                 demo_reserved = not bool(res_demo.get("untracked"))
         except Exception:
-            if acquired_solo_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
-                _release_deferred_trial_inflight(req_ctx)
+            if acquired_solo_deferred_slot and req_ctx is not None:
+                _release_deferred_trial_inflight(req_ctx, key=("solo", effective_user_id))
             raise
 
     try:
@@ -859,14 +930,14 @@ def invoke_ai_chat(
                 question_id=question_id,
                 step=step,
             )
-        if acquired_solo_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
-            _release_deferred_trial_inflight(req_ctx)
+        if acquired_solo_deferred_slot and req_ctx is not None:
+            _release_deferred_trial_inflight(req_ctx, key=("solo", effective_user_id))
         raise RuntimeError(exc.safe_message) from exc
     except Exception:
         if workspace_scope == "solo" and effective_user_id and solo_reserved:
             release_solo_usage(request_id=request_id, final_status="failed")
         elif workspace_scope == "public_demo" and demo_reserved:
             release_tenant_usage(request_id=request_id, final_status="failed")
-        if acquired_solo_deferred_slot and req_ctx is not None and not req_ctx.get("_deferred_trial_pending"):
-            _release_deferred_trial_inflight(req_ctx)
+        if acquired_solo_deferred_slot and req_ctx is not None:
+            _release_deferred_trial_inflight(req_ctx, key=("solo", effective_user_id))
         raise

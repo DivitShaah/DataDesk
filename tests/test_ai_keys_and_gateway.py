@@ -924,6 +924,62 @@ class LowBillingSecurityRegressionTests(unittest.TestCase):
         self.assertNotIn(secret, str(sanitized.__context__.__context__))
         self.assertIn("[REDACTED_API_KEY]", str(sanitized.__cause__.__cause__))
 
+    def test_invoke_ai_chat_handles_ai_key_crypto_error_with_fallback(self):
+        from services.ai_gateway import (
+            is_tenant_byok_active,
+            reset_ai_request_context,
+            set_ai_request_context,
+        )
+        from tests.test_billing_enforcement import _FakeBillingServiceClient
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-crypto",
+                "billing_mode": "own_key",
+                "free_quota_total": 50,
+                "free_quota_used": 0,
+                "credits_balance_minor": 1000,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        tok = set_ai_request_context(tenant_id="t-crypto", user_id="u-1", workspace_scope="tenant")
+        try:
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.get_decrypted_tenant_ai_key",
+                side_effect=AIKeyCryptoError("bad key"),
+            ):
+                self.assertFalse(is_tenant_byok_active())
+                with self.assertRaises(RuntimeError) as ctx:
+                    invoke_ai_chat("sys", "user")
+                self.assertIn("could not be decrypted", str(ctx.exception))
+        finally:
+            reset_ai_request_context(tok)
+
+        # With allow_platform_fallback=True, falls back to platform_fallback
+        svc.store["tenant_billing"][0]["allow_platform_fallback"] = True
+        tok2 = set_ai_request_context(tenant_id="t-crypto", user_id="u-1", workspace_scope="tenant")
+        try:
+            with patch.dict(
+                os.environ,
+                {"GROQ_API_KEY": "gsk_platform_12345678", "PLATFORM_AI_KILL_SWITCH": "0"},
+                clear=False,
+            ), patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.get_decrypted_tenant_ai_key",
+                side_effect=AIKeyCryptoError("bad key"),
+            ), patch(
+                "services.ai_gateway.GroqAdapter.chat_completion",
+                return_value=ProviderResponse('{"sql":"SELECT 1"}', 20, 10, "llama-3.3-70b-versatile", "groq"),
+            ):
+                out = invoke_ai_chat("sys", "user")
+                self.assertEqual(out, '{"sql":"SELECT 1"}')
+        finally:
+            reset_ai_request_context(tok2)
+
+        self.assertEqual(len(svc.store["usage_events"]), 1)
+        self.assertEqual(svc.store["usage_events"][0]["key_source"], "platform_fallback")
+
 
 if __name__ == "__main__":
     unittest.main()

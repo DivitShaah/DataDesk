@@ -1579,6 +1579,156 @@ class Milestone2BillingTests(unittest.TestCase):
             self.assertEqual(ctx_t.exception.code, "billing_unavailable")
             self.assertEqual(ctx_t.exception.status_code, 503)
 
+    def test_deferred_trial_inflight_tracks_multiple_tenants_without_leak(self):
+        from services import ai_gateway
+
+        tok = set_ai_request_context(
+            tenant_id="t-nest-1",
+            user_id="u-nest",
+            workspace_scope="tenant",
+            defer_trial_unit=True,
+        )
+        k1 = ("tenant", "t-nest-1")
+        k2 = ("tenant", "t-nest-2")
+        try:
+            req_ctx = ai_gateway.get_ai_request_context()
+            self.assertTrue(
+                ai_gateway._acquire_deferred_trial_inflight(
+                    req_ctx,
+                    scope="tenant",
+                    entity_id="t-nest-1",
+                    remaining=1,
+                    error_code="free_quota_exhausted",
+                    error_message="exhausted",
+                )
+            )
+            self.assertTrue(
+                ai_gateway._acquire_deferred_trial_inflight(
+                    req_ctx,
+                    scope="tenant",
+                    entity_id="t-nest-2",
+                    remaining=1,
+                    error_code="free_quota_exhausted",
+                    error_message="exhausted",
+                )
+            )
+            self.assertEqual(ai_gateway._DEFERRED_TRIAL_INFLIGHT.get(k1), 1)
+            self.assertEqual(ai_gateway._DEFERRED_TRIAL_INFLIGHT.get(k2), 1)
+
+            # Releasing k2 must not release k1
+            ai_gateway._release_deferred_trial_inflight(req_ctx, key=k2)
+            self.assertEqual(ai_gateway._DEFERRED_TRIAL_INFLIGHT.get(k1), 1)
+            self.assertNotIn(k2, ai_gateway._DEFERRED_TRIAL_INFLIGHT)
+        finally:
+            reset_ai_request_context(tok)
+        self.assertNotIn(k1, ai_gateway._DEFERRED_TRIAL_INFLIGHT)
+        self.assertNotIn(k2, ai_gateway._DEFERRED_TRIAL_INFLIGHT)
+
+    def test_deferred_trial_free_quota_total_zero_blocks_instead_of_default_50(self):
+        from services import ai_gateway
+
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-zero-q",
+                "billing_mode": "free_trial",
+                "free_quota_total": 0,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        tok = set_ai_request_context(
+            tenant_id="t-zero-q",
+            user_id="u-zero",
+            workspace_scope="tenant",
+            defer_trial_unit=True,
+        )
+        try:
+            with patch("services.billing_service.create_service_client", return_value=svc), patch(
+                "services.ai_key_service.get_decrypted_tenant_ai_key", return_value=None
+            ), patch("services.ai_gateway._call_platform_provider") as m_call:
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    invoke_ai_chat("sys", "usr")
+                self.assertEqual(ctx.exception.code, "free_quota_exhausted")
+                m_call.assert_not_called()
+        finally:
+            reset_ai_request_context(tok)
+        self.assertNotIn(("tenant", "t-zero-q"), ai_gateway._DEFERRED_TRIAL_INFLIGHT)
+
+    def test_monthly_spend_limit_includes_incoming_reserved_minor(self):
+        from services.billing_service import check_monthly_spend_limit_and_alerts
+
+        svc = _FakeBillingServiceClient()
+        svc.store["usage_events"].append(
+            {
+                "id": "ev-inc-1",
+                "tenant_id": "t-inc",
+                "key_source": "platform",
+                "status": "settled",
+                "cost_minor": 80,
+                "reserved_minor": 80,
+                "created_at": "2099-01-01T00:00:00+00:00",
+            }
+        )
+        # Exactly at limit (80 + 20 == 100) is allowed
+        check_monthly_spend_limit_and_alerts(
+            "t-inc",
+            {"monthly_spend_limit_minor": 100},
+            reserved_minor=20,
+            service_client_factory=lambda: svc,
+        )
+        # Exceeding limit (80 + 21 > 100) is blocked
+        with self.assertRaises(BillingBlockedError) as ctx:
+            check_monthly_spend_limit_and_alerts(
+                "t-inc",
+                {"monthly_spend_limit_minor": 100},
+                reserved_minor=21,
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(ctx.exception.code, "monthly_spend_limit")
+
+    def test_update_tenant_billing_settings_rejects_bool_and_non_int_limit(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-val",
+                "billing_mode": "free_trial",
+                "free_quota_total": 50,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        for bad_val in (True, False, 12.5, "100", "abc", [], {}):
+            with self.subTest(bad_val=bad_val):
+                with self.assertRaises(BillingValidationError):
+                    update_tenant_billing_settings(
+                        "t-val",
+                        user_id="u-adm",
+                        is_admin=True,
+                        monthly_spend_limit_minor=bad_val,
+                        service_client_factory=lambda: svc,
+                    )
+        updated = update_tenant_billing_settings(
+            "t-val",
+            user_id="u-adm",
+            is_admin=True,
+            monthly_spend_limit_minor=0,
+            service_client_factory=lambda: svc,
+        )
+        self.assertEqual(updated["monthly_spend_limit_minor"], 0)
+        cleared = update_tenant_billing_settings(
+            "t-val",
+            user_id="u-adm",
+            is_admin=True,
+            monthly_spend_limit_minor=None,
+            service_client_factory=lambda: svc,
+        )
+        self.assertIsNone(cleared["monthly_spend_limit_minor"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -415,9 +415,10 @@ def check_monthly_spend_limit_and_alerts(
     tenant_id: str,
     billing_row: dict[str, Any],
     *,
+    reserved_minor: int = 0,
     service_client_factory=None,
 ) -> None:
-    """Pre-call check: block if monthly_spend_limit_minor (100%) is already reached."""
+    """Pre-call check: block if monthly_spend_limit_minor (100%) is reached or exceeded by reserved_minor."""
     limit_minor = billing_row.get("monthly_spend_limit_minor")
     if limit_minor is None:
         return
@@ -432,7 +433,8 @@ def check_monthly_spend_limit_and_alerts(
         spent_month = _fetch_monthly_settled_spend_minor(
             tenant_id, service_client_factory=service_client_factory
         )
-        if spent_month >= limit_val:
+        incoming = max(int(reserved_minor or 0), 0)
+        if spent_month >= limit_val or (incoming > 0 and spent_month + incoming > limit_val):
             raise BillingBlockedError(
                 "monthly_spend_limit",
                 "Monthly AI spending limit reached. Increase the limit in Team & RBAC to continue.",
@@ -1117,11 +1119,14 @@ def update_tenant_billing_settings(
         patch_data["billing_mode"] = clean_mode
 
     if monthly_spend_limit_minor is not ...:
-        if monthly_spend_limit_minor is not None and int(monthly_spend_limit_minor) < 0:
+        if monthly_spend_limit_minor is None:
+            patch_data["monthly_spend_limit_minor"] = None
+        elif isinstance(monthly_spend_limit_minor, bool) or not isinstance(monthly_spend_limit_minor, int):
+            raise BillingValidationError("monthly_spend_limit_minor must be an integer or null.")
+        elif monthly_spend_limit_minor < 0:
             raise BillingValidationError("monthly_spend_limit_minor must be >= 0.")
-        patch_data["monthly_spend_limit_minor"] = (
-            int(monthly_spend_limit_minor) if monthly_spend_limit_minor is not None else None
-        )
+        else:
+            patch_data["monthly_spend_limit_minor"] = monthly_spend_limit_minor
 
     if allow_platform_fallback is not None:
         patch_data["allow_platform_fallback"] = bool(allow_platform_fallback)

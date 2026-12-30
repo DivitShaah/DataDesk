@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
 from services.ai_key_crypto import (
+    AIKeyCryptoError,
     decrypt_ai_api_key,
     encrypt_ai_api_key,
     mask_api_key_last4,
@@ -13,6 +15,8 @@ from services.ai_key_crypto import (
 from services.ai_providers import get_provider_adapter
 from services.auth_service import write_audit_log
 from services.supabase_client import create_service_client
+
+logger = logging.getLogger(__name__)
 
 
 class AIKeyAccessError(PermissionError):
@@ -261,10 +265,18 @@ def get_decrypted_tenant_ai_key(
     if not rows:
         return None
     row = rows[0]
-    plaintext = decrypt_ai_api_key(
-        str(row.get("encrypted_secret") or ""),
-        key_version=int(row.get("key_version") or 1),
-    )
+    try:
+        plaintext = decrypt_ai_api_key(
+            str(row.get("encrypted_secret") or ""),
+            key_version=int(row.get("key_version") or 1),
+        )
+    except AIKeyCryptoError as exc:
+        logger.warning(
+            "Failed to decrypt tenant AI key for tenant_id=%s (%s).",
+            tenant_id,
+            exc.__class__.__name__,
+        )
+        raise
     return {
         "provider": str(row.get("provider") or ""),
         "api_key": plaintext,
@@ -483,10 +495,18 @@ def get_decrypted_user_ai_key(
     if not rows:
         return None
     row = rows[0]
-    plaintext = decrypt_ai_api_key(
-        str(row.get("encrypted_secret") or ""),
-        key_version=int(row.get("key_version") or 1),
-    )
+    try:
+        plaintext = decrypt_ai_api_key(
+            str(row.get("encrypted_secret") or ""),
+            key_version=int(row.get("key_version") or 1),
+        )
+    except AIKeyCryptoError as exc:
+        logger.warning(
+            "Failed to decrypt solo AI key for user_id=%s (%s).",
+            user_id,
+            exc.__class__.__name__,
+        )
+        raise
     return {
         "provider": str(row.get("provider") or ""),
         "api_key": plaintext,
