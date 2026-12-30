@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import sqlite3
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -264,6 +265,7 @@ def execute_public_demo_query(
     params: Mapping[str, Any] | None = None,
     *,
     max_rows: int = DEMO_MAX_ROWS,
+    timeout_seconds: float = DEMO_TIMEOUT_SECONDS,
 ) -> pd.DataFrame:
     """Validate and execute a single SELECT against the isolated 3-table demo DB."""
     if not isinstance(max_rows, int) or max_rows <= 0 or max_rows > DEMO_MAX_ROWS:
@@ -279,7 +281,29 @@ def execute_public_demo_query(
     wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS demo_result LIMIT {max_rows}"
 
     with engine.connect() as conn:
-        result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
-        rows = result.fetchall()
-        columns = list(result.keys())
-        return pd.DataFrame(rows, columns=columns)
+        raw_conn = getattr(conn.connection, "driver_connection", None) or conn.connection
+        has_progress = callable(getattr(raw_conn, "set_progress_handler", None))
+        if has_progress and timeout_seconds > 0:
+            deadline = time.monotonic() + float(timeout_seconds)
+
+            def _abort_on_timeout() -> int:
+                return 1 if time.monotonic() > deadline else 0
+
+            raw_conn.set_progress_handler(_abort_on_timeout, 10000)
+        try:
+            result = conn.exec_driver_sql(wrapped_sql, dict(params) if params else {})
+            rows = result.fetchall()
+            columns = list(result.keys())
+            return pd.DataFrame(rows, columns=columns)
+        except Exception as exc:
+            if "interrupted" in str(exc).lower():
+                raise TimeoutError(
+                    f"Query timed out after {float(timeout_seconds):g}s. Please simplify the query."
+                ) from exc
+            raise
+        finally:
+            if has_progress:
+                try:
+                    raw_conn.set_progress_handler(None, 0)
+                except Exception:
+                    pass

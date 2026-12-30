@@ -2402,6 +2402,93 @@ class WebAppTests(unittest.TestCase):
                     dialect=dial,
                 )
 
+    def test_item5_query_time_limits_and_timeout_errors(self):
+        from sqlalchemy import create_engine
+        from services.ai_intelligence import is_retryable_sql_error
+        from services.dataset_service import DatasetServiceError
+        from services.demo_db import execute_public_demo_query
+        from services.query_service import process_intelligent_question
+
+        # 1. Actual SQLite timeout using a very short deadline on execute_public_demo_query
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT)")
+            conn.exec_driver_sql("INSERT INTO employees (id, name) VALUES (1, 'Alice')")
+
+        slow_sql = (
+            "WITH RECURSIVE cnt(x) AS ("
+            "SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000000"
+            ") SELECT COUNT(*) AS n FROM cnt CROSS JOIN employees"
+        )
+        with self.assertRaisesRegex(TimeoutError, "timed out"):
+            execute_public_demo_query(eng, slow_sql, timeout_seconds=0.005)
+
+        # 2. Timeouts are never auto-retried
+        self.assertFalse(is_retryable_sql_error(TimeoutError("Query timed out after 0.005s")))
+        self.assertFalse(is_retryable_sql_error(RuntimeError("sqlite3.OperationalError: interrupted")))
+        self.assertFalse(is_retryable_sql_error(RuntimeError("canceling statement due to statement timeout")))
+
+        with (
+            patch(
+                "services.query_service.generate_ai_plan",
+                return_value={
+                    "mode": "queries",
+                    "language": "en",
+                    "items": [{"sub_question": "q", "sql": "SELECT id FROM employees", "explanation": "x"}],
+                },
+            ),
+            patch("services.query_service.retry_sql_for_error") as retry_mock,
+        ):
+            res_q = process_intelligent_question(
+                "count employees",
+                lambda: eng,
+                schema_text="employees(id, name)",
+                allowed_tables=frozenset({"employees"}),
+                dialect="sqlite",
+                executor_fn=lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("Query timed out after 3s")),
+            )
+        self.assertEqual(res_q["status"], "sql_error")
+        retry_mock.assert_not_called()
+
+        # 3. Manual SQL & dashboard widget refresh return clear timeout message (not generic error)
+        from services.auth_service import AuthenticatedUser
+        fake_user = AuthenticatedUser(
+            user_id="u-1", email="u1@example.com", full_name="User 1",
+            role="user", is_active=True, email_verified=True,
+            access_token="tok-1", refresh_token="ref-1",
+        )
+        with (
+            patch("web_app._require_verified_user", return_value=fake_user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: eng, "employees(id)", frozenset({"employees"}))),
+            patch("web_app._execute_dataset_manual_sql", side_effect=DatasetServiceError("Query timed out after 5 seconds. Please simplify the query.")),
+        ):
+            req_ds = _make_request(
+                "POST",
+                "/api/datasets/ds-1/execute-sql",
+                path_params={"dataset_id": "ds-1"},
+                json_body={"sql": "SELECT id FROM employees"},
+            )
+            res_ds = _run(web_app.api_datasets_execute_sql(req_ds))
+        self.assertEqual(res_ds.status_code, 408)
+        self.assertIn("timed out", json.loads(res_ds.body.decode("utf-8"))["error"].lower())
+
+        with (
+            patch("web_app._require_verified_user", return_value=fake_user),
+            patch("web_app._resolve_tenant_ctx", return_value=None),
+            patch("web_app.get_dashboard_widget", return_value={"source_type": "dataset", "source_id": "ds-1", "saved_sql": "SELECT id FROM employees"}),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: eng, "employees(id)", frozenset({"employees"}))),
+            patch("web_app._execute_dataset_manual_sql", side_effect=DatasetServiceError("Query timed out after 5 seconds. Please simplify the query.")),
+        ):
+            req_w = _make_request(
+                "POST",
+                "/api/dashboards/widgets/w-1/refresh",
+                path_params={"widget_id": "w-1"},
+            )
+            res_w = _run(web_app.api_dashboards_refresh_widget(req_w))
+        self.assertEqual(res_w.status_code, 408)
+        self.assertIn("timed out", json.loads(res_w.body.decode("utf-8"))["error"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

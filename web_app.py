@@ -1277,6 +1277,8 @@ async def api_presentation_execute_sql(request: Request) -> JSONResponse:
         except SQLValidationError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
+            if _is_timeout_error(exc):
+                return JSONResponse({"error": "Query timed out. Please simplify the query or add filters."}, status_code=408)
             logger.warning("Presentation manual SQL failed: %s", exc.__class__.__name__)
             return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
         table = _serialize_dataframe(df)
@@ -1786,6 +1788,14 @@ async def api_connections_query(request: Request) -> JSONResponse:
     return await _run_in_pool(_sync)
 
 
+def _is_timeout_error(exc: Exception) -> bool:
+    """Return True when an exception represents a query execution timeout/deadline."""
+    if isinstance(exc, TimeoutError):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("timed out", "timeout", "statement timeout", "canceling statement", "interrupted", "deadline"))
+
+
 def _execute_connection_manual_sql(
     summary: Any,
     engine: Any,
@@ -1886,8 +1896,12 @@ async def api_connections_execute_sql(request: Request) -> JSONResponse:
         try:
             payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
         except (SQLValidationError, ConnectorError) as exc:
+            if _is_timeout_error(exc):
+                return JSONResponse({"error": "Query timed out. Please simplify the query or add filters."}, status_code=408)
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
+            if _is_timeout_error(exc):
+                return JSONResponse({"error": "Query timed out. Please simplify the query or add filters."}, status_code=408)
             logger.warning("Connection manual SQL failed (%s): %s", summary.provider, exc.__class__.__name__)
             return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
         if tenant_ctx is not None and not tenant_ctx.can_export and len(payload.get("rows") or []) > 50:
@@ -2241,9 +2255,13 @@ async def api_datasets_execute_sql(request: Request) -> JSONResponse:
         )
         try:
             payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
-        except SQLValidationError as exc:
+        except (SQLValidationError, DatasetServiceError) as exc:
+            if _is_timeout_error(exc):
+                return JSONResponse({"error": str(exc) if isinstance(exc, DatasetServiceError) else "Query timed out. Please simplify the query or add filters."}, status_code=408)
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
+            if _is_timeout_error(exc):
+                return JSONResponse({"error": "Query timed out. Please simplify the query or add filters."}, status_code=408)
             logger.warning("Dataset manual SQL failed: %s", exc.__class__.__name__)
             return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
         if tenant_ctx is not None and not tenant_ctx.can_export and len(payload.get("rows") or []) > 50:
@@ -2466,8 +2484,12 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
             try:
                 payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
             except (SQLValidationError, ConnectorError) as exc:
+                if _is_timeout_error(exc):
+                    return JSONResponse({"error": "Widget query timed out. Please simplify the saved query or add filters."}, status_code=408)
                 return JSONResponse({"error": str(exc)}, status_code=400)
             except Exception as exc:
+                if _is_timeout_error(exc):
+                    return JSONResponse({"error": "Widget query timed out. Please simplify the saved query or add filters."}, status_code=408)
                 logger.warning("Dashboard widget refresh failed (%s): %s", summary.provider, exc.__class__.__name__)
                 return JSONResponse({"error": "Widget query failed."}, status_code=400)
             return JSONResponse(payload)
@@ -2492,9 +2514,16 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
         )
         try:
             payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
-        except SQLValidationError as exc:
+        except (SQLValidationError, DatasetServiceError) as exc:
+            if _is_timeout_error(exc):
+                return JSONResponse(
+                    {"error": str(exc) if isinstance(exc, DatasetServiceError) else "Widget query timed out. Please simplify the saved query or add filters."},
+                    status_code=408,
+                )
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
+            if _is_timeout_error(exc):
+                return JSONResponse({"error": "Widget query timed out. Please simplify the saved query or add filters."}, status_code=408)
             logger.warning("Dashboard dataset widget refresh failed: %s", exc.__class__.__name__)
             return JSONResponse({"error": "Widget query failed."}, status_code=400)
         return JSONResponse(payload)

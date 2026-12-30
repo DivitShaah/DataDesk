@@ -69,6 +69,10 @@ _NON_RETRYABLE_PATTERNS = (
     "statement timeout",
     "canceling statement",
     "querycanceled",
+    "timed out",
+    "timeout",
+    "interrupted",
+    "deadline",
     "read-only transaction",
     "readonlysqltransaction",
     "could not connect",
@@ -142,7 +146,7 @@ def split_multi_questions_heuristic(question: str) -> list[str]:
 
 def is_retryable_sql_error(error: Exception) -> bool:
     """Return True only when an execution error is a correctable SQL/schema mistake."""
-    if isinstance(error, SQLValidationError):
+    if isinstance(error, (SQLValidationError, TimeoutError)):
         return False
 
     msg = str(error).lower()
