@@ -2195,6 +2195,64 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("history.replaceState", ce_html)
         self.assertIn("/api/auth/confirm-email", ce_html)
 
+    def test_item3_non_blocking_api_routes_and_health_concurrency(self):
+        import ast
+        import asyncio
+        import time
+        import httpx
+
+        # 1. Static AST check: every blocking api_* handler uses _run_in_pool and keeps blocking auth/AI calls inside worker
+        web_app_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "web_app.py")
+        with open(web_app_path, "r", encoding="utf-8") as fh:
+            src = fh.read()
+        tree = ast.parse(src)
+        allowed_non_pooled = {"api_health", "api_connectors_catalog"}
+        blocking_handlers = []
+        for node in tree.body:
+            if isinstance(node, ast.AsyncFunctionDef) and node.name.startswith("api_"):
+                if node.name in allowed_non_pooled:
+                    continue
+                seg = ast.get_source_segment(src, node) or ""
+                if "_run_in_pool" not in seg:
+                    blocking_handlers.append(node.name)
+        self.assertEqual(blocking_handlers, [])
+
+        # 2. Live ASGI concurrency test: /api/health responds immediately while a slow demo query runs in threadpool
+        def _slow_demo(*_args, **_kwargs):
+            time.sleep(0.35)
+            return {
+                "status": "ok",
+                "language": "en",
+                "sql": "SELECT 1",
+                "explanation": "ok",
+                "summary": "ok",
+                "columns": ["c"],
+                "rows": [{"c": 1}],
+                "row_count": 1,
+            }
+
+        async def _run_concurrent():
+            transport = httpx.ASGITransport(app=web_app.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                with patch("web_app.process_demo_question", side_effect=_slow_demo):
+                    t0 = time.perf_counter()
+                    slow_task = asyncio.create_task(
+                        client.post("/api/demo/query", json={"question": "slow query"})
+                    )
+                    await asyncio.sleep(0.05)
+                    t_health_start = time.perf_counter()
+                    health_res = await client.get("/api/health")
+                    health_elapsed = time.perf_counter() - t_health_start
+                    slow_res = await slow_task
+                    total_elapsed = time.perf_counter() - t0
+            return health_res.status_code, health_elapsed, slow_res.status_code, total_elapsed
+
+        h_code, h_elapsed, s_code, total_elapsed = asyncio.run(_run_concurrent())
+        self.assertEqual(h_code, 200)
+        self.assertEqual(s_code, 200)
+        self.assertLess(h_elapsed, 0.2)
+        self.assertGreaterEqual(total_elapsed, 0.3)
+
 
 if __name__ == "__main__":
     unittest.main()
