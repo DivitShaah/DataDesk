@@ -459,6 +459,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         <button type="button" class="tab-btn" data-cust-tab="connections" id="cust-conn-tab-btn">Data Sources (0)</button>
         <button type="button" class="tab-btn" data-cust-tab="history">Query History</button>
         <button type="button" class="tab-btn" data-cust-tab="rbac" id="cust-rbac-tab-btn">Team &amp; RBAC</button>
+        <button type="button" class="tab-btn" data-cust-tab="account" id="cust-account-tab-btn">Account</button>
       </div>
 
       <div id="cust-tab-dashboards" class="hidden">
@@ -916,6 +917,38 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             </div>
           </div>
           <div id="rbac-setup-fb" style="margin-top:12px"></div>
+        </div>
+      </div>
+
+      <div id="cust-tab-account" class="hidden">
+        <div class="grid-2" style="align-items:start">
+          <div class="panel">
+            <h2 style="margin:0 0 6px;font-size:16px;font-weight:600">Account Security</h2>
+            <p class="muted" style="font-size:13px;margin:0 0 14px">Update your password. Google-only accounts can leave current password blank if recently signed in.</p>
+            <div id="ws-change-pw-fb" style="margin-bottom:12px" role="status" aria-live="polite"></div>
+            <form id="ws-change-pw-form" style="display:flex;flex-direction:column;gap:12px">
+              <div>
+                <label class="field-label" for="ws-current-pw">Current password</label>
+                <input type="password" id="ws-current-pw" autocomplete="current-password" placeholder="Enter current password">
+              </div>
+              <div>
+                <label class="field-label" for="ws-new-pw">New password (min 8 characters)</label>
+                <input type="password" id="ws-new-pw" autocomplete="new-password" required minlength="8" placeholder="Enter new password">
+              </div>
+              <div>
+                <label class="field-label" for="ws-confirm-pw">Confirm new password</label>
+                <input type="password" id="ws-confirm-pw" autocomplete="new-password" required minlength="8" placeholder="Repeat new password">
+              </div>
+              <div>
+                <button type="submit" class="btn btn-solid btn-sm" id="ws-change-pw-btn">Update Password</button>
+              </div>
+            </form>
+          </div>
+          <div class="panel" style="border-color:rgba(239,68,68,.35)">
+            <h2 style="margin:0 0 6px;font-size:16px;font-weight:600;color:#fca5a5">Delete Account</h2>
+            <p class="muted" style="font-size:13px;margin:0 0 14px;line-height:1.5">Permanently delete your DataDesk account and end your session. This action cannot be undone. Last active company admins must transfer ownership or assign another admin first.</p>
+            <button type="button" class="btn btn-danger btn-sm" id="ws-delete-acct-btn">Delete Account</button>
+          </div>
         </div>
       </div>
     </section>
@@ -4200,6 +4233,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       document.getElementById("cust-tab-connections").classList.toggle("hidden", btn.dataset.custTab !== "connections");
       document.getElementById("cust-tab-history").classList.toggle("hidden", btn.dataset.custTab !== "history");
       document.getElementById("cust-tab-rbac").classList.toggle("hidden", btn.dataset.custTab !== "rbac");
+      var acctTabEl = document.getElementById("cust-tab-account");
+      if(acctTabEl) acctTabEl.classList.toggle("hidden", btn.dataset.custTab !== "account");
       if(btn.dataset.skipOnce === "1"){ delete btn.dataset.skipOnce; return; }
       if(btn.dataset.custTab === "dashboards") loadDashboards(!_tabCache.dashAt || (Date.now() - _tabCache.dashAt) >= 60000, false);
       if(btn.dataset.custTab === "history") loadHistory(false);
@@ -4451,6 +4486,96 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
     }
   })();
+
+  var wsChangePwForm = document.getElementById("ws-change-pw-form");
+  if(wsChangePwForm){
+    wsChangePwForm.addEventListener("submit", async function(e){
+      e.preventDefault();
+      var fb = document.getElementById("ws-change-pw-fb");
+      var btn = document.getElementById("ws-change-pw-btn");
+      var curPw = (document.getElementById("ws-current-pw") || {}).value || "";
+      var newPw = (document.getElementById("ws-new-pw") || {}).value || "";
+      var confirmPw = (document.getElementById("ws-confirm-pw") || {}).value || "";
+      if(fb) fb.innerHTML = "";
+      if(newPw.length < 8){
+        if(fb) fb.innerHTML = '<div class="error-box">New password must be at least 8 characters.</div>';
+        return;
+      }
+      if(newPw !== confirmPw){
+        if(fb) fb.innerHTML = '<div class="error-box">New passwords do not match.</div>';
+        return;
+      }
+      if(btn) btn.disabled = true;
+      try{
+        var res = await api("/api/auth/update-password", {
+          method: "POST",
+          body: JSON.stringify({
+            current_password: curPw,
+            new_password: newPw,
+            password: newPw
+          })
+        });
+        if(!res.ok){
+          if(fb) fb.innerHTML = '<div class="error-box">' + esc((res.data && res.data.error) || "Could not update password.") + '</div>';
+          return;
+        }
+        wsChangePwForm.reset();
+        if(fb) fb.innerHTML = '<div class="ok-box">' + esc((res.data && res.data.message) || "Password updated.") + '</div>';
+      } catch(_err){
+        if(fb) fb.innerHTML = '<div class="error-box">Network error while updating password. Please try again.</div>';
+      } finally {
+        if(btn) btn.disabled = false;
+      }
+    });
+  }
+
+  var wsDeleteAcctBtn = document.getElementById("ws-delete-acct-btn");
+  if(wsDeleteAcctBtn){
+    wsDeleteAcctBtn.addEventListener("click", function(){
+      openDdModal({
+        title: "Delete Account",
+        sub: "This permanently deletes your account and cannot be undone. Type DELETE to confirm.",
+        confirmText: "Delete My Account",
+        danger: true,
+        html:
+          '<div class="dd-modal-field">' +
+            '<label for="dd-delete-confirm-text">Type DELETE to confirm</label>' +
+            '<input id="dd-delete-confirm-text" type="text" autocomplete="off" placeholder="DELETE">' +
+          '</div>' +
+          '<div class="dd-modal-field">' +
+            '<label for="dd-delete-current-pw">Current password (required for password accounts)</label>' +
+            '<input id="dd-delete-current-pw" type="password" autocomplete="current-password" placeholder="Enter current password">' +
+          '</div>',
+        onConfirm: async function(){
+          var confText = ((document.getElementById("dd-delete-confirm-text") || {}).value || "").trim();
+          var curPw = (document.getElementById("dd-delete-current-pw") || {}).value || "";
+          if(confText !== "DELETE"){
+            showDdModalError("Please type DELETE exactly to confirm account deletion.");
+            return false;
+          }
+          try{
+            var res = await api("/api/auth/account", {
+              method: "DELETE",
+              body: JSON.stringify({
+                confirmation: confText,
+                confirm: confText,
+                current_password: curPw
+              })
+            });
+            if(!res.ok){
+              showDdModalError((res.data && res.data.error) || "Could not delete account.");
+              return false;
+            }
+            setTokens("", "");
+            window.location.replace("/login");
+          } catch(_err){
+            showDdModalError("Network error while deleting account. Please try again.");
+            return false;
+          }
+        }
+      });
+    });
+  }
 
   init();
 })();

@@ -307,10 +307,16 @@ button,input{font-family:inherit;color:inherit}
   }
   var overlay = document.getElementById("auth-overlay");
 
-  // Handle Supabase OAuth / email-confirmation callbacks (?code=... or #access_token=...)
+  // Handle Supabase recovery links (?token_hash=...&type=recovery), OAuth (?code=...), or hash callbacks
   var params = new URLSearchParams(window.location.search);
+  var tokenHash = params.get("token_hash");
+  var queryType = (params.get("type") || "").toLowerCase();
   var authCode = params.get("code");
-  if(authCode){
+  if(tokenHash && queryType === "recovery"){
+    if(overlay) overlay.classList.remove("hidden");
+    window.location.replace("/reset-password?token_hash=" + encodeURIComponent(tokenHash) + "&type=recovery");
+    return;
+  } else if(authCode){
     if(overlay) overlay.classList.remove("hidden");
     params.delete("code");
     var cleanQuery = params.toString();
@@ -347,10 +353,19 @@ button,input{font-family:inherit;color:inherit}
       }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
   } else if(window.location.hash && window.location.hash.length > 1){
     var hp = new URLSearchParams(window.location.hash.slice(1));
+    var hashType = (hp.get("type") || "").toLowerCase();
     var hashToken = hp.get("access_token");
     var hashRefresh = hp.get("refresh_token") || "";
     var hashErr = hp.get("error_description") || hp.get("error");
-    if(hashToken){
+    if(hashType === "recovery"){
+      // Do not silently auto-login recovery hashes into /workspace.
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      if(overlay) overlay.classList.add("hidden");
+      setTimeout(function(){
+        var fb = document.getElementById("auth-feedback");
+        if(fb) fb.innerHTML = '<div class="error-box">This legacy recovery link is no longer supported. Please request a new password reset link below.</div>';
+      }, 0);
+    } else if(hashToken){
       if(overlay) overlay.classList.remove("hidden");
       history.replaceState(null, "", window.location.pathname + window.location.search);
       fetch("/api/auth/session", {
