@@ -87,6 +87,7 @@ from services.connectors import (
     ConnectorError,
     execute_connector_readonly_query,
     execute_mongodb_readonly,
+    get_connector_allowed_schemas_and_catalogs,
     resolve_target_language,
     translate_query_to_language,
 )
@@ -1699,11 +1700,20 @@ async def api_connections_query(request: Request) -> JSONResponse:
                     outcome = {"status": "sql_error", "language": "en"}
             else:
                 allowed_frozenset = frozenset(permitted)
+                conn_schemas, conn_catalogs = get_connector_allowed_schemas_and_catalogs(
+                    summary.provider,
+                    dbname=summary.dbname,
+                    db_user=summary.db_user,
+                    extra=extra,
+                    allowed_tables=allowed_frozenset,
+                )
                 outcome = process_intelligent_question(
                     question,
                     lambda: None,
                     schema_text=schema_prompt,
                     allowed_tables=allowed_frozenset,
+                    allowed_schemas=conn_schemas,
+                    allowed_catalogs=conn_catalogs,
                     dialect=dialect,
                     executor_fn=lambda _eng, sql_q, _params, max_rows=MAX_RETURNED_ROWS: execute_connector_readonly_query(
                         provider=summary.provider,

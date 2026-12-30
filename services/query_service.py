@@ -117,6 +117,8 @@ def process_intelligent_question(
     schema_text: str,
     allowed_tables: frozenset[str] | set[str],
     allowed_functions: frozenset[str] | set[str] | None = None,
+    allowed_schemas: frozenset[str] | set[str] | None = None,
+    allowed_catalogs: frozenset[str] | set[str] | None = None,
     dialect: str = "PostgreSQL",
     max_rows: int = MAX_RETURNED_ROWS,
     fallback_generator=None,
@@ -186,6 +188,8 @@ def process_intelligent_question(
                     schema_text=schema_text,
                     allowed_tables=allowed_tables,
                     allowed_functions=allowed_functions,
+                    allowed_schemas=allowed_schemas,
+                    allowed_catalogs=allowed_catalogs,
                     dialect=dialect,
                     engine_factory=engine_factory,
                     agent_config=dict(agent_config),
@@ -230,6 +234,8 @@ def process_intelligent_question(
                     current_sql,
                     allowed_tables=allowed_tables,
                     allowed_functions=allowed_functions,
+                    allowed_schemas=allowed_schemas,
+                    allowed_catalogs=allowed_catalogs,
                     dialect=sql_dialect,
                 )
             except SQLValidationError:

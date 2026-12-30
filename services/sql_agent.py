@@ -215,6 +215,8 @@ def analyze_sql_structure(
     allowed_tables: frozenset[str] | set[str],
     *,
     allowed_functions: frozenset[str] | set[str] | None = None,
+    allowed_schemas: frozenset[str] | set[str] | None = None,
+    allowed_catalogs: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
 ) -> dict[str, Any]:
     """Tool: inspect SQL AST structure using SQLGlot."""
@@ -223,6 +225,8 @@ def analyze_sql_structure(
             sql,
             allowed_tables=allowed_tables,
             allowed_functions=allowed_functions,
+            allowed_schemas=allowed_schemas,
+            allowed_catalogs=allowed_catalogs,
             dialect=dialect,
         )
         parsed = sqlglot.parse_one(sql, read=dialect)
@@ -278,6 +282,8 @@ def explain_query(
     allowed_tables: frozenset[str] | set[str],
     *,
     allowed_functions: frozenset[str] | set[str] | None = None,
+    allowed_schemas: frozenset[str] | set[str] | None = None,
+    allowed_catalogs: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
 ) -> dict[str, Any]:
     """Tool: run read-only EXPLAIN (never EXPLAIN ANALYZE) and return plan text only."""
@@ -288,6 +294,8 @@ def explain_query(
             sql,
             allowed_tables=allowed_tables,
             allowed_functions=allowed_functions,
+            allowed_schemas=allowed_schemas,
+            allowed_catalogs=allowed_catalogs,
             dialect=dialect,
         )
     except SQLValidationError as exc:
@@ -418,6 +426,8 @@ def run_sql_agent_verification(
     schema_text: str,
     allowed_tables: frozenset[str] | set[str],
     allowed_functions: frozenset[str] | set[str] | None = None,
+    allowed_schemas: frozenset[str] | set[str] | None = None,
+    allowed_catalogs: frozenset[str] | set[str] | None = None,
     dialect: str = "PostgreSQL",
     engine_factory: Callable[[], Any] | None = None,
     agent_config: dict[str, Any] | None = None,
@@ -450,6 +460,8 @@ def run_sql_agent_verification(
         current_sql,
         allowed_tables,
         allowed_functions=allowed_functions,
+        allowed_schemas=allowed_schemas,
+        allowed_catalogs=allowed_catalogs,
         dialect=sql_dialect,
     )
     tool_calls += 1
@@ -460,6 +472,8 @@ def run_sql_agent_verification(
             current_sql,
             allowed_tables=allowed_tables,
             allowed_functions=allowed_functions,
+            allowed_schemas=allowed_schemas,
+            allowed_catalogs=allowed_catalogs,
             dialect=sql_dialect,
         )
         return {
@@ -555,6 +569,8 @@ def run_sql_agent_verification(
                     cand_sql,
                     allowed_tables=allowed_tables,
                     allowed_functions=allowed_functions,
+                    allowed_schemas=allowed_schemas,
+                    allowed_catalogs=allowed_catalogs,
                     dialect=sql_dialect,
                 )
                 current_sql = cand_sql
@@ -570,6 +586,8 @@ def run_sql_agent_verification(
                 current_sql,
                 allowed_tables,
                 allowed_functions=allowed_functions,
+                allowed_schemas=allowed_schemas,
+                allowed_catalogs=allowed_catalogs,
                 dialect=sql_dialect,
             )
             tool_calls += 1
@@ -579,6 +597,8 @@ def run_sql_agent_verification(
         current_sql,
         allowed_tables=allowed_tables,
         allowed_functions=allowed_functions,
+        allowed_schemas=allowed_schemas,
+        allowed_catalogs=allowed_catalogs,
         dialect=sql_dialect,
     )
     return {

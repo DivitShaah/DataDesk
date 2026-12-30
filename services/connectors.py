@@ -1085,11 +1085,14 @@ def discover_connector_schema(
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
-                "ORDER BY TABLE_NAME, ORDINAL_POSITION"
+                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE "
+                "FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA') "
+                "ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
             )
-            for tbl, col, dt in cur.fetchall():
-                schema.setdefault(str(tbl), []).append({"column": str(col), "type": str(dt)})
+            for sch, tbl, col, dt in cur.fetchall():
+                key = f"{sch}.{tbl}" if sch else str(tbl)
+                schema.setdefault(key, []).append({"column": str(col), "type": str(dt)})
         finally:
             conn.close()
 
@@ -1266,6 +1269,59 @@ def _apply_max_rows_limit(ast: Any, max_rows: int) -> Any:
     return result
 
 
+def get_connector_allowed_schemas_and_catalogs(
+    provider: str,
+    *,
+    dbname: str = "",
+    db_user: str = "",
+    extra: Mapping[str, Any] | None = None,
+    allowed_tables: frozenset[str] | set[str] | list[str] | None = None,
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """Derive exact allowed_schemas and allowed_catalogs for a connector configuration."""
+    schema_candidates: set[str] = set()
+    catalog_candidates: set[str] = set()
+
+    if provider in ("mysql", "mariadb", "clickhouse") and dbname:
+        schema_candidates.add(dbname.strip().lower())
+    elif provider == "mssql":
+        default_sch = str((extra or {}).get("schema_name") or "dbo").strip().lower()
+        if default_sch:
+            schema_candidates.add(default_sch)
+        for tbl in (allowed_tables or ()):
+            parts = str(tbl).split(".")
+            if len(parts) >= 2 and parts[0].strip():
+                schema_candidates.add(parts[0].strip().lower())
+    elif provider == "oracle" and db_user:
+        schema_candidates.add(db_user.strip().lower())
+    elif provider in ("snowflake", "databricks"):
+        sch = str((extra or {}).get("schema_name") or ("PUBLIC" if provider == "snowflake" else "default")).strip().lower()
+        if sch:
+            schema_candidates.add(sch)
+        if provider == "databricks":
+            cat = str(dbname or "hive_metastore").strip().lower()
+            if cat:
+                catalog_candidates.add(cat)
+        elif dbname:
+            catalog_candidates.add(dbname.strip().lower())
+    elif provider == "bigquery":
+        sch = str((extra or {}).get("schema_name") or "").strip().lower()
+        if sch:
+            schema_candidates.add(sch)
+        for tbl in (allowed_tables or ()):
+            parts = str(tbl).split(".")
+            if len(parts) == 2 and parts[0].strip():
+                schema_candidates.add(parts[0].strip().lower())
+            elif len(parts) >= 3 and parts[1].strip():
+                schema_candidates.add(parts[1].strip().lower())
+        if dbname and dbname.strip():
+            catalog_candidates.add(dbname.strip().lower())
+
+    return (
+        frozenset(schema_candidates) if schema_candidates else None,
+        frozenset(catalog_candidates) if catalog_candidates else None,
+    )
+
+
 def execute_connector_readonly_query(
     *,
     provider: str,
@@ -1290,27 +1346,19 @@ def execute_connector_readonly_query(
             query_json=sql, allowed_collections=allowed_tables, max_rows=max_rows,
         )
 
-    schema_candidates: set[str] = set()
-    if provider in ("mysql", "mariadb", "clickhouse") and dbname:
-        schema_candidates.add(dbname.strip().lower())
-    elif provider == "mssql":
-        schema_candidates.add(str((extra or {}).get("schema_name") or "dbo").strip().lower())
-    elif provider == "oracle" and db_user:
-        schema_candidates.add(db_user.strip().lower())
-    elif provider in ("snowflake", "databricks"):
-        sch = str((extra or {}).get("schema_name") or ("PUBLIC" if provider == "snowflake" else "default")).strip().lower()
-        if sch:
-            schema_candidates.add(sch)
-    elif provider == "bigquery":
-        sch = str((extra or {}).get("schema_name") or "").strip().lower()
-        if sch:
-            schema_candidates.add(sch)
-    allowed_schemas = frozenset(schema_candidates) if schema_candidates else None
+    allowed_schemas, allowed_catalogs = get_connector_allowed_schemas_and_catalogs(
+        provider,
+        dbname=dbname,
+        db_user=db_user,
+        extra=extra,
+        allowed_tables=allowed_tables,
+    )
 
     ast = parse_read_only_select(
         sql,
         allowed_tables=allowed_tables,
         allowed_schemas=allowed_schemas,
+        allowed_catalogs=allowed_catalogs,
         dialect=dialect,
     )
     limited_ast = _apply_max_rows_limit(ast, int(max_rows))

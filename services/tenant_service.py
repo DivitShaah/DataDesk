@@ -598,7 +598,15 @@ def filter_tables_for_role(
     allowed = set(str(t) for t in (entry.get("allowed_tables") or []))
     if not source_tables:
         return bool(allowed), sorted(allowed)
-    filtered = [t for t in source_tables if t in allowed]
+    filtered = []
+    for t in source_tables:
+        if t in allowed:
+            filtered.append(t)
+        elif source_type == "connection" and "." in t:
+            sch_part, bare_part = t.split(".", 1)
+            # Legacy SQL Server permissions stored bare table names for dbo only; never widen to non-dbo schemas.
+            if sch_part.lower() == "dbo" and bare_part in allowed:
+                filtered.append(t)
     return bool(filtered), filtered
 
 

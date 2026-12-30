@@ -309,6 +309,7 @@ def parse_read_only_select(
     allowed_tables: frozenset[str] | set[str] | None = None,
     allowed_functions: frozenset[str] | set[str] | None = None,
     allowed_schemas: frozenset[str] | set[str] | None = None,
+    allowed_catalogs: frozenset[str] | set[str] | None = None,
     dialect: str = "postgres",
     allow_placeholders: bool = False,
 ) -> exp.Expression:
@@ -430,16 +431,24 @@ def parse_read_only_select(
             if allowed_schemas is not None
             else None
         )
+        catalogs_allowlist = (
+            frozenset(c.strip().lower() for c in allowed_catalogs if c and c.strip())
+            if allowed_catalogs is not None
+            else None
+        )
         if catalog:
             full_three = f"{catalog}.{schema}.{name}" if schema else f"{catalog}.{name}"
-            if full_three in tables_allowlist:
+            if full_three in tables_allowlist and (
+                catalogs_allowlist is None or catalog.lower() in catalogs_allowlist
+            ):
                 continue
             if (
                 is_warehouse_dialect
                 and catalog.lower() not in _SYSTEM_SCHEMAS
                 and schema.lower() not in _SYSTEM_SCHEMAS
-                and name in tables_allowlist
+                and (catalogs_allowlist is not None and catalog.lower() in catalogs_allowlist)
                 and (schemas_allowlist is None or not schema or schema.lower() in schemas_allowlist)
+                and (name in tables_allowlist or (schema and f"{schema}.{name}" in tables_allowlist))
             ):
                 continue
             raise SQLValidationError("Only approved public tables may be queried.")
@@ -467,6 +476,8 @@ def parse_read_only_select(
                 continue
             raise SQLValidationError("Only approved public tables may be queried.")
         if name not in tables_allowlist:
+            if sql_dialect == "tsql" and f"dbo.{name}" in tables_allowlist:
+                continue
             raise SQLValidationError("Only approved public tables may be queried.")
 
     for function in query.find_all(exp.Func):

@@ -2253,6 +2253,155 @@ class WebAppTests(unittest.TestCase):
         self.assertLess(h_elapsed, 0.2)
         self.assertGreaterEqual(total_elapsed, 0.3)
 
+    def test_item4_schema_and_catalog_permissions_all_dialects(self):
+        from services.connectors import get_connector_allowed_schemas_and_catalogs
+        from services.query_service import process_intelligent_question
+        from services.sql_agent import run_sql_agent_verification
+        from services.sql_validation import SQLValidationError, parse_read_only_select
+        from services.tenant_service import TenantContext, filter_tables_for_role
+
+        # 1. Databricks & BigQuery 3-part names require matching configured catalog/project
+        for provider, dialect, cat, sch in (
+            ("databricks", "databricks", "prod_cat", "sales"),
+            ("bigquery", "bigquery", "my_gcp_proj", "analytics"),
+        ):
+            schemas, catalogs = get_connector_allowed_schemas_and_catalogs(
+                provider, dbname=cat, extra={"schema_name": sch}, allowed_tables=frozenset({"orders"})
+            )
+            # Allowed 3-part name
+            parse_read_only_select(
+                f"SELECT * FROM {cat}.{sch}.orders",
+                allowed_tables=frozenset({"orders"}),
+                allowed_schemas=schemas,
+                allowed_catalogs=catalogs,
+                dialect=dialect,
+            )
+            # Blocked wrong catalog/project
+            with self.assertRaises(SQLValidationError):
+                parse_read_only_select(
+                    f"SELECT * FROM evil_cat.{sch}.orders",
+                    allowed_tables=frozenset({"orders"}),
+                    allowed_schemas=schemas,
+                    allowed_catalogs=catalogs,
+                    dialect=dialect,
+                )
+            # Blocked wrong schema
+            with self.assertRaises(SQLValidationError):
+                parse_read_only_select(
+                    f"SELECT * FROM {cat}.secret_schema.orders",
+                    allowed_tables=frozenset({"orders"}),
+                    allowed_schemas=schemas,
+                    allowed_catalogs=catalogs,
+                    dialect=dialect,
+                )
+
+        # 2. SQL Server schema-qualified & legacy dbo permissions without widening access
+        mssql_schemas, mssql_catalogs = get_connector_allowed_schemas_and_catalogs(
+            "mssql", allowed_tables=frozenset({"dbo.orders", "hr.salaries"})
+        )
+        parse_read_only_select(
+            "SELECT * FROM hr.salaries",
+            allowed_tables=frozenset({"dbo.orders", "hr.salaries"}),
+            allowed_schemas=mssql_schemas,
+            allowed_catalogs=mssql_catalogs,
+            dialect="mssql",
+        )
+        with self.assertRaises(SQLValidationError):
+            parse_read_only_select(
+                "SELECT * FROM other.salaries",
+                allowed_tables=frozenset({"dbo.orders", "hr.salaries"}),
+                allowed_schemas=mssql_schemas,
+                allowed_catalogs=mssql_catalogs,
+                dialect="mssql",
+            )
+        # Legacy bare role permission ("orders") only matches dbo.orders, never hr.orders
+        ctx = TenantContext(
+            tenant_id="t-1", tenant_name="Acme", tenant_slug="acme",
+            role_id="r-1", role_name="Analyst", is_admin=False,
+            can_manage_sources=False, can_query=True, can_export=True,
+        )
+        has_acc, permitted = filter_tables_for_role(
+            ctx,
+            source_type="connection",
+            source_id="c-1",
+            source_tables=["dbo.orders", "hr.orders"],
+            perm_map={("connection", "c-1"): {"allow_all_tables": False, "allowed_tables": ["orders"]}},
+        )
+        self.assertTrue(has_acc)
+        self.assertEqual(permitted, ["dbo.orders"])
+
+        # 3. Early validation in query_service.py & sql_agent.py receives allowed_schemas/allowed_catalogs
+        exec_called = {"n": 0}
+        def _fail_if_called(*_a, **_kw):
+            exec_called["n"] += 1
+            raise AssertionError("executor_fn should not be called when catalog is blocked")
+
+        with patch(
+            "services.query_service.generate_ai_plan",
+            return_value={
+                "mode": "queries",
+                "language": "en",
+                "items": [{"sub_question": "q", "sql": "SELECT * FROM other_cat.sales.orders", "explanation": "x"}],
+            },
+        ):
+            res = process_intelligent_question(
+                "show orders",
+                lambda: None,
+                schema_text="orders(id)",
+                allowed_tables=frozenset({"orders"}),
+                allowed_schemas=frozenset({"sales"}),
+                allowed_catalogs=frozenset({"prod_cat"}),
+                dialect="databricks",
+                executor_fn=_fail_if_called,
+            )
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(exec_called["n"], 0)
+
+        with self.assertRaises(SQLValidationError):
+            run_sql_agent_verification(
+                question="show orders",
+                initial_sql="SELECT * FROM other_cat.sales.orders",
+                initial_explanation="x",
+                schema_text="orders(id)",
+                allowed_tables=frozenset({"orders"}),
+                allowed_schemas=frozenset({"sales"}),
+                allowed_catalogs=frozenset({"prod_cat"}),
+                dialect="databricks",
+                agent_config={"enabled": True, "max_review_attempts": 0},
+            )
+
+        # 4. Allowed and blocked names for every supported dialect
+        dialect_cases = [
+            ("postgres", "SELECT id FROM public.orders", "SELECT id FROM private.orders", None, None),
+            ("sqlite", "SELECT id FROM orders", "SELECT id FROM main_other.orders", None, None),
+            ("mysql", "SELECT id FROM sales_db.orders", "SELECT id FROM secret_db.orders", frozenset({"sales_db"}), None),
+            ("mariadb", "SELECT id FROM sales_db.orders", "SELECT id FROM secret_db.orders", frozenset({"sales_db"}), None),
+            ("mssql", "SELECT id FROM dbo.orders", "SELECT id FROM secret.orders", frozenset({"dbo"}), None),
+            ("oracle", "SELECT id FROM app_user.orders", "SELECT id FROM sys_user.orders", frozenset({"app_user"}), None),
+            ("snowflake", "SELECT id FROM public.orders", "SELECT id FROM secret.orders", frozenset({"public"}), frozenset({"prod_db"})),
+            ("bigquery", "SELECT id FROM my_proj.analytics.orders", "SELECT id FROM other_proj.analytics.orders", frozenset({"analytics"}), frozenset({"my_proj"})),
+            ("redshift", "SELECT id FROM public.orders", "SELECT id FROM secret.orders", frozenset({"public"}), None),
+            ("databricks", "SELECT id FROM prod_cat.default.orders", "SELECT id FROM other_cat.default.orders", frozenset({"default"}), frozenset({"prod_cat"})),
+            ("clickhouse", "SELECT id FROM analytics.orders", "SELECT id FROM system.orders", frozenset({"analytics"}), None),
+            ("duckdb", "SELECT id FROM public.orders", "SELECT id FROM secret.orders", None, None),
+        ]
+        for dial, ok_sql, bad_sql, sch_set, cat_set in dialect_cases:
+            parse_read_only_select(
+                ok_sql,
+                allowed_tables=frozenset({"orders"}),
+                allowed_schemas=sch_set,
+                allowed_catalogs=cat_set,
+                dialect=dial,
+            )
+            with self.assertRaises(SQLValidationError, msg=f"Dialect {dial} failed to block {bad_sql}"):
+                parse_read_only_select(
+                    bad_sql,
+                    allowed_tables=frozenset({"orders"}),
+                    allowed_schemas=sch_set,
+                    allowed_catalogs=cat_set,
+                    dialect=dial,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
