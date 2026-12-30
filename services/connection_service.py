@@ -433,6 +433,11 @@ def list_user_connections(
         )
     )
     query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    if not tenant_id:
+        try:
+            query = query.is_("tenant_id", "null")
+        except AttributeError:
+            pass
     response = query.order("created_at", desc=True).execute()
     rows = getattr(response, "data", None) or []
     return [_row_to_summary(row) for row in rows]
@@ -544,7 +549,14 @@ def save_user_connection(
     existing_rows: list[dict[str, Any]] = []
     try:
         dup_query = client.table("user_connections").select("id,tenant_id,user_id")
-        dup_query = dup_query.eq("tenant_id", tenant_id) if tenant_id else dup_query.eq("user_id", user_id)
+        if tenant_id:
+            dup_query = dup_query.eq("tenant_id", tenant_id)
+        else:
+            dup_query = dup_query.eq("user_id", user_id)
+            try:
+                dup_query = dup_query.is_("tenant_id", "null")
+            except AttributeError:
+                pass
         existing_res = dup_query.eq("name", validated["name"]).limit(1).execute()
         existing_rows = getattr(existing_res, "data", None) or []
     except AttributeError:
@@ -565,7 +577,14 @@ def save_user_connection(
             update_payload.pop("user_id", None)
         try:
             update_query = client.table("user_connections").update(update_payload).eq("id", conn_id)
-            update_query = update_query.eq("tenant_id", tenant_id) if tenant_id else update_query.eq("user_id", user_id)
+            if tenant_id:
+                update_query = update_query.eq("tenant_id", tenant_id)
+            else:
+                update_query = update_query.eq("user_id", user_id)
+                try:
+                    update_query = update_query.is_("tenant_id", "null")
+                except AttributeError:
+                    pass
             response = update_query.execute()
         except Exception as exc:
             logger.warning("Failed updating connection %s (%s): %s", conn_id, validated["provider"], exc.__class__.__name__)

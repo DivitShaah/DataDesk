@@ -2489,6 +2489,195 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(res_w.status_code, 408)
         self.assertIn("timed out", json.loads(res_w.body.decode("utf-8"))["error"].lower())
 
+    def test_review_item1_connection_handover_uniqueness_and_atomicity(self):
+        import threading
+        from types import SimpleNamespace
+        from services.auth_service import AuthenticationError, AuthenticatedUser, delete_user_account
+        from services.connection_service import save_user_connection
+
+        # 1. Migration 017 defines partial unique indexes, pre-checks, atomic FOR UPDATE RPC, and rollback SQL
+        root_dir = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root_dir, "migrations", "017_connection_scope_uniqueness_and_handover.sql"), "r", encoding="utf-8") as fh:
+            m17 = fh.read()
+        self.assertIn("ux_user_connections_tenant_name", m17)
+        self.assertIn("ux_user_connections_solo_name", m17)
+        self.assertIn("handover_user_tenant_resources", m17)
+        self.assertIn("FOR UPDATE", m17)
+        self.assertIn("ROLLBACK SQL", m17)
+
+        # 2. Same-named connections (solo Admin A "Prod DB" vs tenant Member B "Prod DB") + failure halfway + retry
+        db_lock = threading.Lock()
+        state = {
+            "user_connections": [
+                {"id": "c-solo-a", "user_id": "u-admin-a", "tenant_id": None, "name": "Prod DB"},
+                {"id": "c-ten-b", "user_id": "u-mem-b", "tenant_id": "t-1", "name": "Prod DB"},
+            ],
+            "dashboards": [
+                {"id": "d-1", "user_id": "u-mem-b", "tenant_id": "t-1", "name": "Sales"},
+            ],
+            "dashboard_widgets": [
+                {"id": "w-1", "user_id": "u-mem-b", "tenant_id": "t-1", "title": "KPI"},
+            ],
+            "memberships": [
+                {"tenant_id": "t-1", "user_id": "u-admin-a", "is_active": True, "tenant_roles": {"is_admin": True}, "tenants": {"name": "Acme"}},
+                {"tenant_id": "t-1", "user_id": "u-mem-b", "is_active": True, "tenant_roles": {"is_admin": False}, "tenants": {"name": "Acme"}},
+            ],
+            "fail_table": "dashboards",
+            "deleted_users": [],
+        }
+
+        class _Q:
+            def __init__(self, tbl):
+                self.tbl = tbl
+                self.filters = {}
+                self.op = "select"
+                self.upd = None
+
+            def select(self, *_a):
+                return self
+
+            def update(self, data):
+                self.op = "update"
+                self.upd = dict(data)
+                return self
+
+            def eq(self, k, v):
+                self.filters[k] = v
+                return self
+
+            def execute(self):
+                with db_lock:
+                    if self.tbl == "tenant_memberships":
+                        uid = self.filters.get("user_id")
+                        rows = [r for r in state["memberships"] if r["is_active"] and (uid is None or r["user_id"] == uid)]
+                        return SimpleNamespace(data=rows)
+                    if self.op == "update":
+                        if state.get("fail_table") == self.tbl:
+                            raise RuntimeError(f"transient {self.tbl} failure")
+                        for r in state[self.tbl]:
+                            if all(r.get(k) == v for k, v in self.filters.items()):
+                                r.update(self.upd)
+                        return SimpleNamespace(data=[])
+                return SimpleNamespace(data=[])
+
+        class _Svc:
+            def __init__(self):
+                self.auth = SimpleNamespace(
+                    admin=SimpleNamespace(
+                        delete_user=lambda uid: state["deleted_users"].append(uid)
+                    )
+                )
+
+            def table(self, name):
+                return _Q(name)
+
+        mem_b = AuthenticatedUser(
+            user_id="u-mem-b", email="b@example.com", full_name="B", role="user",
+            is_active=True, email_verified=True, access_token="t-b", refresh_token="r-b",
+        )
+        # First attempt fails halfway (after user_connections, at dashboards)
+        with (
+            patch("services.auth_service.verify_session", return_value=mem_b),
+            patch("services.auth_service._jwt_auth_age_seconds", return_value=10.0),
+        ):
+            with self.assertRaisesRegex(AuthenticationError, "aborted"):
+                delete_user_account("t-b", confirmation="DELETE", service_client_factory=_Svc)
+        self.assertEqual(state["deleted_users"], [])
+        self.assertEqual(state["user_connections"][1]["user_id"], "u-admin-a")
+        self.assertEqual(state["dashboards"][0]["user_id"], "u-mem-b")
+
+        # Retry succeeds and preserves both same-named connections
+        state["fail_table"] = None
+        with (
+            patch("services.auth_service.verify_session", return_value=mem_b),
+            patch("services.auth_service._jwt_auth_age_seconds", return_value=10.0),
+            patch("services.dataset_service.delete_all_user_datasets"),
+            patch("services.auth_service.evict_user_sessions"),
+        ):
+            delete_user_account("t-b", confirmation="DELETE", service_client_factory=_Svc)
+        self.assertEqual(state["deleted_users"], ["u-mem-b"])
+        self.assertEqual(state["user_connections"][0]["name"], "Prod DB")
+        self.assertIsNone(state["user_connections"][0]["tenant_id"])
+        self.assertEqual(state["user_connections"][1]["name"], "Prod DB")
+        self.assertEqual(state["user_connections"][1]["user_id"], "u-admin-a")
+        self.assertEqual(state["dashboards"][0]["user_id"], "u-admin-a")
+        self.assertEqual(state["dashboard_widgets"][0]["user_id"], "u-admin-a")
+
+        # 3. Two admins deleting concurrently via atomic RPC: one succeeds, second is blocked
+        rpc_lock = threading.Lock()
+        active_admins = {"u-a1", "u-a2"}
+        barrier = threading.Barrier(2)
+
+        class _ConcurrentSvc:
+            def __init__(self):
+                self.auth = SimpleNamespace(admin=SimpleNamespace(delete_user=lambda _uid: None))
+
+            def rpc(self, fn_name, params):
+                uid = params["p_user_id"]
+                def _exec():
+                    barrier.wait(timeout=3)
+                    with rpc_lock:
+                        if uid in active_admins and len(active_admins - {uid}) == 0:
+                            raise RuntimeError("LAST_ACTIVE_ADMIN:Acme")
+                        active_admins.discard(uid)
+                        return SimpleNamespace(data=None)
+                return SimpleNamespace(execute=_exec)
+
+        results = []
+        def _delete_admin(uid):
+            u = AuthenticatedUser(
+                user_id=uid, email=f"{uid}@ex.com", full_name=uid, role="user",
+                is_active=True, email_verified=True, access_token=uid, refresh_token=uid,
+            )
+            try:
+                with (
+                    patch("services.auth_service.verify_session", return_value=u),
+                    patch("services.auth_service._jwt_auth_age_seconds", return_value=10.0),
+                    patch("services.dataset_service.delete_all_user_datasets"),
+                    patch("services.auth_service.evict_user_sessions"),
+                ):
+                    delete_user_account(uid, confirmation="DELETE", service_client_factory=_ConcurrentSvc)
+                results.append(("ok", uid))
+            except AuthenticationError as exc:
+                results.append(("blocked", str(exc)))
+
+        t1 = threading.Thread(target=_delete_admin, args=("u-a1",))
+        t2 = threading.Thread(target=_delete_admin, args=("u-a2",))
+        t1.start(); t2.start(); t1.join(); t2.join()
+        self.assertEqual(sorted(r[0] for r in results), ["blocked", "ok"])
+        self.assertEqual(len(active_admins), 1)
+
+        # 4. save_user_connection scopes solo lookup with is_("tenant_id", "null")
+        is_calls = []
+        class _SaveQ:
+            def select(self, *_a): return self
+            def eq(self, *_a): return self
+            def is_(self, k, v):
+                is_calls.append((k, v))
+                return self
+            def limit(self, *_a): return self
+            def insert(self, data):
+                self._ins = dict(data, id="c-new")
+                return self
+            def execute(self):
+                return SimpleNamespace(data=[getattr(self, "_ins", {})] if hasattr(self, "_ins") else [])
+        class _SaveSvc:
+            def table(self, _name): return _SaveQ()
+
+        with (
+            patch("services.connection_service.validate_remote_host_ssrf"),
+            patch("services.connection_service.encrypt_secret", return_value="enc"),
+            patch("services.connection_service.write_audit_log"),
+        ):
+            summary = save_user_connection(
+                user_id="u-1", user_email="u1@ex.com", name="Prod DB",
+                provider="postgresql", host="db.example.com", port=5432,
+                dbname="app", db_user="ro", password="pw",
+                discover_schema=False, tenant_id=None, service_client_factory=_SaveSvc,
+            )
+        self.assertEqual(summary.name, "Prod DB")
+        self.assertIn(("tenant_id", "null"), is_calls)
+
 
 if __name__ == "__main__":
     unittest.main()

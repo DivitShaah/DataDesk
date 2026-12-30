@@ -837,61 +837,84 @@ def delete_user_account(
             )
 
     svc = service_client_factory()
-    # Check active company memberships: block last active admin & find successors for tenant-owned rows.
-    try:
-        mem_resp = (
-            svc.table("tenant_memberships")
-            .select("tenant_id, is_active, tenant_roles(is_admin), tenants(name)")
-            .eq("user_id", user.user_id)
-            .eq("is_active", True)
-            .execute()
-        )
-        memberships = getattr(mem_resp, "data", None) or []
-    except Exception as exc:
-        logger.warning("Membership check failed during account deletion: %s", exc.__class__.__name__)
-        raise AuthenticationError("Could not verify company memberships before deletion.") from exc
-
-    tenant_successors: dict[str, str | None] = {}
-    for m in memberships:
-        tid = str(m.get("tenant_id") or "")
-        if not tid:
-            continue
-        role_info = m.get("tenant_roles") or {}
-        is_admin = bool(role_info.get("is_admin")) if isinstance(role_info, dict) else False
-        t_info = m.get("tenants") or {}
-        t_name = str(t_info.get("name") or "your company") if isinstance(t_info, dict) else "your company"
+    # Prefer atomic, row-locked Postgres RPC handover when available; fall back to idempotent Python handover.
+    used_rpc = False
+    rpc_fn = getattr(svc, "rpc", None)
+    if callable(rpc_fn):
         try:
-            all_mems = (
+            rpc_call = rpc_fn("handover_user_tenant_resources", {"p_user_id": user.user_id})
+            if hasattr(rpc_call, "execute"):
+                rpc_call.execute()
+                used_rpc = True
+        except Exception as exc:
+            msg = str(exc)
+            if "LAST_ACTIVE_ADMIN:" in msg:
+                t_name = msg.split("LAST_ACTIVE_ADMIN:", 1)[1].strip().splitlines()[0] or "your company"
+                raise AuthenticationError(
+                    f"Cannot delete account: you are the last active admin for '{t_name}'. Transfer admin ownership first."
+                ) from exc
+            # If RPC is not deployed yet (or mock returns non-RPC), fall through to Python handover.
+            if "handover_user_tenant_resources" not in msg and "PGRST202" not in msg and "42883" not in msg:
+                logger.warning("Atomic handover RPC failed for %s: %s", user.user_id, exc.__class__.__name__)
+                raise AuthenticationError("Could not preserve shared company data; account deletion aborted.") from exc
+
+    if not used_rpc:
+        # Check active company memberships: block last active admin & find successors for tenant-owned rows.
+        try:
+            mem_resp = (
                 svc.table("tenant_memberships")
-                .select("user_id, is_active, tenant_roles(is_admin)")
-                .eq("tenant_id", tid)
+                .select("tenant_id, is_active, tenant_roles(is_admin), tenants(name)")
+                .eq("user_id", user.user_id)
                 .eq("is_active", True)
                 .execute()
             )
-            peers = getattr(all_mems, "data", None) or []
+            memberships = getattr(mem_resp, "data", None) or []
         except Exception as exc:
-            raise AuthenticationError("Could not verify company admins before deletion.") from exc
-        other_admins = [
-            str(p.get("user_id"))
-            for p in peers
-            if str(p.get("user_id") or "") != user.user_id
-            and isinstance(p.get("tenant_roles"), dict)
-            and p["tenant_roles"].get("is_admin")
-        ]
-        if is_admin and not other_admins:
-            raise AuthenticationError(
-                f"Cannot delete account: you are the last active admin for '{t_name}'. Transfer admin ownership first."
-            )
-        tenant_successors[tid] = other_admins[0] if other_admins else None
+            logger.warning("Membership check failed during account deletion: %s", exc.__class__.__name__)
+            raise AuthenticationError("Could not verify company memberships before deletion.") from exc
 
-    # Preserve/reassign tenant-owned connections, dashboards, and widgets before user deletion.
-    for tid, successor_id in tenant_successors.items():
-        for tbl in ("user_connections", "dashboards", "dashboard_widgets"):
+        tenant_successors: dict[str, str | None] = {}
+        for m in memberships:
+            tid = str(m.get("tenant_id") or "")
+            if not tid:
+                continue
+            role_info = m.get("tenant_roles") or {}
+            is_admin = bool(role_info.get("is_admin")) if isinstance(role_info, dict) else False
+            t_info = m.get("tenants") or {}
+            t_name = str(t_info.get("name") or "your company") if isinstance(t_info, dict) else "your company"
             try:
-                svc.table(tbl).update({"user_id": successor_id}).eq("tenant_id", tid).eq("user_id", user.user_id).execute()
+                all_mems = (
+                    svc.table("tenant_memberships")
+                    .select("user_id, is_active, tenant_roles(is_admin)")
+                    .eq("tenant_id", tid)
+                    .eq("is_active", True)
+                    .execute()
+                )
+                peers = getattr(all_mems, "data", None) or []
             except Exception as exc:
-                logger.warning("Failed to reassign %s for tenant %s: %s", tbl, tid, exc.__class__.__name__)
-                raise AuthenticationError("Could not preserve shared company data; account deletion aborted.") from exc
+                raise AuthenticationError("Could not verify company admins before deletion.") from exc
+            other_admins = [
+                str(p.get("user_id"))
+                for p in peers
+                if str(p.get("user_id") or "") != user.user_id
+                and isinstance(p.get("tenant_roles"), dict)
+                and p["tenant_roles"].get("is_admin")
+            ]
+            if is_admin and not other_admins:
+                raise AuthenticationError(
+                    f"Cannot delete account: you are the last active admin for '{t_name}'. Transfer admin ownership first."
+                )
+            tenant_successors[tid] = other_admins[0] if other_admins else None
+
+        # Preserve/reassign tenant-owned connections, dashboards, and widgets before user deletion.
+        # Each UPDATE is scoped to user_id=user.user_id so retrying after a partial failure is idempotent.
+        for tid, successor_id in tenant_successors.items():
+            for tbl in ("user_connections", "dashboards", "dashboard_widgets"):
+                try:
+                    svc.table(tbl).update({"user_id": successor_id}).eq("tenant_id", tid).eq("user_id", user.user_id).execute()
+                except Exception as exc:
+                    logger.warning("Failed to reassign %s for tenant %s: %s", tbl, tid, exc.__class__.__name__)
+                    raise AuthenticationError("Could not preserve shared company data; account deletion aborted.") from exc
 
     # Clean up solo uploaded datasets before removing the user.
     try:
