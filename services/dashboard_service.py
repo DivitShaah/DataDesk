@@ -1,6 +1,7 @@
 """Multi-Dashboard Hub CRUD service scoped strictly by user_id / tenant_id."""
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from services.supabase_client import create_service_client
@@ -11,6 +12,14 @@ VALID_VIZ_TYPES = frozenset({"kpi", "line", "bar", "table"})
 
 class DashboardServiceError(ValueError):
     """Safe user-facing error for dashboard operations."""
+
+
+def _validate_uuid(value: str, label: str) -> str:
+    raw = str(value or "").strip()
+    try:
+        return str(uuid.UUID(raw))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise DashboardServiceError(f"Invalid {label} format.") from exc
 
 
 def _scope_query(query: Any, *, user_id: str, tenant_id: str | None) -> Any:
@@ -72,9 +81,10 @@ def create_dashboard(*, user_id: str, tenant_id: str | None, name: str) -> dict[
 
 def delete_dashboard(*, user_id: str, tenant_id: str | None, dashboard_id: str) -> None:
     """Delete a dashboard (and its cascaded widgets) if owned by the current scope."""
+    clean_dashboard_id = _validate_uuid(dashboard_id, "dashboard_id")
     svc = create_service_client()
     q = _scope_query(
-        svc.table("dashboards").delete().eq("id", dashboard_id),
+        svc.table("dashboards").delete().eq("id", clean_dashboard_id),
         user_id=user_id,
         tenant_id=tenant_id,
     )
@@ -110,9 +120,10 @@ def add_dashboard_widget(
     if clean_viz not in VALID_VIZ_TYPES:
         raise DashboardServiceError("Invalid visualization type.")
 
+    clean_dashboard_id = _validate_uuid(dashboard_id, "dashboard_id")
     svc = create_service_client()
     dash_check = _scope_query(
-        svc.table("dashboards").select("id").eq("id", dashboard_id),
+        svc.table("dashboards").select("id").eq("id", clean_dashboard_id),
         user_id=user_id,
         tenant_id=tenant_id,
     ).execute()
@@ -123,7 +134,7 @@ def add_dashboard_widget(
         svc.table("dashboard_widgets")
         .insert(
             {
-                "dashboard_id": dashboard_id,
+                "dashboard_id": clean_dashboard_id,
                 "user_id": user_id,
                 "tenant_id": tenant_id,
                 "title": clean_title,
@@ -144,11 +155,12 @@ def add_dashboard_widget(
 
 def get_dashboard_widget(*, user_id: str, tenant_id: str | None, widget_id: str) -> dict[str, Any]:
     """Fetch a single pinned widget scoped to the current Solo/Tenant workspace."""
+    clean_widget_id = _validate_uuid(widget_id, "widget_id")
     svc = create_service_client()
     res = _scope_query(
         svc.table("dashboard_widgets").select(
             "id,dashboard_id,title,source_type,source_id,saved_sql,viz_type,viz_config,position,created_at"
-        ).eq("id", widget_id),
+        ).eq("id", clean_widget_id),
         user_id=user_id,
         tenant_id=tenant_id,
     ).execute()
@@ -160,9 +172,10 @@ def get_dashboard_widget(*, user_id: str, tenant_id: str | None, widget_id: str)
 
 def delete_dashboard_widget(*, user_id: str, tenant_id: str | None, widget_id: str) -> None:
     """Remove a pinned widget from a dashboard."""
+    clean_widget_id = _validate_uuid(widget_id, "widget_id")
     svc = create_service_client()
     res = _scope_query(
-        svc.table("dashboard_widgets").delete().eq("id", widget_id),
+        svc.table("dashboard_widgets").delete().eq("id", clean_widget_id),
         user_id=user_id,
         tenant_id=tenant_id,
     ).execute()

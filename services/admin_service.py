@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from typing import Any
 
+from services.ai_key_crypto import redact_secrets
 from services.auth_service import (
     VALID_ROLES,
     AuthenticatedUser,
@@ -26,6 +28,14 @@ class AdminAuthenticationError(AdminAuthorizationError):
 
 class AdminServiceError(ValueError):
     """Raised for invalid or missing target admin operations (maps to HTTP 400)."""
+
+
+def _normalize_target_user_id(target_user_id: str) -> str:
+    clean_id = str(target_user_id or "").strip().lower()
+    try:
+        return str(uuid.UUID(clean_id))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValueError("Invalid target_user_id format.") from exc
 
 
 def _exact_count(query: Any, fallback: int) -> int:
@@ -144,7 +154,13 @@ def get_admin_overview(
         .limit(200)
         .execute()
     )
-    audit_logs = getattr(audits_resp, "data", None) or []
+    raw_audits = getattr(audits_resp, "data", None) or []
+    audit_logs = [
+        {**row, "detail": redact_secrets(row["detail"])}
+        if isinstance(row, dict) and row.get("detail") is not None
+        else row
+        for row in raw_audits
+    ]
 
     queries_resp = (
         svc.table("query_logs")
@@ -156,7 +172,21 @@ def get_admin_overview(
         .limit(200)
         .execute()
     )
-    query_logs = getattr(queries_resp, "data", None) or []
+    raw_queries = getattr(queries_resp, "data", None) or []
+    query_logs = [
+        {
+            **row,
+            "question_preview": redact_secrets(row["question_preview"])
+            if row.get("question_preview") is not None
+            else row.get("question_preview"),
+            "generated_sql": redact_secrets(row["generated_sql"])
+            if row.get("generated_sql") is not None
+            else row.get("generated_sql"),
+        }
+        if isinstance(row, dict)
+        else row
+        for row in raw_queries
+    ]
 
     total_users_count = getattr(users_resp, "count", None)
     connected_dbs_count = getattr(conns_resp, "count", None)
@@ -222,21 +252,22 @@ def admin_set_user_active(
         anon_client_factory=anon_client_factory,
         service_client_factory=service_client_factory,
     )
-    if actor.user_id == target_user_id and not is_active:
+    clean_target_id = _normalize_target_user_id(target_user_id)
+    if str(actor.user_id or "").strip().lower() == clean_target_id and not is_active:
         raise ValueError("Administrators cannot deactivate their own active account.")
 
     svc = service_client_factory()
     resp = (
         svc.table("user_profiles")
         .update({"is_active": bool(is_active)})
-        .eq("id", target_user_id)
+        .eq("id", clean_target_id)
         .execute()
     )
     updated_rows = getattr(resp, "data", None) or []
     if not updated_rows:
         raise AdminServiceError("User not found.")
 
-    evict_user_sessions(target_user_id)
+    evict_user_sessions(clean_target_id)
 
     write_audit_log(
         event_type="admin_status_updated",
@@ -244,7 +275,7 @@ def admin_set_user_active(
         user_id=actor.user_id,
         actor_role="admin",
         status="info",
-        detail=f"Set is_active={bool(is_active)} for user_id={target_user_id}",
+        detail=f"Set is_active={bool(is_active)} for user_id={clean_target_id}",
         service_client_factory=service_client_factory,
     )
 
@@ -267,21 +298,22 @@ def admin_set_user_role(
     )
     if new_role not in VALID_ROLES:
         raise ValueError(f"Role must be one of: {', '.join(sorted(VALID_ROLES))}.")
-    if actor.user_id == target_user_id and new_role != "admin":
+    clean_target_id = _normalize_target_user_id(target_user_id)
+    if str(actor.user_id or "").strip().lower() == clean_target_id and new_role != "admin":
         raise ValueError("Administrators cannot remove their own admin role.")
 
     svc = service_client_factory()
     resp = (
         svc.table("user_profiles")
         .update({"role": new_role})
-        .eq("id", target_user_id)
+        .eq("id", clean_target_id)
         .execute()
     )
     updated_rows = getattr(resp, "data", None) or []
     if not updated_rows:
         raise AdminServiceError("User not found.")
 
-    evict_user_sessions(target_user_id)
+    evict_user_sessions(clean_target_id)
 
     write_audit_log(
         event_type="admin_role_updated",
@@ -289,6 +321,6 @@ def admin_set_user_role(
         user_id=actor.user_id,
         actor_role="admin",
         status="info",
-        detail=f"Assigned role={new_role} to user_id={target_user_id}",
+        detail=f"Assigned role={new_role} to user_id={clean_target_id}",
         service_client_factory=service_client_factory,
     )

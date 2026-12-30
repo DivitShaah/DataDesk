@@ -10,6 +10,17 @@ from services.admin_service import (
     get_admin_overview,
 )
 from services.auth_service import AuthenticatedUser
+from services.dashboard_service import (
+    DashboardServiceError,
+    add_dashboard_widget,
+    delete_dashboard,
+    delete_dashboard_widget,
+    get_dashboard_widget,
+)
+
+ADMIN_UUID = "11111111-1111-1111-1111-111111111111"
+USER_UUID = "22222222-2222-2222-2222-222222222222"
+MISSING_UUID = "99999999-9999-9999-9999-999999999999"
 
 
 class _FakeTableQuery:
@@ -87,7 +98,7 @@ class _FakeAdminSvc:
         self.tables = {
             "user_profiles": [
                 {
-                    "id": "admin-1",
+                    "id": ADMIN_UUID,
                     "email": "admin@example.com",
                     "full_name": "Admin",
                     "role": "admin",
@@ -96,7 +107,7 @@ class _FakeAdminSvc:
                     "last_login_at": "2026-12-15T01:00:00Z",
                 },
                 {
-                    "id": "user-1",
+                    "id": USER_UUID,
                     "email": "user@example.com",
                     "full_name": "User",
                     "role": "user",
@@ -108,7 +119,7 @@ class _FakeAdminSvc:
             "user_connections": [
                 {
                     "id": "c-1",
-                    "user_id": "user-1",
+                    "user_id": USER_UUID,
                     "name": "Prod",
                     "provider": "postgresql",
                     "host": "db.secretcustomer.com",
@@ -122,7 +133,7 @@ class _FakeAdminSvc:
             "auth_audit_logs": [
                 {
                     "id": 1,
-                    "user_id": "user-1",
+                    "user_id": USER_UUID,
                     "email": "user@example.com",
                     "event_type": "login_success",
                     "actor_role": "user",
@@ -134,7 +145,7 @@ class _FakeAdminSvc:
             "query_logs": [
                 {
                     "id": 1,
-                    "user_id": "user-1",
+                    "user_id": USER_UUID,
                     "workspace_type": "customer_postgres",
                     "status": "blocked",
                     "row_count": 0,
@@ -154,7 +165,7 @@ class AdminServiceTests(unittest.TestCase):
     def setUp(self):
         self.svc = _FakeAdminSvc()
         self.admin_user = AuthenticatedUser(
-            user_id="admin-1",
+            user_id=ADMIN_UUID,
             email="admin@example.com",
             full_name="Admin",
             role="admin",
@@ -164,7 +175,7 @@ class AdminServiceTests(unittest.TestCase):
             refresh_token="",
         )
         self.normal_user = AuthenticatedUser(
-            user_id="user-1",
+            user_id=USER_UUID,
             email="user@example.com",
             full_name="User",
             role="user",
@@ -181,7 +192,7 @@ class AdminServiceTests(unittest.TestCase):
             with self.assertRaises(AdminAuthorizationError):
                 admin_set_user_role(
                     "user-tok",
-                    "user-1",
+                    USER_UUID,
                     "admin",
                     service_client_factory=lambda: self.svc,
                 )
@@ -204,32 +215,32 @@ class AdminServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "own"):
                 admin_set_user_active(
                     "admin-tok",
-                    "admin-1",
+                    ADMIN_UUID,
                     False,
                     service_client_factory=lambda: self.svc,
                 )
             with self.assertRaisesRegex(ValueError, "own"):
                 admin_set_user_role(
                     "admin-tok",
-                    "admin-1",
+                    ADMIN_UUID,
                     "user",
                     service_client_factory=lambda: self.svc,
                 )
 
             admin_set_user_role(
                 "admin-tok",
-                "user-1",
+                USER_UUID,
                 "demo",
                 service_client_factory=lambda: self.svc,
             )
             admin_set_user_active(
                 "admin-tok",
-                "user-1",
+                USER_UUID,
                 False,
                 service_client_factory=lambda: self.svc,
             )
 
-        target = next(u for u in self.svc.tables["user_profiles"] if u["id"] == "user-1")
+        target = next(u for u in self.svc.tables["user_profiles"] if u["id"] == USER_UUID)
         self.assertEqual(target["role"], "demo")
         self.assertFalse(target["is_active"])
         event_types = [e["event_type"] for e in self.svc.tables["auth_audit_logs"]]
@@ -244,14 +255,14 @@ class AdminServiceTests(unittest.TestCase):
             with self.assertRaises(AdminServiceError):
                 admin_set_user_active(
                     "admin-tok",
-                    "missing-id",
+                    MISSING_UUID,
                     False,
                     service_client_factory=lambda: self.svc,
                 )
             with self.assertRaises(AdminServiceError):
                 admin_set_user_role(
                     "admin-tok",
-                    "missing-id",
+                    MISSING_UUID,
                     "admin",
                     service_client_factory=lambda: self.svc,
                 )
@@ -260,18 +271,18 @@ class AdminServiceTests(unittest.TestCase):
 
             admin_set_user_role(
                 "admin-tok",
-                "user-1",
+                USER_UUID,
                 "demo",
                 service_client_factory=lambda: self.svc,
             )
             admin_set_user_active(
                 "admin-tok",
-                "user-1",
+                USER_UUID,
                 False,
                 service_client_factory=lambda: self.svc,
             )
             self.assertEqual(mock_evict.call_count, 2)
-            mock_evict.assert_any_call("user-1")
+            mock_evict.assert_any_call(USER_UUID)
 
     def test_admin_overview_uses_exact_counts_beyond_200_limit(self):
         self.svc.tables["user_profiles"] = [
@@ -376,7 +387,7 @@ class AdminServiceTests(unittest.TestCase):
                 anon_client_factory=lambda: fake_anon,
                 service_client_factory=lambda: self.svc,
             )
-        self.assertEqual(actor.user_id, "admin-1")
+        self.assertEqual(actor.user_id, ADMIN_UUID)
         fake_anon.auth.refresh_session.assert_called_once_with("old-ref-tok")
         self.assertEqual(mock_vs.call_args.args[0], "fresh-admin-tok")
         self.assertEqual(mock_vs.call_args.kwargs.get("refresh_token"), "fresh-ref-tok")
@@ -396,7 +407,7 @@ class AdminServiceTests(unittest.TestCase):
         with self.assertRaises(AdminAuthenticationError):
             admin_set_user_role(
                 "",
-                "user-1",
+                USER_UUID,
                 "not-a-valid-role",
                 service_client_factory=lambda: self.svc,
             )
@@ -405,7 +416,7 @@ class AdminServiceTests(unittest.TestCase):
             with self.assertRaises(AdminAuthorizationError) as ctx:
                 admin_set_user_role(
                     "user-tok",
-                    "user-1",
+                    USER_UUID,
                     "not-a-valid-role",
                     service_client_factory=lambda: self.svc,
                 )
@@ -415,10 +426,143 @@ class AdminServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Role must be one of"):
                 admin_set_user_role(
                     "admin-tok",
-                    "user-1",
+                    USER_UUID,
                     "not-a-valid-role",
                     service_client_factory=lambda: self.svc,
                 )
+
+    def test_admin_rejects_invalid_uuid_target_and_canonicalizes_case_and_whitespace(self):
+        mixed_admin = f"  {ADMIN_UUID.upper()}  "
+        mixed_user = f"  {USER_UUID.upper()}  "
+        with patch("services.admin_service.verify_session", return_value=self.admin_user), patch(
+            "services.admin_service.evict_user_sessions"
+        ) as mock_evict:
+            with self.assertRaisesRegex(ValueError, "Invalid target_user_id"):
+                admin_set_user_active(
+                    "admin-tok",
+                    "not-a-uuid",
+                    False,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaisesRegex(ValueError, "Invalid target_user_id"):
+                admin_set_user_role(
+                    "admin-tok",
+                    "not-a-uuid",
+                    "demo",
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaisesRegex(ValueError, "own"):
+                admin_set_user_active(
+                    "admin-tok",
+                    mixed_admin,
+                    False,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaisesRegex(ValueError, "own"):
+                admin_set_user_role(
+                    "admin-tok",
+                    mixed_admin,
+                    "user",
+                    service_client_factory=lambda: self.svc,
+                )
+            mock_evict.assert_not_called()
+
+            admin_set_user_role(
+                "admin-tok",
+                mixed_user,
+                "demo",
+                service_client_factory=lambda: self.svc,
+            )
+            admin_set_user_active(
+                "admin-tok",
+                mixed_user,
+                False,
+                service_client_factory=lambda: self.svc,
+            )
+            self.assertEqual(mock_evict.call_count, 2)
+            for call in mock_evict.call_args_list:
+                self.assertEqual(call.args[0], USER_UUID)
+
+    def test_admin_overview_redacts_secrets_in_audit_and_query_logs(self):
+        fake_key = "sk-proj-1234567890abcdef1234"
+        fake_groq = "gsk_1234567890abcdef1234"
+        self.svc.tables["auth_audit_logs"].append(
+            {
+                "id": 2,
+                "user_id": USER_UUID,
+                "email": "user@example.com",
+                "event_type": "error",
+                "actor_role": "user",
+                "status": "error",
+                "detail": f"Upstream failed with key {fake_key}",
+                "created_at": "2026-12-15T00:11:00Z",
+            }
+        )
+        self.svc.tables["query_logs"].append(
+            {
+                "id": 2,
+                "user_id": USER_UUID,
+                "workspace_type": "customer_postgres",
+                "status": "api_error",
+                "row_count": 0,
+                "error_code": "api_error",
+                "question_preview": f"use {fake_groq}",
+                "generated_sql": f"SELECT '{fake_key}' AS token",
+                "created_at": "2026-12-15T00:16:00Z",
+            }
+        )
+        self.svc.tables["query_logs"].append(
+            {
+                "id": 3,
+                "user_id": USER_UUID,
+                "workspace_type": "customer_postgres",
+                "status": "ok",
+                "row_count": 1,
+                "error_code": None,
+                "question_preview": None,
+                "generated_sql": None,
+                "created_at": "2026-12-15T00:17:00Z",
+            }
+        )
+        with patch("services.admin_service.verify_session", return_value=self.admin_user):
+            overview = get_admin_overview(
+                "admin-tok",
+                anon_client_factory=lambda: None,
+                service_client_factory=lambda: self.svc,
+            )
+        audit_row = next(a for a in overview["audit_logs"] if a["id"] == 2)
+        self.assertNotIn(fake_key, audit_row["detail"])
+        self.assertIn("[REDACTED_API_KEY]", audit_row["detail"])
+
+        query_row = next(q for q in overview["query_logs"] if q["id"] == 2)
+        self.assertNotIn(fake_groq, query_row["question_preview"])
+        self.assertIn("[REDACTED_API_KEY]", query_row["question_preview"])
+        self.assertNotIn(fake_key, query_row["generated_sql"])
+        self.assertIn("[REDACTED_API_KEY]", query_row["generated_sql"])
+
+        null_row = next(q for q in overview["query_logs"] if q["id"] == 3)
+        self.assertIsNone(null_row["question_preview"])
+        self.assertIsNone(null_row["generated_sql"])
+
+    def test_dashboard_service_rejects_invalid_uuids_before_querying(self):
+        with patch("services.dashboard_service.create_service_client") as mock_svc:
+            with self.assertRaisesRegex(DashboardServiceError, "Invalid dashboard_id"):
+                delete_dashboard(user_id=USER_UUID, tenant_id=None, dashboard_id="not-a-uuid")
+            with self.assertRaisesRegex(DashboardServiceError, "Invalid dashboard_id"):
+                add_dashboard_widget(
+                    user_id=USER_UUID,
+                    tenant_id=None,
+                    dashboard_id="not-a-uuid",
+                    title="KPI",
+                    source_type="connection",
+                    source_id="src-1",
+                    saved_sql="SELECT 1",
+                )
+            with self.assertRaisesRegex(DashboardServiceError, "Invalid widget_id"):
+                get_dashboard_widget(user_id=USER_UUID, tenant_id=None, widget_id="not-a-uuid")
+            with self.assertRaisesRegex(DashboardServiceError, "Invalid widget_id"):
+                delete_dashboard_widget(user_id=USER_UUID, tenant_id=None, widget_id="not-a-uuid")
+            mock_svc.assert_not_called()
 
 
 if __name__ == "__main__":
