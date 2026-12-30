@@ -191,7 +191,18 @@ def process_intelligent_question(
                     agent_config=dict(agent_config),
                 )
             except SQLValidationError:
-                return {"status": "blocked", "language": language}
+                results.append(
+                    {
+                        "sub_question": sub_q,
+                        "status": "blocked",
+                        "sql": current_sql,
+                        "explanation": current_explanation,
+                        "summary": "",
+                        "df": None,
+                        "retries_used": 0,
+                    }
+                )
+                continue
 
             collected_agent_steps.extend(list(agent_res.get("steps") or []))
             req_ctx = get_ai_request_context() or {}
@@ -210,13 +221,20 @@ def process_intelligent_question(
                     duration_ms=int(agent_res.get("duration_ms") or 0),
                 )
             if agent_res.get("status") == "clarify":
-                return {
-                    "status": "clarify",
-                    "language": language,
-                    "clarifying_question": str(agent_res.get("clarifying_question") or ""),
-                    "options": list(agent_res.get("options") or []),
-                    "agent_steps": collected_agent_steps,
-                }
+                results.append(
+                    {
+                        "sub_question": sub_q,
+                        "status": "clarify",
+                        "sql": current_sql,
+                        "explanation": current_explanation,
+                        "summary": "",
+                        "df": None,
+                        "retries_used": 0,
+                        "clarifying_question": str(agent_res.get("clarifying_question") or ""),
+                        "options": list(agent_res.get("options") or []),
+                    }
+                )
+                continue
             new_sql = str(agent_res.get("sql") or current_sql)
             if new_sql != current_sql:
                 current_sql = new_sql
@@ -311,6 +329,15 @@ def process_intelligent_question(
                 "results": results,
                 **({"agent_steps": collected_agent_steps} if collected_agent_steps else {}),
             }
+        if single["status"] == "clarify":
+            return {
+                "status": "clarify",
+                "language": language,
+                "clarifying_question": str(single.get("clarifying_question") or ""),
+                "options": list(single.get("options") or []),
+                "results": results,
+                **({"agent_steps": collected_agent_steps} if collected_agent_steps else {}),
+            }
         return {
             "status": single["status"],
             "language": language,
@@ -332,12 +359,17 @@ def process_intelligent_question(
             )
         )
     )
-    return {
+    payload: dict[str, object] = {
         "status": overall_status,
         "language": language,
         "results": results,
         **({"agent_steps": collected_agent_steps} if collected_agent_steps else {}),
     }
+    if overall_status == "clarify":
+        first_clarify = next((r for r in results if r["status"] == "clarify"), {})
+        payload["clarifying_question"] = str(first_clarify.get("clarifying_question") or "")
+        payload["options"] = list(first_clarify.get("options") or [])
+    return payload
 
 
 def process_demo_question(

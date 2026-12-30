@@ -1,5 +1,6 @@
 """Generate SQL from questions using Groq or the local demo rules."""
 from collections.abc import Iterable
+import logging
 import os
 import re
 from typing import TypedDict
@@ -254,7 +255,14 @@ def generate_ai_plan(
             )
         except BillingBlockedError:
             raise
+        except ValueError as exc:
+            if "cannot be answered" in str(exc).lower():
+                raise
+            logging.exception("AI plan generation failed; falling back if available.")
+            if fallback_generator is None:
+                raise
         except Exception:
+            logging.exception("AI plan generation failed; falling back if available.")
             if fallback_generator is None:
                 raise
 

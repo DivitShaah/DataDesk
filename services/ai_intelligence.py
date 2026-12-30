@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
+from decimal import Decimal
 from typing import Any
 
 import pandas as pd
@@ -67,6 +68,10 @@ _NON_RETRYABLE_PATTERNS = (
     "insufficientprivilege",
     "must be owner",
     "statement timeout",
+    "lock timeout",
+    "query timeout",
+    "timed out",
+    "timeout",
     "canceling statement",
     "querycanceled",
     "read-only transaction",
@@ -194,18 +199,36 @@ def compute_aggregate_summary_stats(df: pd.DataFrame) -> dict[str, Any]:
     categorical_cardinality: dict[str, int] = {}
 
     if row_count > 0:
-        for col in df.columns:
-            col_name = str(col)
-            series = df[col]
-            if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-                non_null = series.dropna()
+        seen_names: dict[str, int] = {}
+        for idx, col in enumerate(df.columns):
+            base_name = str(col)
+            count = seen_names.get(base_name, 0) + 1
+            seen_names[base_name] = count
+            col_name = base_name if count == 1 else f"{base_name}_{count}"
+            series = df.iloc[:, idx]
+            non_null = series.dropna()
+            is_decimal_col = (
+                len(non_null) > 0
+                and series.dtype == object
+                and non_null.map(lambda v: isinstance(v, Decimal)).all()
+            )
+            if (
+                (pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series))
+                or is_decimal_col
+            ):
                 if len(non_null) > 0:
-                    numeric_aggregates[col_name] = {
-                        "min": round(float(non_null.min()), 2),
-                        "max": round(float(non_null.max()), 2),
-                        "avg": round(float(non_null.mean()), 2),
-                        "sum": round(float(non_null.sum()), 2),
-                    }
+                    numeric_series = (
+                        pd.to_numeric(non_null, errors="coerce").dropna()
+                        if is_decimal_col
+                        else non_null
+                    )
+                    if len(numeric_series) > 0:
+                        numeric_aggregates[col_name] = {
+                            "min": round(float(numeric_series.min()), 2),
+                            "max": round(float(numeric_series.max()), 2),
+                            "avg": round(float(numeric_series.mean()), 2),
+                            "sum": round(float(numeric_series.sum()), 2),
+                        }
             else:
                 categorical_cardinality[col_name] = int(series.nunique(dropna=True))
 

@@ -204,6 +204,62 @@ class AIIntelligenceTests(unittest.TestCase):
             self.assertEqual(res["status"], "blocked")
             gen_mock.assert_not_called()
 
+    def test_m9_generate_ai_plan_logs_errors_and_propagates_semantic_value_error(self):
+        from services.sql_generation import generate_ai_plan
+
+        fallback = Mock(return_value={"sql": "SELECT 1", "explanation": "fallback"})
+        with patch("services.config.has_llm_api_key", return_value=True), patch(
+            "backend.analyze_and_generate_queries",
+            side_effect=ValueError("The question cannot be answered from the available tables."),
+        ):
+            with self.assertRaisesRegex(ValueError, "cannot be answered"):
+                generate_ai_plan(
+                    "weather in mars",
+                    schema_text=DEMO_SCHEMA_TEXT,
+                    dialect="SQLite",
+                    fallback_generator=fallback,
+                )
+        fallback.assert_not_called()
+
+        with patch("services.config.has_llm_api_key", return_value=True), patch(
+            "backend.analyze_and_generate_queries",
+            side_effect=RuntimeError("transient failure"),
+        ), patch("services.sql_generation.logging.exception") as log_mock:
+            res = generate_ai_plan(
+                "show employees",
+                schema_text=DEMO_SCHEMA_TEXT,
+                dialect="SQLite",
+                fallback_generator=fallback,
+            )
+        self.assertEqual(res["mode"], "queries")
+        log_mock.assert_called_once()
+        fallback.assert_called_once()
+
+    def test_m13_timeout_patterns_decimal_aggregates_and_duplicate_columns(self):
+        from decimal import Decimal
+
+        for msg in (
+            "connection timeout while executing",
+            "request timed out",
+            "canceling statement due to lock timeout",
+            "query timeout exceeded",
+        ):
+            with self.subTest(msg=msg):
+                self.assertFalse(is_retryable_sql_error(RuntimeError(msg)))
+
+        df = pd.DataFrame(
+            [
+                [Decimal("10.50"), Decimal("100.00"), "a"],
+                [Decimal("20.50"), Decimal("200.00"), "b"],
+            ],
+            columns=["amount", "amount", "label"],
+        )
+        stats = compute_aggregate_summary_stats(df)
+        self.assertEqual(stats["row_count"], 2)
+        self.assertEqual(stats["numeric_aggregates"]["amount"]["avg"], 15.5)
+        self.assertEqual(stats["numeric_aggregates"]["amount_2"]["avg"], 150.0)
+        self.assertEqual(stats["categorical_distinct_counts"]["label"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

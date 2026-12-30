@@ -436,6 +436,180 @@ class SqlAgentUnitAndSecurityTests(unittest.TestCase):
         self.assertEqual(res["verdict"], "ok")
         self.assertEqual(res["attempts"], 1)
 
+    def test_m8_multi_query_agent_blocked_or_clarify_preserves_succeeded_subqueries(self):
+        from services.dataset_service import execute_readonly_sqlite_query
+
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as c:
+            c.exec_driver_sql("CREATE TABLE sales (id INTEGER, product TEXT, amount INTEGER)")
+            c.exec_driver_sql("INSERT INTO sales VALUES (1, 'Pro', 500)")
+
+        plan = {
+            "mode": "queries",
+            "language": "en",
+            "items": [
+                {"sub_question": "First", "sql": "SELECT id, amount FROM sales", "explanation": "First query"},
+                {"sub_question": "Second", "sql": "SELECT id, product FROM sales", "explanation": "Second query"},
+            ],
+        }
+        executor = lambda e, s, p, max_rows=10: execute_readonly_sqlite_query(
+            e, s, p, allowed_tables=self.sales_tables, max_rows=max_rows
+        )
+
+        # Case 1: second sub-query raises SQLValidationError in agent
+        with patch("services.query_service.generate_ai_plan", return_value=plan), patch(
+            "services.sql_agent.run_sql_agent_verification",
+            side_effect=[
+                {"status": "ok", "sql": "SELECT id, amount FROM sales", "explanation": "ok", "verdict": "ok", "steps": ["Planning"]},
+                SQLValidationError("blocked by policy"),
+            ],
+        ):
+            out = process_intelligent_question(
+                "First and second",
+                lambda: eng,
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="sqlite",
+                executor_fn=executor,
+                agent_config={"enabled": True},
+            )
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(len(out["results"]), 2)
+        self.assertEqual(out["results"][0]["status"], "ok")
+        self.assertIsNotNone(out["results"][0]["df"])
+        self.assertEqual(out["results"][1]["status"], "blocked")
+
+        # Case 2: second sub-query returns clarify in agent
+        with patch("services.query_service.generate_ai_plan", return_value=plan), patch(
+            "services.sql_agent.run_sql_agent_verification",
+            side_effect=[
+                {"status": "ok", "sql": "SELECT id, amount FROM sales", "explanation": "ok", "verdict": "ok", "steps": ["Planning"]},
+                {
+                    "status": "clarify",
+                    "clarifying_question": "Which product?",
+                    "options": ["Pro", "All"],
+                    "verdict": "ambiguous",
+                    "steps": ["Checking SQL"],
+                },
+            ],
+        ):
+            out2 = process_intelligent_question(
+                "First and second",
+                lambda: eng,
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="sqlite",
+                executor_fn=executor,
+                agent_config={"enabled": True},
+            )
+        self.assertEqual(out2["status"], "partial")
+        self.assertEqual(out2["results"][0]["status"], "ok")
+        self.assertEqual(out2["results"][1]["status"], "clarify")
+        self.assertEqual(out2["results"][1]["clarifying_question"], "Which product?")
+        self.assertEqual(out2["results"][1]["options"], ["Pro", "All"])
+
+    def test_m10_describe_table_numeric_precision_and_dialect_aliases(self):
+        schema = "Table sales (id INT, amount NUMERIC(10, 2), tax DECIMAL(8, 4), note VARCHAR(50))"
+        desc = describe_table("sales", schema, self.sales_tables)
+        self.assertEqual(
+            desc["columns"],
+            ["id INT", "amount NUMERIC(10, 2)", "tax DECIMAL(8, 4)", "note VARCHAR(50)"],
+        )
+
+        pg = analyze_sql_structure("SELECT id, amount FROM sales LIMIT 5", self.sales_tables, dialect="postgresql")
+        self.assertTrue(pg["valid"])
+        ms = analyze_sql_structure("SELECT TOP 5 id, amount FROM sales", self.sales_tables, dialect="mssql")
+        self.assertTrue(ms["valid"])
+        ma = analyze_sql_structure("SELECT `id`, `amount` FROM `sales` LIMIT 5", self.sales_tables, dialect="mariadb")
+        self.assertTrue(ma["valid"])
+
+    def test_m10_extract_json_obj_multiple_braces_and_non_dict(self):
+        from services.sql_agent import _extract_json_obj
+
+        raw = 'Note: ignore {not json} here. Result: {"verdict": "ok", "issue": ""} (ref {1})'
+        self.assertEqual(_extract_json_obj(raw), {"verdict": "ok", "issue": ""})
+        with self.assertRaises(ValueError):
+            _extract_json_obj("[1, 2, 3]")
+        with self.assertRaises(ValueError):
+            _extract_json_obj("no json here")
+
+    def test_m10_token_budget_before_repair_refresh_explain_and_repair_rejected(self):
+        # 1. token_budget exhausted by review prevents calling repair
+        tok = set_ai_request_context(tenant_id="t-1", user_id="u-1", token_budget=500)
+        try:
+            ctx = get_ai_request_context()
+
+            def review_consumes_budget(**_kwargs):
+                ctx["tokens_used"] = 600
+                return {"verdict": "incorrect", "issue": "wrong"}
+
+            with patch("services.sql_agent._review_sql_with_llm", side_effect=review_consumes_budget), patch(
+                "services.sql_agent._repair_sql_with_llm"
+            ) as m_repair:
+                res = run_sql_agent_verification(
+                    question="Total sales per region",
+                    initial_sql="SELECT SUM(amount) FROM sales",
+                    initial_explanation="Init",
+                    schema_text=self.schema,
+                    allowed_tables=self.sales_tables,
+                    agent_config={"enabled": True, "token_budget": 500, "max_review_attempts": 1},
+                )
+            self.assertEqual(res["status"], "budget_exceeded")
+            m_repair.assert_not_called()
+        finally:
+            reset_ai_request_context(tok)
+
+        # 2. Rejected repair on verdict='incorrect' does not return status='ok'
+        with patch(
+            "services.sql_agent.invoke_ai_chat",
+            side_effect=[
+                json.dumps({"verdict": "incorrect", "issue": "Needs fix"}),
+                json.dumps({"sql": "DELETE FROM sales", "explanation": "Unsafe"}),
+            ],
+        ):
+            res_rej = run_sql_agent_verification(
+                question="Total sales per region",
+                initial_sql="SELECT SUM(amount) FROM sales",
+                initial_explanation="Init",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                agent_config={"enabled": True, "max_review_attempts": 1},
+            )
+        self.assertEqual(res_rej["status"], "repair_rejected")
+        self.assertEqual(res_rej["verdict"], "incorrect")
+
+        # 3. explain_info is refreshed after repair succeeds
+        seen_explains = []
+
+        def fake_explain(sql, *_args, **_kwargs):
+            return {"ok": True, "plan": f"PLAN_FOR:{sql}"}
+
+        def fake_review(**kwargs):
+            seen_explains.append(kwargs["explain_info"])
+            if len(seen_explains) == 1:
+                return {"verdict": "simplify", "issue": "Simplify"}
+            return {"verdict": "ok", "issue": ""}
+
+        with patch("services.sql_agent.explain_query", side_effect=fake_explain), patch(
+            "services.sql_agent._review_sql_with_llm", side_effect=fake_review
+        ), patch(
+            "services.sql_agent._repair_sql_with_llm",
+            return_value={"sql": "SELECT id, amount FROM sales LIMIT 5", "explanation": "Simple"},
+        ):
+            res_exp = run_sql_agent_verification(
+                question="Total sales per region",
+                initial_sql="SELECT * FROM sales",
+                initial_explanation="Init",
+                schema_text=self.schema,
+                allowed_tables=self.sales_tables,
+                dialect="PostgreSQL",
+                agent_config={"enabled": True, "max_review_attempts": 2, "max_tool_calls": 6},
+            )
+        self.assertEqual(res_exp["status"], "simplified")
+        self.assertEqual(len(seen_explains), 2)
+        self.assertIn("SELECT * FROM sales", seen_explains[0]["plan"])
+        self.assertIn("SELECT id, amount FROM sales LIMIT 5", seen_explains[1]["plan"])
+
 
 if __name__ == "__main__":
     unittest.main()

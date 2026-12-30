@@ -188,6 +188,55 @@ def list_allowed_tables(allowed_tables: frozenset[str] | set[str]) -> list[str]:
     return sorted(str(t) for t in allowed_tables)
 
 
+_DIALECT_ALIASES = {
+    "postgresql": "postgres",
+    "mariadb": "mysql",
+    "mssql": "tsql",
+}
+
+
+def _normalize_sql_dialect(dialect: str | None) -> str:
+    d = (dialect or "postgres").strip().lower()
+    return _DIALECT_ALIASES.get(d, d)
+
+
+def _extract_balanced_parens(text: str, open_idx: int) -> str | None:
+    depth = 0
+    for i in range(open_idx, len(text)):
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i]
+    return None
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            item = "".join(buf).strip()
+            if item:
+                parts.append(item)
+            buf = []
+        else:
+            buf.append(ch)
+    item = "".join(buf).strip()
+    if item:
+        parts.append(item)
+    return parts
+
+
 def describe_table(
     table_name: str,
     schema_text: str,
@@ -201,11 +250,14 @@ def describe_table(
 
     columns: list[str] = []
     for line in (schema_text or "").splitlines():
-        m = re.match(r"^\s*(?:Table\s+)?([A-Za-z0-9_.]+)\s*\(([^)]+)\)", line.strip(), re.IGNORECASE)
+        stripped = line.strip()
+        m = re.match(r"^\s*(?:Table\s+)?([A-Za-z0-9_.]+)\s*\(", stripped, re.IGNORECASE)
         if m:
             tbl = m.group(1).split(".")[-1].strip().lower()
             if tbl == clean:
-                columns = [c.strip() for c in m.group(2).split(",") if c.strip()]
+                inner = _extract_balanced_parens(stripped, m.end() - 1)
+                if inner is not None:
+                    columns = _split_top_level_commas(inner)
                 break
     return {"table": allowed_lower[clean], "columns": columns}
 
@@ -218,14 +270,15 @@ def analyze_sql_structure(
     dialect: str = "postgres",
 ) -> dict[str, Any]:
     """Tool: inspect SQL AST structure using SQLGlot."""
+    sql_dialect = _normalize_sql_dialect(dialect)
     try:
         parse_read_only_select(
             sql,
             allowed_tables=allowed_tables,
             allowed_functions=allowed_functions,
-            dialect=dialect,
+            dialect=sql_dialect,
         )
-        parsed = sqlglot.parse_one(sql, read=dialect)
+        parsed = sqlglot.parse_one(sql, read=sql_dialect)
     except Exception as exc:
         return {"valid": False, "error": str(exc)}
 
@@ -337,8 +390,26 @@ def needs_agent_verification(question: str, structure: dict[str, Any]) -> bool:
 
 
 def _extract_json_obj(raw: str) -> dict[str, Any]:
-    m = re.search(r"\{.*\}", raw or "", re.DOTALL)
-    return json.loads(m.group(0) if m else raw)
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("Model reply did not contain a JSON object.")
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch != "{":
+            continue
+        try:
+            obj, _ = decoder.raw_decode(text, i)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError("Model reply did not contain a valid JSON object.")
 
 
 def _review_sql_with_llm(
@@ -432,7 +503,7 @@ def run_sql_agent_verification(
     max_tools = min(max(int(cfg["max_tool_calls"]), 1), 6)
     token_budget = max(int(cfg["token_budget"]), 500)
 
-    sql_dialect = "postgres" if dialect.lower() in ("postgresql", "postgres") else dialect.lower()
+    sql_dialect = _normalize_sql_dialect(dialect)
     req_ctx = get_ai_request_context()
     if req_ctx is not None and req_ctx.get("token_budget") is None:
         req_ctx["token_budget"] = token_budget
@@ -531,6 +602,10 @@ def run_sql_agent_verification(
             }
 
         # simplify or incorrect -> repair & re-validate deterministically
+        if req_ctx is not None and int(req_ctx.get("tokens_used") or 0) >= token_budget:
+            final_status = "budget_exceeded"
+            break
+
         if "Improving SQL" not in steps:
             steps.append("Improving SQL")
         try:
@@ -549,6 +624,7 @@ def run_sql_agent_verification(
             raise
 
         cand_sql = str(repaired.get("sql") or "").strip()
+        repair_accepted = False
         if cand_sql:
             try:
                 parse_read_only_select(
@@ -561,9 +637,22 @@ def run_sql_agent_verification(
                 if repaired.get("explanation"):
                     current_explanation = str(repaired["explanation"])
                 final_status = "simplified" if verdict == "simplify" else "repaired"
+                repair_accepted = True
+                explain_info = None
+                if tool_calls < max_tools and sql_dialect == "postgres":
+                    explain_info = explain_query(
+                        current_sql,
+                        engine_factory,
+                        allowed_tables,
+                        allowed_functions=allowed_functions,
+                        dialect=sql_dialect,
+                    )
+                    tool_calls += 1
             except SQLValidationError:
                 # Never replace with invalid SQL
                 pass
+        if not repair_accepted and verdict == "incorrect":
+            final_status = "repair_rejected"
 
         if tool_calls < max_tools:
             structure = analyze_sql_structure(
