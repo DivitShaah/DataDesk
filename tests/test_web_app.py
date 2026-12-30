@@ -2724,6 +2724,67 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("tr.is_admin = true", m18)
         self.assertIn("ROLLBACK SQL", m18)
 
+    def test_review_item4_email_confirmation_types_and_resend(self):
+        from types import SimpleNamespace
+        from services.auth_service import AuthenticationError, confirm_signup_with_token_hash
+
+        # 1. Accepts type=email and type=signup
+        for ok_type in ("email", "signup"):
+            anon = MagicMock()
+            anon.auth.verify_otp.return_value = SimpleNamespace(
+                session=None,
+                user=SimpleNamespace(id="u-1", email="u1@example.com"),
+            )
+            res = confirm_signup_with_token_hash(
+                "tok-hash-1",
+                otp_type=ok_type,
+                anon_client_factory=lambda: anon,
+                service_client_factory=lambda: MagicMock(),
+            )
+            self.assertEqual(res["status"], "ok")
+            anon.auth.verify_otp.assert_called_once_with({"token_hash": "tok-hash-1", "type": ok_type})
+
+        # 2. Rejects any other type (including email_change, recovery, magiclink)
+        for bad_type in ("email_change", "recovery", "magiclink", "invite"):
+            anon_bad = MagicMock()
+            with self.assertRaisesRegex(AuthenticationError, "Invalid email confirmation link type"):
+                confirm_signup_with_token_hash(
+                    "tok-hash-1",
+                    otp_type=bad_type,
+                    anon_client_factory=lambda: anon_bad,
+                    service_client_factory=lambda: MagicMock(),
+                )
+            anon_bad.auth.verify_otp.assert_not_called()
+
+        # 3. Resend confirmation endpoint works without enumerating accounts
+        anon_resend = MagicMock()
+        with (
+            patch("services.auth_service.create_anon_client", return_value=anon_resend),
+            patch("services.auth_service.write_audit_log"),
+        ):
+            req = _make_request(
+                "POST",
+                "/api/auth/resend-confirmation",
+                json_body={"email": "User@Example.COM"},
+            )
+            res_r = _run(web_app.api_auth_resend_confirmation(req))
+        self.assertEqual(res_r.status_code, 200)
+        self.assertIn("confirmation link has been sent", json.loads(res_r.body.decode("utf-8"))["message"].lower())
+        anon_resend.auth.resend.assert_called_once()
+        resend_arg = anon_resend.auth.resend.call_args[0][0]
+        self.assertEqual(resend_arg["type"], "signup")
+        self.assertEqual(resend_arg["email"], "user@example.com")
+        self.assertTrue(resend_arg["options"]["email_redirect_to"].endswith("/confirm-email"))
+
+        # 4. confirm_email.html keeps confirm button, rejects other types, and includes resend form
+        root_dir = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root_dir, "web", "confirm_email.html"), "r", encoding="utf-8") as fh:
+            ce_html = fh.read()
+        self.assertIn('id="ce-btn"', ce_html)
+        self.assertIn('otpType !== "email" && otpType !== "signup"', ce_html)
+        self.assertIn('id="ce-resend-form"', ce_html)
+        self.assertIn("/api/auth/resend-confirmation", ce_html)
+
 
 if __name__ == "__main__":
     unittest.main()

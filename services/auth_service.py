@@ -649,8 +649,8 @@ def confirm_signup_with_token_hash(
     cleaned_token = (token_hash or "").strip()
     if not cleaned_token:
         raise AuthenticationError("Confirmation link is missing or invalid.")
-    cleaned_type = (otp_type or "signup").strip().lower()
-    if cleaned_type not in ("signup", "email", "email_change"):
+    cleaned_type = (otp_type or "email").strip().lower()
+    if cleaned_type not in ("signup", "email"):
         raise AuthenticationError("Invalid email confirmation link type.")
 
     anon_factory = anon_client_factory or create_anon_client
@@ -685,6 +685,42 @@ def confirm_signup_with_token_hash(
         "status": "ok",
         "email": email,
         "message": "Email confirmed! You can now sign in with your email and password.",
+    }
+
+
+def resend_signup_confirmation(
+    email: str,
+    *,
+    redirect_to: str = "",
+    anon_client_factory: Callable[[], Any] | None = None,
+    service_client_factory: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Resend a signup confirmation email without enumerating account existence."""
+    cleaned_email = _normalize_email(email)
+    anon_factory = anon_client_factory or create_anon_client
+    svc_factory = service_client_factory or create_service_client
+    try:
+        anon = anon_factory()
+        payload: dict[str, Any] = {"type": "signup", "email": cleaned_email}
+        if redirect_to:
+            payload["options"] = {"email_redirect_to": redirect_to}
+        anon.auth.resend(payload)
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Resend signup confirmation failed: %s", exc.__class__.__name__)
+
+    write_audit_log(
+        event_type="signup_confirmation_resent",
+        email=cleaned_email,
+        actor_role="anonymous",
+        status="info",
+        detail="Signup confirmation resend requested",
+        service_client_factory=svc_factory,
+    )
+    return {
+        "status": "ok",
+        "message": "If an unconfirmed account exists for that email, a new confirmation link has been sent.",
     }
 
 

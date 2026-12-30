@@ -56,6 +56,7 @@ from services.auth_service import (
     logout,
     record_query_log,
     request_password_reset,
+    resend_signup_confirmation,
     sign_up,
     update_user_password,
     verify_session,
@@ -966,12 +967,32 @@ async def api_auth_confirm_email(request: Request) -> JSONResponse:
     if err is not None:
         return err
     token_hash = str(body.get("token_hash") or "").strip()
-    otp_type = str(body.get("type") or "signup").strip()
+    otp_type = str(body.get("type") or "email").strip()
     try:
         res = await _run_in_pool(
             confirm_signup_with_token_hash,
             token_hash,
             otp_type=otp_type,
+        )
+        return JSONResponse(res)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_resend_confirmation(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="resend_confirm")
+    if limited is not None:
+        return limited
+    body, err = await _read_json_object(request)
+    if err is not None:
+        return err
+    email = str(body.get("email") or "").strip()
+    redirect_to = _public_base_url(request) + "/confirm-email"
+    try:
+        res = await _run_in_pool(
+            resend_signup_confirmation,
+            email,
+            redirect_to=redirect_to,
         )
         return JSONResponse(res)
     except (AuthenticationError, SupabaseConfigError) as exc:
@@ -3296,6 +3317,7 @@ routes = [
     Route("/api/auth/reset-password", api_auth_reset, methods=["POST"]),
     Route("/api/auth/reset-password/confirm", api_auth_reset_confirm, methods=["POST"]),
     Route("/api/auth/confirm-email", api_auth_confirm_email, methods=["POST"]),
+    Route("/api/auth/resend-confirmation", api_auth_resend_confirmation, methods=["POST"]),
     Route("/api/auth/update-password", api_auth_update_password, methods=["POST"]),
     Route("/api/auth/account", api_auth_delete_account, methods=["DELETE"]),
     Route("/api/auth/me", api_auth_me, methods=["GET"]),

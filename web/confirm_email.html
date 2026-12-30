@@ -18,11 +18,17 @@ html,body{height:100%;font-family:"Inter",system-ui,sans-serif;background:var(--
 .brand-mark{width:10px;height:10px;border-radius:3px;background:var(--accent)}
 h1{font-family:"Instrument Serif",Georgia,serif;font-weight:400;font-size:32px;line-height:1.1;margin-bottom:8px}
 p.sub{font-size:13.5px;color:var(--muted);line-height:1.5;margin-bottom:22px}
+label{display:block;font-size:12px;font-weight:500;color:var(--muted);margin-bottom:6px}
+input{width:100%;padding:11px 13px;border-radius:10px;border:1px solid var(--line);background:#15171e;color:#fff;font-size:14px;outline:none;margin-bottom:12px}
+input:focus{border-color:rgba(59,130,246,.7)}
 .btn{width:100%;padding:12px 16px;border-radius:10px;border:0;background:#fff;color:#0a0b0e;font-weight:600;font-size:14px;cursor:pointer;text-align:center;display:inline-block;text-decoration:none}
-.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn-ghost{width:100%;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:#15171e;color:#fff;font-weight:600;font-size:13.5px;cursor:pointer}
+.btn:disabled,.btn-ghost:disabled{opacity:.55;cursor:not-allowed}
 .fb{margin-top:14px;font-size:13px;line-height:1.45;padding:10px 12px;border-radius:10px;display:none}
 .fb.err{display:block;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#fca5a5}
 .fb.ok{display:block;background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.35);color:#86efac}
+.resend{margin-top:16px;padding-top:16px;border-top:1px solid var(--line);display:none}
+.resend.show{display:block}
 .links{margin-top:18px;font-size:12.5px;color:var(--muted);text-align:center}
 .links a{color:#cbd5e1;text-decoration:none}
 .links a:hover{text-decoration:underline}
@@ -36,6 +42,12 @@ p.sub{font-size:13.5px;color:var(--muted);line-height:1.5;margin-bottom:22px}
     <p class="sub">Click the button below to verify your email address for DataDesk. No active session will be changed.</p>
     <button type="button" id="ce-btn" class="btn">Confirm Email</button>
     <div id="ce-fb" class="fb"></div>
+    <form id="ce-resend-form" class="resend">
+      <label for="ce-resend-email">Need a new confirmation link?</label>
+      <input type="email" id="ce-resend-email" autocomplete="email" placeholder="you@company.com" required>
+      <button type="submit" id="ce-resend-btn" class="btn-ghost">Request New Confirmation Link</button>
+      <div id="ce-resend-fb" class="fb"></div>
+    </form>
     <div class="links"><a id="ce-login-link" href="/login">Go to Sign In</a></div>
   </div>
 </div>
@@ -43,7 +55,7 @@ p.sub{font-size:13.5px;color:var(--muted);line-height:1.5;margin-bottom:22px}
 (function(){
   var params = new URLSearchParams(window.location.search);
   var tokenHash = (params.get("token_hash") || "").trim();
-  var otpType = (params.get("type") || "signup").trim().toLowerCase();
+  var otpType = (params.get("type") || "email").trim().toLowerCase();
 
   // Strip sensitive token_hash from the address bar without consuming it on load.
   if(window.location.search || window.location.hash){
@@ -52,45 +64,80 @@ p.sub{font-size:13.5px;color:var(--muted);line-height:1.5;margin-bottom:22px}
 
   var btn = document.getElementById("ce-btn");
   var fb = document.getElementById("ce-fb");
+  var resendForm = document.getElementById("ce-resend-form");
+  var resendBtn = document.getElementById("ce-resend-btn");
+  var resendFb = document.getElementById("ce-resend-fb");
 
-  function showFb(msg, isOk){
-    fb.textContent = msg;
-    fb.className = "fb " + (isOk ? "ok" : "err");
+  function showFb(el, msg, isOk){
+    el.textContent = msg;
+    el.className = "fb " + (isOk ? "ok" : "err");
   }
 
-  if(!tokenHash){
-    showFb("Your confirmation link is missing or expired. Please request a new confirmation email or try signing in.", false);
+  function showResend(){
+    if(resendForm) resendForm.classList.add("show");
+  }
+
+  if(!tokenHash || (otpType !== "email" && otpType !== "signup")){
+    showFb(fb, "Your confirmation link is invalid, expired, or has already been used. Request a new link below or try signing in.", false);
     if(btn) btn.disabled = true;
-    return;
-  }
-
-  btn.addEventListener("click", function(){
-    btn.disabled = true;
-    btn.textContent = "Confirming...";
-    fetch("/api/auth/confirm-email", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
-      body: JSON.stringify({
-        token_hash: tokenHash,
-        type: otpType
-      })
-    }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
-      .then(function(res){
-        if(res.ok){
-          showFb((res.d && res.d.message) || "Email confirmed! You can now sign in.", true);
-          btn.style.display = "none";
-        } else {
-          showFb((res.d && res.d.error) || "Could not confirm email.", false);
+    showResend();
+  } else {
+    btn.addEventListener("click", function(){
+      btn.disabled = true;
+      btn.textContent = "Confirming...";
+      fetch("/api/auth/confirm-email", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
+        body: JSON.stringify({
+          token_hash: tokenHash,
+          type: otpType
+        })
+      }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
+        .then(function(res){
+          if(res.ok){
+            showFb(fb, (res.d && res.d.message) || "Email confirmed! You can now sign in.", true);
+            btn.style.display = "none";
+          } else {
+            showFb(fb, ((res.d && res.d.error) || "This confirmation link is expired or has already been used.") + " You can request a new confirmation link below.", false);
+            btn.disabled = false;
+            btn.textContent = "Confirm Email";
+            showResend();
+          }
+        }).catch(function(){
+          showFb(fb, "Network error. Please try again.", false);
           btn.disabled = false;
           btn.textContent = "Confirm Email";
-        }
-      }).catch(function(){
-        showFb("Network error. Please try again.", false);
-        btn.disabled = false;
-        btn.textContent = "Confirm Email";
-      });
-  });
+        });
+    });
+  }
+
+  if(resendForm){
+    resendForm.addEventListener("submit", function(e){
+      e.preventDefault();
+      var email = (document.getElementById("ce-resend-email") || {}).value || "";
+      resendBtn.disabled = true;
+      resendBtn.textContent = "Sending...";
+      fetch("/api/auth/resend-confirmation", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
+        body: JSON.stringify({email: email})
+      }).then(function(r){ return r.json().then(function(d){ return {ok: r.ok, d: d}; }); })
+        .then(function(res){
+          if(res.ok){
+            showFb(resendFb, (res.d && res.d.message) || "A new confirmation link has been sent.", true);
+          } else {
+            showFb(resendFb, (res.d && res.d.error) || "Could not send confirmation link.", false);
+          }
+        }).catch(function(){
+          showFb(resendFb, "Network error. Please try again.", false);
+        }).finally(function(){
+          resendBtn.disabled = false;
+          resendBtn.textContent = "Request New Confirmation Link";
+        });
+    });
+  }
 })();
 </script>
 </body>
