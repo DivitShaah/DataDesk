@@ -146,8 +146,56 @@ textarea{min-height:92px;resize:vertical;line-height:1.5}
 [data-theme="light"] .sql-editor-status.err{color:#dc2626}
 [data-theme="light"] .error-box{background:rgba(220,38,38,.08);color:#b91c1c;border-color:rgba(220,38,38,.3)}
 [data-theme="light"] .summary-box{background:rgba(37,99,235,.06);color:#1e3a8a;border-color:rgba(37,99,235,.22)}
-[data-theme="light"] th{color:#52525b}
+[data-theme="light"] th{background:#eef0f4;color:#27272a}
+[data-theme="light"] td{color:#27272a}
 [data-theme="light"] td,[data-theme="light"] th{border-color:var(--border-soft)}
+[data-theme="light"] .ok-box{background:rgba(16,185,129,.10);color:#065f46;border-color:rgba(16,185,129,.35)}
+[data-theme="light"] .tbl-pager{background:#f8f9fb;color:#52525b}
+[data-theme="light"] .table-wrap{scrollbar-color:rgba(20,20,23,.22) transparent}
+[data-theme="light"] .table-wrap::-webkit-scrollbar-thumb{background:rgba(20,20,23,.22)}
+[data-theme="light"] details{background:rgba(20,20,23,.02)}
+[data-theme="light"] summary{color:#18181b}
+[data-theme="light"] .check-item{color:#27272a}
+[data-theme="light"] .tbl-picker-trigger{background:#ffffff;color:#18181b;border-color:var(--border)}
+[data-theme="light"] .tbl-popover{background:#ffffff;border-color:var(--border);box-shadow:0 14px 36px rgba(0,0,0,.12)}
+[data-theme="light"] .tbl-pop-head,[data-theme="light"] .tbl-schema-pane{background:#f8f9fb;border-color:var(--border-soft)}
+[data-theme="light"] .tbl-schema-table{color:#141417}
+[data-theme="light"] .tbl-schema-col{color:#27272a;background:rgba(20,20,23,.04);border-color:var(--border-soft)}
+[data-theme="light"] .schema-explorer{background:#ffffff;border-color:var(--border)}
+[data-theme="light"] .schema-card{background:#ffffff;border-color:var(--border-soft)}
+[data-theme="light"] .schema-tbl-name{color:#141417}
+[data-theme="light"] .schema-col-item{color:#27272a}
+[data-theme="light"] .schema-tbl-row{color:#27272a}
+[data-theme="light"] .schema-tbl-row:hover,[data-theme="light"] .schema-tbl-row.active{background:rgba(20,20,23,.06);color:#141417}
+[data-theme="light"] .connector-card{background:#ffffff;border-color:var(--border-soft)}
+[data-theme="light"] .connector-card:hover{background:#f8f9fb;border-color:var(--border)}
+[data-theme="light"] .connector-card.active{background:#f0f1f5;border-color:#141417;box-shadow:0 0 0 1px #141417}
+[data-theme="light"] .connector-card-name{color:#141417}
+[data-theme="light"] .connector-card-sub{color:#52525b}
+[data-theme="light"] .conn-cat-btn{background:#ffffff;color:#3f3f46;border-color:var(--border)}
+[data-theme="light"] .conn-cat-btn.active{background:#141417;color:#ffffff;border-color:#141417}
+[data-theme="light"] .chart-wrap{background:#f8f9fb;border-color:var(--border-soft)}
+[data-theme="light"] .ai-analysis-panel{background:#ffffff;border-color:var(--border)}
+[data-theme="light"] .ai-visual-canvas,[data-theme="light"] .ai-insights-box,[data-theme="light"] .ai-kpi-card{background:#f8f9fb;border-color:var(--border-soft)}
+[data-theme="light"] .ai-insights-list{color:#27272a}
+[data-theme="light"] .ai-kpi-val{color:#141417}
+[data-theme="light"] .ai-kpi-sub,[data-theme="light"] .ai-rec-badge{color:#047857}
+[data-theme="light"] .ai-vis-tab{background:#f4f4f5;color:#3f3f46;border-color:var(--border)}
+[data-theme="light"] .ai-vis-tab.active{background:rgba(16,185,129,.14);color:#047857;border-color:rgba(16,185,129,.45)}
+[data-theme="light"] .ai-tooltip{background:#ffffff;color:#141417;border-color:rgba(16,185,129,.45)}
+[data-theme="light"] .ai-tooltip-title{color:#141417}
+[data-theme="light"] .ai-tooltip-row{color:#52525b}
+[data-theme="light"] .ai-tooltip-row strong{color:#047857}
+[data-theme="light"] .ai-chip.active{background:#141417;color:#ffffff;border-color:#141417}
+[data-theme="light"] .key-reveal-field{background:#ffffff;border-color:var(--border)}
+[data-theme="light"] .key-reveal-field input{color:#141417}
+[data-theme="light"] .key-reveal-field__btn{background:rgba(20,20,23,.06);color:#27272a}
+[data-theme="light"] .rbac-tbl-pill{background:rgba(20,20,23,.04);color:#3f3f46}
+[data-theme="light"] .rbac-tbl-pill.checked{background:#141417;color:#ffffff;border-color:#141417}
+[data-theme="light"] tr.row-highlight td{background:rgba(16,185,129,.18)!important;color:#141417!important}
+[data-theme="light"] .activity-ribbon{--ac-muted:#52525b;--ac-base:#ffffff;--ac-ink:#059669;color:#141417;border-color:var(--border)}
+[data-theme="light"] .activity-ribbon__label,[data-theme="light"] .activity-ribbon__number{color:#141417}
+[data-theme="light"] .activity-ribbon__stamp{background:#141417;color:#ffffff}
 .summary-box{background:rgba(186,208,255,.08);border:1px solid rgba(186,208,255,.28);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.55;color:#eef3ff}
 .error-box{background:rgba(190,55,45,.14);border:1px solid rgba(255,115,105,.45);border-radius:8px;padding:12px 14px;color:#ffd5d1;font-size:13.5px}
 .ok-box{background:rgba(60,180,120,.14);border:1px solid rgba(90,220,150,.4);border-radius:8px;padding:11px 14px;color:#d6ffe7;font-size:13.5px}
@@ -786,6 +834,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                   <label class="check-item" style="font-size:12px"><input type="checkbox" id="ai-billing-fallback"><span>Allow platform fallback if own key fails</span></label>
                   <button type="button" id="ai-billing-adv-save-btn" class="btn btn-ghost btn-sm">Save Advanced</button>
                 </div>
+                <div id="ai-billing-adv-fb" style="margin-top:8px"></div>
               </details>
             </div>
 
@@ -850,6 +899,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 <strong id="rbac-role-modal-title" style="font-size:16px">Create Department Role</strong>
                 <button type="button" class="btn btn-ghost btn-sm" id="rbac-close-role-modal">&times;</button>
               </div>
+              <div id="rbac-role-modal-fb" style="margin-bottom:10px"></div>
               <input type="hidden" id="rbac-edit-role-id" value="">
               <label class="field-label" for="rbac-role-name">Role Name</label>
               <input type="text" id="rbac-role-name" placeholder="e.g. Marketing" style="margin-bottom:12px">
@@ -871,6 +921,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                 <strong style="font-size:16px">Invite or Add Team Member</strong>
                 <button type="button" class="btn btn-ghost btn-sm" id="rbac-close-member-modal">&times;</button>
               </div>
+              <div id="rbac-member-modal-fb" style="margin-bottom:10px"></div>
               <div style="margin-bottom:16px">
                 <label class="field-label">Add Member Directly</label>
                 <div style="display:flex;flex-direction:column;gap:8px">
@@ -2258,6 +2309,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             curPage = 0;
             var slot = card.querySelector(".res-table-slot");
             if(slot) slot.innerHTML = renderTableHtml(item.columns, item.rows, pageSize, 0);
+            var oldPager = card.querySelector(".tbl-pager");
+            if(oldPager) oldPager.remove();
+            card._goToRowPage = null;
+            var aiSlotEl = card.querySelector(".ai-analysis-slot");
+            if(aiSlotEl){
+              delete aiSlotEl.dataset.rendered;
+              aiSlotEl.innerHTML = "";
+              aiSlotEl.classList.add("hidden");
+            }
             var cntLbl = card.querySelector(".res-count-lbl");
             if(cntLbl) cntLbl.textContent = totalRows > pageSize
               ? "Results (showing 1\u2013" + Math.min(pageSize, totalRows) + " of " + totalRows + " rows)"
@@ -2366,7 +2426,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var totalCount = (state.connections || []).length + (state.datasets || []).length;
     document.getElementById("cust-conn-tab-btn").textContent = "Data Sources (" + totalCount + ")";
     var drawer = document.getElementById("add-source-drawer");
-    if(drawer) drawer.open = (totalCount === 0);
+    if(drawer && totalCount === 0) drawer.open = true;
     var runBtn = document.getElementById("cust-run-btn");
     var tCtx = state.user && state.user.tenant;
     var noAccess = Boolean(tCtx && (tCtx.can_query === false || (!tCtx.is_admin && totalCount === 0)));
@@ -2578,9 +2638,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         updateSelectedSourceMeta();
         document.querySelector('[data-cust-tab="query"]').click();
       });
-      div.querySelector(".del-ds").addEventListener("click", async function(){
-        await api("/api/datasets/" + ds.id, {method:"DELETE"});
-        loadDatasets();
+      div.querySelector(".del-ds").addEventListener("click", function(){
+        openDdModal({
+          title: "Delete Dataset",
+          sub: "Delete dataset \"" + (ds.name || "this dataset") + "\"? This cannot be undone.",
+          confirmText: "Delete",
+          danger: true,
+          onConfirm: async function(){
+            var dr = await api("/api/datasets/" + ds.id, {method:"DELETE"});
+            if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not delete dataset."); return false; }
+            loadDatasets();
+            return true;
+          }
+        });
       });
       dsList.appendChild(div);
     });
@@ -2737,9 +2807,19 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         updateSelectedSourceMeta();
         document.querySelector('[data-cust-tab="query"]').click();
       });
-      div.querySelector(".del-conn").addEventListener("click", async function(){
-        await api("/api/connections/"+conn.id, {method:"DELETE"});
-        loadConnections();
+      div.querySelector(".del-conn").addEventListener("click", function(){
+        openDdModal({
+          title: "Delete Connection",
+          sub: "Delete connection \"" + (conn.name || "this connection") + "\"? This cannot be undone.",
+          confirmText: "Delete",
+          danger: true,
+          onConfirm: async function(){
+            var dr = await api("/api/connections/"+conn.id, {method:"DELETE"});
+            if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not delete connection."); return false; }
+            loadConnections();
+            return true;
+          }
+        });
       });
       listEl.appendChild(div);
     });
@@ -3268,19 +3348,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     }).join("");
 
     var permCountByRole = {};
+    var permAllByRole = {};
     (ov.permissions || []).forEach(function(p){
-      var cnt = p.allow_all_tables ? "All" : ((p.allowed_tables || []).length);
-      permCountByRole[p.role_id] = cnt + " tables";
+      if(p.allow_all_tables){ permAllByRole[p.role_id] = true; }
+      else { permCountByRole[p.role_id] = (permCountByRole[p.role_id] || 0) + (p.allowed_tables || []).length; }
     });
     var rolesListEl = document.getElementById("rbac-roles-list");
     if(rolesListEl){
       rolesListEl.innerHTML = allRoles.map(function(r){
         var isActive = r.id === activePermRole;
-        var meta = r.is_admin ? "System Admin · Full access" : ((permCountByRole[r.id] || "0 tables") + " · " + (r.can_export ? "Export On" : "No Export"));
+        var tblLabel = permAllByRole[r.id]
+          ? (permCountByRole[r.id] ? ("All + " + permCountByRole[r.id] + " tables") : "All tables")
+          : ((permCountByRole[r.id] || 0) + " tables");
+        var meta = r.is_admin ? "System Admin · Full access" : (tblLabel + " · " + (r.can_export ? "Export On" : "No Export"));
         var actions = r.is_admin ? '' :
           '<div style="display:flex;gap:4px">' +
             '<button type="button" class="btn btn-ghost btn-sm rbac-edit-role-btn" data-rid="'+esc(r.id)+'" data-rname="'+esc(r.name)+'" data-rquery="'+(r.can_query!==false?"1":"0")+'" data-rexport="'+(r.can_export?"1":"0")+'" style="padding:3px 8px;font-size:11.5px">Edit</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm rbac-del-role-btn" data-rid="'+esc(r.id)+'" style="padding:3px 8px;font-size:11.5px">Del</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm rbac-del-role-btn" data-rid="'+esc(r.id)+'" data-rname="'+esc(r.name)+'" style="padding:3px 8px;font-size:11.5px">Del</button>' +
           '</div>';
         return '<div class="rbac-role-row'+(isActive?" active":"")+'" data-rid="'+esc(r.id)+'" data-admin="'+(r.is_admin?"1":"0")+'">' +
           '<div><div style="font-size:13.5px;font-weight:500">'+esc(r.name)+'</div><div class="rbac-role-meta">'+esc(meta)+'</div></div>' +
@@ -3302,11 +3386,21 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         });
       });
       rolesListEl.querySelectorAll(".rbac-del-role-btn").forEach(function(btn){
-        btn.addEventListener("click", async function(e){
+        btn.addEventListener("click", function(e){
           e.stopPropagation();
-          var dr = await api("/api/tenant/roles/" + btn.dataset.rid, {method:"DELETE"});
-          if(!dr.ok) document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((dr.data && dr.data.error) || "Could not delete role.")+'</div>';
-          else loadRbacOverview();
+          var rName = btn.dataset.rname || "this role";
+          openDdModal({
+            title: "Delete Role",
+            sub: "Delete role \"" + rName + "\"? Members assigned to it may lose access.",
+            confirmText: "Delete Role",
+            danger: true,
+            onConfirm: async function(){
+              var dr = await api("/api/tenant/roles/" + btn.dataset.rid, {method:"DELETE"});
+              if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not delete role."); return false; }
+              loadRbacOverview();
+              return true;
+            }
+          });
         });
       });
     }
@@ -3370,11 +3464,24 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     document.getElementById("rbac-role-query").checked = roleId ? Boolean(canQuery) : true;
     document.getElementById("rbac-role-export").checked = roleId ? Boolean(canExport) : true;
     document.getElementById("rbac-role-modal-title").textContent = roleId ? "Edit Department Role" : "Create Department Role";
+    var rfb = document.getElementById("rbac-role-modal-fb"); if(rfb) rfb.innerHTML = "";
     document.getElementById("rbac-role-modal").classList.remove("hidden");
   }
   function closeRoleModal(){ document.getElementById("rbac-role-modal").classList.add("hidden"); }
-  function openMemberModal(){ document.getElementById("rbac-member-modal").classList.remove("hidden"); }
+  function openMemberModal(){
+    var mfb = document.getElementById("rbac-member-modal-fb"); if(mfb) mfb.innerHTML = "";
+    document.getElementById("rbac-member-modal").classList.remove("hidden");
+  }
   function closeMemberModal(){ document.getElementById("rbac-member-modal").classList.add("hidden"); }
+  var roleModalEl = document.getElementById("rbac-role-modal");
+  if(roleModalEl) roleModalEl.addEventListener("click", function(e){ if(e.target === roleModalEl) closeRoleModal(); });
+  var memModalEl = document.getElementById("rbac-member-modal");
+  if(memModalEl) memModalEl.addEventListener("click", function(e){ if(e.target === memModalEl) closeMemberModal(); });
+  document.addEventListener("keydown", function(e){
+    if(e.key !== "Escape") return;
+    if(roleModalEl && !roleModalEl.classList.contains("hidden")) closeRoleModal();
+    if(memModalEl && !memModalEl.classList.contains("hidden")) closeMemberModal();
+  });
   var openRoleBtn = document.getElementById("rbac-open-role-modal-btn");
   if(openRoleBtn) openRoleBtn.addEventListener("click", function(){ openRoleModal("", "", true, true); });
   var openMemBtn = document.getElementById("rbac-open-member-modal-btn");
@@ -3407,9 +3514,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var r = editId
       ? await api("/api/tenant/roles/" + editId, {method:"PUT", body: JSON.stringify(payload)})
       : await api("/api/tenant/roles", {method:"POST", body: JSON.stringify(payload)});
-    closeRoleModal();
-    if(r.ok){ document.getElementById("rbac-role-name").value = ""; loadRbacOverview(); }
-    else document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not save role.")+'</div>';
+    if(r.ok){
+      document.getElementById("rbac-role-name").value = "";
+      closeRoleModal();
+      loadRbacOverview();
+    } else {
+      var rfb = document.getElementById("rbac-role-modal-fb");
+      if(rfb) rfb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not save role.")+'</div>';
+      else document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not save role.")+'</div>';
+    }
   });
   async function saveOrRevokePerm(grant){
     var roleId = (document.getElementById("rbac-perm-role") || {}).value || "";
@@ -3442,6 +3555,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   if(rbacRevokePermBtn) rbacRevokePermBtn.addEventListener("click", function(){ saveOrRevokePerm(false); });
   var rbacAddMemBtn = document.getElementById("rbac-add-mem-btn");
   if(rbacAddMemBtn) rbacAddMemBtn.addEventListener("click", async function(){
+    var mfb = document.getElementById("rbac-member-modal-fb") || document.getElementById("rbac-fb");
     var r = await api("/api/tenant/members", {
       method:"POST",
       body: JSON.stringify({
@@ -3455,14 +3569,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       document.getElementById("rbac-mem-name").value = "";
       document.getElementById("rbac-mem-email").value = "";
       document.getElementById("rbac-mem-pw").value = "";
-      document.getElementById("rbac-fb").innerHTML = '<div class="ok-box">Member account created and assigned.</div>';
+      mfb.innerHTML = '<div class="ok-box">Member account created and assigned.</div>';
       loadRbacOverview();
     } else {
-      document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not add member.")+'</div>';
+      mfb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not add member.")+'</div>';
     }
   });
   var rbacGenInvBtn = document.getElementById("rbac-gen-inv-btn");
   if(rbacGenInvBtn) rbacGenInvBtn.addEventListener("click", async function(){
+    var mfb = document.getElementById("rbac-member-modal-fb") || document.getElementById("rbac-fb");
     var r = await api("/api/tenant/invites", {
       method:"POST",
       body: JSON.stringify({
@@ -3472,10 +3587,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     });
     if(r.ok){
       document.getElementById("rbac-inv-email").value = "";
-      document.getElementById("rbac-fb").innerHTML = '<div class="ok-box">Invite code generated: <strong>'+esc(r.data.invite.invite_code)+'</strong></div>';
+      mfb.innerHTML = '<div class="ok-box">Invite code generated: <strong>'+esc(r.data.invite.invite_code)+'</strong></div>';
       loadRbacOverview();
     } else {
-      document.getElementById("rbac-fb").innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not generate invite.")+'</div>';
+      mfb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not generate invite.")+'</div>';
     }
   });
   var rbacCreateCoBtn = document.getElementById("rbac-create-co-btn");
@@ -3567,15 +3682,21 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     var badge = document.getElementById("ai-key-mode-badge");
     var info = document.getElementById("ai-key-current-info");
     var delBtn = document.getElementById("ai-key-delete-btn");
+    var modelInp = document.getElementById("ai-key-model");
+    var baseUrlInp = document.getElementById("ai-key-base-url");
     if(kr.ok && kr.data){
       if(kr.data.has_key){
         if(badge) badge.textContent = "Own API Key (" + (kr.data.provider || "") + ")";
         if(info) info.textContent = "Active key: " + (kr.data.provider || "") + " " + (kr.data.masked_key || "") + (kr.data.model_override ? (" · Model: " + kr.data.model_override) : "");
         if(kr.data.provider){ provSel.value = kr.data.provider; }
+        if(modelInp) modelInp.value = kr.data.model_override || "";
+        if(baseUrlInp) baseUrlInp.value = kr.data.base_url || "";
         if(delBtn) delBtn.classList.remove("hidden");
       } else {
         if(badge) badge.textContent = "Platform Key (Groq)";
         if(info) info.textContent = isSolo ? "No personal BYOK key configured. Using platform default (Groq)." : "No company BYOK key configured. Using platform default (Groq).";
+        if(modelInp) modelInp.value = "";
+        if(baseUrlInp) baseUrlInp.value = "";
         if(delBtn) delBtn.classList.add("hidden");
       }
     }
@@ -3611,6 +3732,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   }
   async function _saveBillingSettings(){
     var fb = document.getElementById("ai-billing-fb");
+    var advFb = document.getElementById("ai-billing-adv-fb");
     var limRaw = (document.getElementById("ai-billing-limit").value || "").trim();
     var r = await api("/api/tenant/billing", {
       method: "PUT",
@@ -3620,12 +3742,14 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         allow_platform_fallback: !!document.getElementById("ai-billing-fallback").checked
       })
     });
+    var html = r.ok
+      ? '<div class="ok-box">Billing settings updated.</div>'
+      : '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update billing settings.")+'</div>';
+    if(fb) fb.innerHTML = html;
+    if(advFb) advFb.innerHTML = html;
     if(r.ok){
-      fb.innerHTML = '<div class="ok-box">Billing settings updated.</div>';
       loadTenantAiKeyPanel();
       loadAiStatusLine();
-    } else {
-      fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update billing settings.")+'</div>';
     }
   }
   var aiBillSaveBtn = document.getElementById("ai-billing-save-btn");
@@ -3664,8 +3788,6 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update agent settings.")+'</div>';
     }
   });
-  var aiProvSel = document.getElementById("ai-key-provider");
-  if(aiProvSel) aiProvSel.addEventListener("change", _syncAiBaseUrlVisibility);
   var aiKeyRevealWrap = document.getElementById("ai-key-reveal-wrap");
   var aiKeyRevealBtn = document.getElementById("ai-key-reveal-btn");
   var aiKeyEyeIcon = document.getElementById("ai-key-eye-icon");
@@ -3735,9 +3857,9 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       })
     });
     aiSaveBtn.disabled = false;
-    apiKeyEl.value = "";
     _hideAiKeyReveal();
     if(r.ok){
+      apiKeyEl.value = "";
       var hasTenant = Boolean(state.user && state.user.tenant);
       if(hasTenant){
         // Automatically switch company billing mode to own_key on successful BYOK save.
@@ -3935,7 +4057,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       return '<button type="button" class="tab-btn '+(d.id===active.id?"active":"")+'" data-dash-id="'+esc(d.id)+'">'+esc(d.name)+' ('+((d.widgets||[]).length)+')</button>';
     }).join("");
     bar.querySelectorAll("[data-dash-id]").forEach(function(b){
-      b.addEventListener("click", function(){ state.activeDashboardId = b.dataset.dashId; renderDashboardsView(true); });
+      b.addEventListener("click", function(){ state.activeDashboardId = b.dataset.dashId; renderDashboardsView(false); });
     });
     var widgets = active.widgets || [];
     if(!widgets.length){
@@ -4006,6 +4128,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       } else if(_tabCache.dashPayloads[w.id]){
         w._lastPayload = _tabCache.dashPayloads[w.id];
         renderWidgetBody(bodyEl, w, w._lastPayload);
+      } else {
+        refreshDashboardWidget(w, bodyEl);
       }
     });
     if(autoRefresh){
@@ -4016,7 +4140,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
   }
   async function loadDashboards(autoRefresh, forceFetch){
     if(!forceFetch && state.dashboards && _tabCache.dashAt && (Date.now() - _tabCache.dashAt) < 60000){
-      renderDashboardsView(false);
+      renderDashboardsView(!!autoRefresh);
       return;
     }
     var res = await api("/api/dashboards");
@@ -4236,7 +4360,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       var acctTabEl = document.getElementById("cust-tab-account");
       if(acctTabEl) acctTabEl.classList.toggle("hidden", btn.dataset.custTab !== "account");
       if(btn.dataset.skipOnce === "1"){ delete btn.dataset.skipOnce; return; }
-      if(btn.dataset.custTab === "dashboards") loadDashboards(!_tabCache.dashAt || (Date.now() - _tabCache.dashAt) >= 60000, false);
+      if(btn.dataset.custTab === "dashboards"){
+        var hasDashPayloads = Object.keys(_tabCache.dashPayloads || {}).length > 0;
+        loadDashboards(!_tabCache.dashAt || !hasDashPayloads || (Date.now() - _tabCache.dashAt) >= 60000, false);
+      }
       if(btn.dataset.custTab === "history") loadHistory(false);
       if(btn.dataset.custTab === "rbac") loadRbacOverview(false);
     });

@@ -122,6 +122,10 @@ button,input{font-family:inherit;color:inherit}
   .auth-card{padding:24px 18px;border-radius:16px}
   .input{font-size:16px}
 }
+@media (max-width:440px){
+  .mode-tabs.su-mode-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .mode-tabs.su-mode-tabs .mode-tab{padding:7px 4px;font-size:11.5px;white-space:normal;line-height:1.2;text-align:center}
+}
 @media (max-width:380px){
   .oauth-stack{grid-template-columns:1fr}
 }
@@ -350,7 +354,11 @@ button,input{font-family:inherit;color:inherit}
           var fb = document.getElementById("auth-feedback");
           if(fb) fb.innerHTML = '<div class="error-box">'+esc((res.d && res.d.error) || "Could not complete sign-in.")+'</div>';
         }
-      }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
+      }).catch(function(){
+        if(overlay) overlay.classList.add("hidden");
+        var fb = document.getElementById("auth-feedback");
+        if(fb) fb.innerHTML = '<div class="error-box">Network error while completing sign-in. Please try again.</div>';
+      });
   } else if(window.location.hash && window.location.hash.length > 1){
     var hp = new URLSearchParams(window.location.hash.slice(1));
     var hashType = (hp.get("type") || "").toLowerCase();
@@ -383,7 +391,11 @@ button,input{font-family:inherit;color:inherit}
           setTokens(d.user.access_token, d.user.refresh_token || "", d.user);
           window.location.replace("/workspace");
         } else if(overlay){ overlay.classList.add("hidden"); }
-      }).catch(function(){ if(overlay) overlay.classList.add("hidden"); });
+      }).catch(function(){
+        if(overlay) overlay.classList.add("hidden");
+        var fb = document.getElementById("auth-feedback");
+        if(fb) fb.innerHTML = '<div class="error-box">Network error while completing sign-in. Please try again.</div>';
+      });
     } else if(hashErr){
       setTimeout(function(){
         var fb = document.getElementById("auth-feedback");
@@ -395,7 +407,13 @@ button,input{font-family:inherit;color:inherit}
     var hasHint = Boolean(localStorage.getItem("nl2sql_user_hint"));
     if(hasHint && overlay){ overlay.classList.remove("hidden"); }
     fetch("/api/auth/me", {credentials: "same-origin"})
-      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(r){
+        if(r.status === 401){
+          localStorage.removeItem("nl2sql_user_hint");
+          return null;
+        }
+        return r.ok ? r.json() : null;
+      })
       .then(function(d){
         if(d && d.user){
           if(d.onboarding_recovery_required){
@@ -469,6 +487,8 @@ button,input{font-family:inherit;color:inherit}
         setTokens(data.user.access_token, data.user.refresh_token || "", data.user);
         window.location.href = "/workspace";
       }
+    } catch(_err){
+      fb.innerHTML = '<div class="error-box">Network error while signing in. Please try again.</div>';
     } finally { btn.disabled = false; }
   });
 
@@ -521,8 +541,20 @@ button,input{font-family:inherit;color:inherit}
       if(!res.ok){
         if(data.account_created && data.onboarding_pending_recovery){
           sessionStorage.setItem("nl2sql_onboarding_warning", String(data.warning || data.error || ""));
+          var errRec = document.createElement("div");
+          errRec.className = "error-box";
+          errRec.textContent = (data.error || "Sign up failed.") + " ";
+          var signInLinkErr = document.createElement("a");
+          signInLinkErr.href = "/login?mode=login";
+          signInLinkErr.textContent = "Sign in to recover setup";
+          signInLinkErr.style.textDecoration = "underline";
+          signInLinkErr.style.fontWeight = "600";
+          signInLinkErr.addEventListener("click", function(ev){ ev.preventDefault(); setMode("login"); });
+          errRec.appendChild(signInLinkErr);
+          fb.replaceChildren(errRec);
+        } else {
+          fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign up failed.")+'</div>';
         }
-        fb.innerHTML = '<div class="error-box">'+esc(data.error || "Sign up failed.")+'</div>';
       } else if(data.user){
         sessionStorage.removeItem("nl2sql_onboarding_warning");
         setTokens(data.user.access_token, data.user.refresh_token || "", data.user);
@@ -532,11 +564,20 @@ button,input{font-family:inherit;color:inherit}
         sessionStorage.setItem("nl2sql_onboarding_warning", recMsg);
         var box = document.createElement("div");
         box.className = "ok-box";
-        box.textContent = recMsg;
+        box.textContent = recMsg + " ";
+        var signInLink = document.createElement("a");
+        signInLink.href = "/login?mode=login";
+        signInLink.textContent = "Go to Sign In";
+        signInLink.style.textDecoration = "underline";
+        signInLink.style.fontWeight = "600";
+        signInLink.addEventListener("click", function(ev){ ev.preventDefault(); setMode("login"); });
+        box.appendChild(signInLink);
         fb.replaceChildren(box);
       } else {
         fb.innerHTML = '<div class="ok-box">Account created. Check your inbox to verify your email before logging in.</div>';
       }
+    } catch(_err){
+      fb.innerHTML = '<div class="error-box">Network error while creating account. Please try again.</div>';
     } finally { btn.disabled = !(consent && consent.checked); }
   });
 
@@ -556,18 +597,28 @@ button,input{font-family:inherit;color:inherit}
       fb.innerHTML = res.ok
         ? '<div class="ok-box">'+esc(data.message || "Reset link sent.")+'</div>'
         : '<div class="error-box">'+esc(data.error || "Reset failed.")+'</div>';
+    } catch(_err){
+      fb.innerHTML = '<div class="error-box">Network error while requesting password reset. Please try again.</div>';
     } finally { btn.disabled = false; }
   });
 
   async function startOAuth(provider){
     var fb = document.getElementById("auth-feedback"); fb.innerHTML = "";
-    var res = await fetch("/api/auth/oauth/" + provider, {credentials: "same-origin"});
-    var data = await res.json().catch(function(){return {};});
-    if(!res.ok || !data.url){
-      fb.innerHTML = '<div class="error-box">'+esc(data.error || ("Could not start " + provider + " sign-in."))+'</div>';
-      return;
+    var btn = document.getElementById("oauth-google-btn");
+    if(btn) btn.disabled = true;
+    try{
+      var res = await fetch("/api/auth/oauth/" + provider, {credentials: "same-origin"});
+      var data = await res.json().catch(function(){return {};});
+      if(!res.ok || !data.url){
+        fb.innerHTML = '<div class="error-box">'+esc(data.error || ("Could not start " + provider + " sign-in."))+'</div>';
+        if(btn) btn.disabled = false;
+        return;
+      }
+      window.location.href = data.url;
+    } catch(_err){
+      fb.innerHTML = '<div class="error-box">Network error while starting '+esc(provider)+' sign-in. Please try again.</div>';
+      if(btn) btn.disabled = false;
     }
-    window.location.href = data.url;
   }
   document.getElementById("oauth-google-btn").addEventListener("click", function(){ startOAuth("google"); });
 
