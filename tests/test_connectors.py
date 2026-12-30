@@ -936,6 +936,174 @@ class ConnectorsTests(unittest.TestCase):
             self.assertNotIn("[ch.example.com:8443]", called_url)
             self.assertTrue(called_url.startswith("https://ch.example.com:8443:"))
 
+    def test_validate_connection_inputs_normalizes_host_and_mongo_atlas_case_insensitive(self) -> None:
+        with patch("services.connection_service.validate_remote_host_ssrf", return_value=["93.184.216.34"]) as mock_ssrf:
+            res = validate_connection_inputs(
+                name="URL Wrapped",
+                provider="postgresql",
+                host="https://db.example.com/ignored?x=1",
+                port=5432,
+                dbname="app",
+                db_user="ro",
+            )
+            self.assertEqual(res["host"], "db.example.com")
+            mock_ssrf.assert_called_once_with("db.example.com")
+
+            # Empty hostname after URL parsing is rejected.
+            with self.assertRaises(ConnectionServiceError):
+                validate_connection_inputs(
+                    name="Empty URL",
+                    provider="mysql",
+                    host="https://",
+                    port=3306,
+                    dbname="app",
+                    db_user="ro",
+                )
+
+            # Case-insensitive valid .mongodb.net SRV host skips A/AAAA SSRF lookup.
+            mock_ssrf.reset_mock()
+            mongo_ok = validate_connection_inputs(
+                name="Atlas",
+                provider="mongodb",
+                host="Cluster0.ABCDE.MongoDB.NET",
+                port=27017,
+                dbname="app",
+                db_user="ro",
+            )
+            self.assertEqual(mongo_ok["host"], "Cluster0.ABCDE.MongoDB.NET")
+            mock_ssrf.assert_not_called()
+
+            # URL-wrapped uppercase Atlas host returns normalized hostname.
+            mongo_url = validate_connection_inputs(
+                name="Atlas URL",
+                provider="mongodb",
+                host="mongodb+srv://Cluster0.ABCDE.MongoDB.NET/mydb",
+                port=27017,
+                dbname="app",
+                db_user="ro",
+            )
+            self.assertEqual(mongo_url["host"], "cluster0.abcde.mongodb.net")
+            mock_ssrf.assert_not_called()
+
+            # Malformed .mongodb.net hosts are rejected before skipping SSRF.
+            for bad_mongo in (".mongodb.net", "bad host.mongodb.net", "evil@cluster0.mongodb.net", "a..b.mongodb.net", "evil.com/x.mongodb.net"):
+                with self.subTest(bad_mongo=bad_mongo):
+                    with self.assertRaises(ConnectionServiceError):
+                        validate_connection_inputs(
+                            name="Bad Atlas",
+                            provider="mongodb",
+                            host=bad_mongo,
+                            port=27017,
+                            dbname="app",
+                            db_user="ro",
+                        )
+            mock_ssrf.assert_not_called()
+
+    def test_turso_accepts_normalized_bare_hostname(self) -> None:
+        from services.connectors import _turso_query
+
+        with patch("services.connectors._pinned_http_post_json", return_value={"results": []}) as mock_post:
+            _turso_query("mydb.turso.io", "tok", "SELECT 1")
+            self.assertEqual(mock_post.call_args[0][0], "https://mydb.turso.io/v2/pipeline")
+
+    def test_databricks_show_tables_fallback_handles_string_is_temporary_and_preserves_auth_ssrf_errors(self) -> None:
+        from services.connectors import ConnectorError, discover_connector_schema
+        from services.security import SSRFValidationError
+
+        def _fake_dbx_fallback(_host, _path, _tok, _cat, _sch, sql: str):
+            if "information_schema.columns" in sql:
+                raise ConnectorError("TABLE_OR_VIEW_NOT_FOUND")
+            if sql.startswith("SHOW TABLES"):
+                return [], [
+                    {"tableName": "orders", "isTemporary": "false"},
+                    {"tableName": "tmp_stage", "isTemporary": "true"},
+                    {"tableName": "tmp_upper", "isTemporary": "TRUE"},
+                    {"tableName": "tmp_bool", "isTemporary": True},
+                    {"tableName": "customers", "isTemporary": False},
+                ]
+            if sql.startswith("DESCRIBE TABLE"):
+                return [], [{"col_name": "id", "data_type": "INT"}]
+            return [], []
+
+        with patch("services.connectors._databricks_query", side_effect=_fake_dbx_fallback):
+            schema = discover_connector_schema(
+                provider="databricks",
+                host="dbc.cloud.databricks.com",
+                dbname="hive_metastore",
+                password="tok",
+                extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "default"},
+            )
+        self.assertEqual(sorted(schema.keys()), ["customers", "orders"])
+
+        # SSRFValidationError and auth/SSRF ConnectorError must not be swallowed.
+        for err in (
+            SSRFValidationError("blocked private ip"),
+            ConnectorError("Connector endpoint returned HTTP 401."),
+            ConnectorError("Connector endpoint returned HTTP 403."),
+            ConnectorError("HTTP redirects are not permitted on connector endpoints."),
+            ConnectorError("Connector hostname resolved to no permitted addresses."),
+        ):
+            with self.subTest(err=err), \
+                 patch("services.connectors._databricks_query", side_effect=err) as mock_dbx:
+                with self.assertRaises(type(err)):
+                    discover_connector_schema(
+                        provider="databricks",
+                        host="dbc.cloud.databricks.com",
+                        dbname="hive_metastore",
+                        password="tok",
+                        extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "default"},
+                    )
+                self.assertEqual(mock_dbx.call_count, 1)
+
+    def test_mssql_discover_schema_qualifies_schema_and_excludes_system_schemas(self) -> None:
+        from unittest.mock import MagicMock
+        from services.connectors import discover_connector_schema
+
+        fake_cur = MagicMock()
+        fake_cur.fetchall.return_value = [
+            ("dbo", "orders", "id", "int"),
+            ("sales", "invoices", "total", "decimal"),
+        ]
+        fake_conn = MagicMock()
+        fake_conn.cursor.return_value = fake_cur
+        with patch("services.connectors._mssql_connect", return_value=fake_conn):
+            schema = discover_connector_schema(
+                provider="mssql",
+                host="sql.example.com",
+                port=1433,
+                dbname="dw",
+                db_user="ro",
+                password="pw",
+            )
+        executed_sql = fake_cur.execute.call_args[0][0]
+        self.assertIn("SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE", executed_sql)
+        self.assertIn("TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA')", executed_sql)
+        self.assertEqual(
+            schema,
+            {
+                "dbo.orders": [{"column": "id", "type": "int"}],
+                "sales.invoices": [{"column": "total", "type": "decimal"}],
+            },
+        )
+
+    def test_bigquery_query_and_discover_reject_invalid_and_empty_project_ids(self) -> None:
+        from services.connectors import ConnectorError, _bigquery_query, discover_connector_schema
+
+        bad_projects = ("../evil", "proj/other", "proj\\other", "", "   ", "@@@")
+        with patch("services.connectors._bigquery_access_token") as mock_tok, \
+             patch("services.connectors._pinned_http_post_json") as mock_post, \
+             patch("services.connectors._bigquery_rest_get") as mock_get:
+            for bad_proj in bad_projects:
+                with self.subTest(fn="_bigquery_query", bad_proj=bad_proj):
+                    with self.assertRaisesRegex(ConnectorError, "Invalid BigQuery project ID"):
+                        _bigquery_query(bad_proj, "{}", "SELECT 1")
+                with self.subTest(fn="discover_connector_schema", bad_proj=bad_proj):
+                    with self.assertRaisesRegex(ConnectorError, "Invalid BigQuery project ID"):
+                        discover_connector_schema(provider="bigquery", dbname=bad_proj, password="{}")
+            mock_tok.assert_not_called()
+            mock_post.assert_not_called()
+            mock_get.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

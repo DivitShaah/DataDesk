@@ -758,8 +758,7 @@ def _clickhouse_query(host: str, port: int, dbname: str, db_user: str, password:
 
 
 def _turso_query(db_url: str, auth_token: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
-    parsed = urllib.parse.urlparse((db_url or "").strip())
-    host = parsed.hostname or ""
+    host = _extract_hostname(db_url)
     if not host:
         raise ConnectorError("Turso database URL hostname is required.")
     https_url = f"https://{_bracket_ipv6_host(host)}/v2/pipeline"
@@ -893,8 +892,13 @@ def _bigquery_rest_get(token: str, url: str) -> dict[str, Any]:
     with urllib.request.urlopen(req, timeout=12) as resp:
         return json.loads(resp.read().decode("utf-8"))
 def _bigquery_query(project_id: str, sa_json_str: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
+    raw_proj = str(project_id or "")
+    if ".." in raw_proj or "/" in raw_proj or "\\" in raw_proj:
+        raise ConnectorError("Invalid BigQuery project ID.")
+    clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", raw_proj)
+    if not clean_proj:
+        raise ConnectorError("Invalid BigQuery project ID.")
     token = _bigquery_access_token(sa_json_str)
-    clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", project_id or "")
     url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_proj}/queries"
     body = json.dumps({"query": sql, "useLegacySql": False, "timeoutMs": 15000}).encode("utf-8")
     payload = _pinned_http_post_json(
@@ -1064,11 +1068,12 @@ def discover_connector_schema(
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
-                "ORDER BY TABLE_NAME, ORDINAL_POSITION"
+                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA') "
+                "ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
             )
-            for tbl, col, dt in cur.fetchall():
-                schema.setdefault(str(tbl), []).append({"column": str(col), "type": str(dt)})
+            for sch, tbl, col, dt in cur.fetchall():
+                schema.setdefault(f"{sch}.{tbl}", []).append({"column": str(col), "type": str(dt)})
         finally:
             conn.close()
 
@@ -1113,6 +1118,7 @@ def discover_connector_schema(
         cat = str(dbname or "hive_metastore").replace("`", "").strip()
         sch = str(extra.get("schema_name") or "default").replace("`", "").strip()
         http_path = str(extra.get("http_path") or "")
+        fallback_needed = False
         try:
             _, rows = _databricks_query(
                 host, http_path, password, cat, sch,
@@ -1120,14 +1126,39 @@ def discover_connector_schema(
             )
             for r in rows:
                 schema.setdefault(str(r["table_name"]), []).append({"column": str(r["column_name"]), "type": str(r["data_type"])})
+        except SSRFValidationError:
+            raise
+        except ConnectorError as exc:
+            msg_lower = str(exc).lower()
+            if any(
+                marker in msg_lower
+                for marker in (
+                    "http 401",
+                    "http 403",
+                    "redirect",
+                    "permitted",
+                    "unauthorized",
+                    "forbidden",
+                    "unauthenticated",
+                    "invalid token",
+                    "could not reach",
+                    "ssrf",
+                    "scheme",
+                    "hostname",
+                )
+            ):
+                raise
+            fallback_needed = True
         except Exception:
+            fallback_needed = True
+        if fallback_needed:
             _, tbl_rows = _databricks_query(
                 host, http_path, password, cat, sch,
                 f"SHOW TABLES IN `{cat}`.`{sch}`",
             )
             for tr in tbl_rows[:40]:
                 tname = str(tr.get("tableName") or tr.get("table_name") or "").replace("`", "").strip()
-                if not tname or tr.get("isTemporary"):
+                if not tname or str(tr.get("isTemporary", "")).lower() == "true":
                     continue
                 _, col_rows = _databricks_query(
                     host, http_path, password, cat, sch,
@@ -1140,11 +1171,13 @@ def discover_connector_schema(
                     schema.setdefault(tname, []).append({"column": cname, "type": str(cr.get("data_type") or "STRING")})
 
     elif provider == "bigquery":
-        token = _bigquery_access_token(password)
         raw_proj = str(dbname or "")
         if ".." in raw_proj or "/" in raw_proj or "\\" in raw_proj:
             raise ConnectorError("Invalid BigQuery project ID.")
         clean_proj = re.sub(r"[^A-Za-z0-9_-]", "", raw_proj)
+        if not clean_proj:
+            raise ConnectorError("Invalid BigQuery project ID.")
+        token = _bigquery_access_token(password)
         ds_filter = str(extra.get("schema_name") or "").strip()
         if ds_filter:
             if ".." in ds_filter or "/" in ds_filter or "\\" in ds_filter:

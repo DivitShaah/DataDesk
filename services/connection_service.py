@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,6 +37,9 @@ ALLOWED_PROVIDERS = REMOTE_PROVIDERS
 ALLOWED_SSLMODES = frozenset({"require", "verify-ca", "verify-full", "preferred"})
 MAX_TABLES_IN_PROMPT = 40
 MAX_COLUMNS_PER_TABLE_IN_PROMPT = 30
+_MONGO_ATLAS_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.mongodb\.net$"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,11 +133,26 @@ def validate_connection_inputs(
             import urllib.parse as _up
 
             host_to_check = (_up.urlparse(host_to_check).hostname or "").strip()
-        if not (cleaned_provider == "mongodb" and host_to_check.endswith(".mongodb.net")):
+        if not host_to_check:
+            raise ConnectionServiceError("Database host is required.")
+        is_mongo_atlas_srv = (
+            cleaned_provider == "mongodb"
+            and host_to_check.lower().endswith(".mongodb.net")
+        )
+        if is_mongo_atlas_srv:
+            # Validate hostname syntax before skipping A/AAAA SSRF lookup for SRV-only Atlas hosts.
+            if (
+                any(ch.isspace() for ch in host_to_check)
+                or any(ch in host_to_check for ch in ("/", "\\", "@", "?", "#"))
+                or not _MONGO_ATLAS_HOST_RE.match(host_to_check.lower())
+            ):
+                raise ConnectionServiceError("Enter a valid MongoDB Atlas .mongodb.net hostname.")
+        else:
             try:
                 validate_remote_host_ssrf(host_to_check)
             except SSRFValidationError as exc:
                 raise ConnectionServiceError(str(exc)) from exc
+        cleaned_host = host_to_check
     elif not cleaned_host:
         raise ConnectionServiceError("Host / Account identifier is required.")
 
