@@ -600,9 +600,13 @@ async def api_health(_request: Request) -> JSONResponse:
     )
 
 
+_MAX_EXPORT_ROWS = 200
+
+
 def _check_export_permission(request: Request) -> JSONResponse | None:
-    access_token, _ = _extract_bearer_tokens(request)
-    if not access_token:
+    access_token, refresh_token = _extract_bearer_tokens(request)
+    has_company_slug = bool((request.cookies.get("nl2sql_company_slug") or "").strip())
+    if not access_token and not refresh_token and not has_company_slug:
         return None
     try:
         user = _require_verified_user(request)
@@ -612,6 +616,57 @@ def _check_export_permission(request: Request) -> JSONResponse | None:
     if tenant_ctx is not None and not tenant_ctx.can_export:
         return JSONResponse({"error": "Your department role does not allow exporting data."}, status_code=403)
     return None
+
+
+def _manual_sql_log_task(
+    *,
+    workspace_type: str,
+    status: str,
+    raw_sql: str,
+    row_count: int = 0,
+    error_code: str = "",
+    user: AuthenticatedUser,
+    tenant_ctx: TenantContext | None = None,
+    connection_id: str | None = None,
+    source_label: str = "",
+) -> BackgroundTask:
+    event_type = "query_blocked" if status == "blocked" else "query_allowed"
+    audit_status = "success" if status == "ok" else "failure"
+    detail = f"{source_label} manual_sql status={status} rows={row_count}".strip()
+    if error_code:
+        detail = f"{detail} error={error_code}"
+    tenant_id = tenant_ctx.tenant_id if tenant_ctx else None
+
+    def _log() -> None:
+        record_query_log(
+            workspace_type=workspace_type,
+            status=status,
+            question="[manual SQL]",
+            generated_sql=raw_sql,
+            row_count=row_count,
+            error_code=error_code,
+            user_id=user.user_id,
+            connection_id=connection_id,
+            tenant_id=tenant_id,
+        )
+        write_audit_log(
+            event_type=event_type,
+            email=user.email,
+            user_id=user.user_id,
+            tenant_id=tenant_id,
+            actor_role=user.role,
+            status=audit_status,
+            detail=detail,
+        )
+
+    return BackgroundTask(_log)
+
+
+def _is_timeout_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    msg = str(exc).lower()
+    return "timed out" in msg or "timeout" in msg
 
 
 async def api_export_excel(request: Request) -> Response:
@@ -629,7 +684,8 @@ async def api_export_excel(request: Request) -> Response:
         return JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
-    rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
+    truncated = isinstance(raw_rows, list) and len(raw_rows) > _MAX_EXPORT_ROWS
+    rows = [r for r in raw_rows[:_MAX_EXPORT_ROWS] if isinstance(r, dict)]
     sql_text = str(body.get("sql") or "")[:4000]
     filename = sanitize_filename(str(body.get("filename") or "nl2sql_result")) + ".xlsx"
     try:
@@ -637,10 +693,13 @@ async def api_export_excel(request: Request) -> Response:
     except Exception as exc:
         logger.warning("Excel export failed: %s", exc.__class__.__name__)
         return JSONResponse({"error": "Could not generate Excel export."}, status_code=400)
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if truncated:
+        headers["X-Export-Truncated"] = "true"
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=headers,
     )
 
 
@@ -659,7 +718,8 @@ async def api_export_pdf(request: Request) -> Response:
         return JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
     columns = [str(c) for c in (body.get("columns") or [])][:50]
     raw_rows = body.get("rows") or []
-    rows = [r for r in raw_rows[:200] if isinstance(r, dict)]
+    truncated = isinstance(raw_rows, list) and len(raw_rows) > _MAX_EXPORT_ROWS
+    rows = [r for r in raw_rows[:_MAX_EXPORT_ROWS] if isinstance(r, dict)]
     sql_text = str(body.get("sql") or "")[:4000]
     query_label = str(body.get("query_label") or "SQL Query")[:80]
     raw_chart = str(body.get("chart_image") or "")
@@ -687,10 +747,13 @@ async def api_export_pdf(request: Request) -> Response:
     except Exception as exc:
         logger.warning("PDF export failed: %s", exc.__class__.__name__)
         return JSONResponse({"error": "Could not generate PDF export."}, status_code=400)
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if truncated:
+        headers["X-Export-Truncated"] = "true"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=headers,
     )
 
 
@@ -1232,19 +1295,51 @@ async def api_presentation_execute_sql(request: Request) -> JSONResponse:
                 max_rows=MAX_RETURNED_ROWS,
             )
         except SQLValidationError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            bg_task = _manual_sql_log_task(
+                workspace_type="presentation_demo",
+                status="blocked",
+                raw_sql=raw_sql,
+                error_code="sql_validation",
+                user=user,
+                source_label="Presentation",
+            )
+            return JSONResponse({"error": str(exc)}, status_code=400, background=bg_task)
         except Exception as exc:
+            is_to = _is_timeout_error(exc)
             logger.warning("Presentation manual SQL failed: %s", exc.__class__.__name__)
-            return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
+            bg_task = _manual_sql_log_task(
+                workspace_type="presentation_demo",
+                status="error",
+                raw_sql=raw_sql,
+                error_code="timeout" if is_to else exc.__class__.__name__,
+                user=user,
+                source_label="Presentation",
+            )
+            return JSONResponse(
+                {"error": "Query execution failed. Check column/table names and syntax."},
+                status_code=400,
+                background=bg_task,
+            )
         table = _serialize_dataframe(df)
-        return JSONResponse({
-            "status": "ok",
-            "sql": raw_sql,
-            "truncated": table["row_count"] >= MAX_RETURNED_ROWS,
-            "row_cap": MAX_RETURNED_ROWS,
-            "query_language_label": "PostgreSQL",
-            **table,
-        })
+        bg_task = _manual_sql_log_task(
+            workspace_type="presentation_demo",
+            status="ok",
+            raw_sql=raw_sql,
+            row_count=table["row_count"],
+            user=user,
+            source_label="Presentation",
+        )
+        return JSONResponse(
+            {
+                "status": "ok",
+                "sql": raw_sql,
+                "truncated": table["row_count"] >= MAX_RETURNED_ROWS,
+                "row_cap": MAX_RETURNED_ROWS,
+                "query_language_label": "PostgreSQL",
+                **table,
+            },
+            background=bg_task,
+        )
 
     return await _run_in_pool(_worker)
 
@@ -1851,18 +1946,77 @@ async def api_connections_execute_sql(request: Request) -> JSONResponse:
             source_tables=base_permitted,
         )
         if not has_access or not permitted:
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="blocked",
+                raw_sql=raw_sql,
+                error_code="rbac_denied",
+                user=user,
+                tenant_ctx=tenant_ctx,
+                connection_id=summary.id,
+                source_label=f"Connection {summary.id}",
+            )
             return JSONResponse(
                 {"error": "Access denied: your department role does not have permission for this database."},
                 status_code=403,
+                background=bg_task,
             )
         try:
             payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
-        except (SQLValidationError, ConnectorError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+        except SQLValidationError as exc:
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="blocked",
+                raw_sql=raw_sql,
+                error_code="sql_validation",
+                user=user,
+                tenant_ctx=tenant_ctx,
+                connection_id=summary.id,
+                source_label=f"Connection {summary.id}",
+            )
+            return JSONResponse({"error": str(exc)}, status_code=400, background=bg_task)
+        except ConnectorError as exc:
+            is_to = _is_timeout_error(exc)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="error",
+                raw_sql=raw_sql,
+                error_code="timeout" if is_to else exc.__class__.__name__,
+                user=user,
+                tenant_ctx=tenant_ctx,
+                connection_id=summary.id,
+                source_label=f"Connection {summary.id}",
+            )
+            return JSONResponse({"error": str(exc)}, status_code=400, background=bg_task)
         except Exception as exc:
+            is_to = _is_timeout_error(exc)
             logger.warning("Connection manual SQL failed (%s): %s", summary.provider, exc.__class__.__name__)
-            return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
-        return JSONResponse(payload)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="error",
+                raw_sql=raw_sql,
+                error_code="timeout" if is_to else exc.__class__.__name__,
+                user=user,
+                tenant_ctx=tenant_ctx,
+                connection_id=summary.id,
+                source_label=f"Connection {summary.id}",
+            )
+            return JSONResponse(
+                {"error": "Query execution failed. Check column/table names and syntax."},
+                status_code=400,
+                background=bg_task,
+            )
+        bg_task = _manual_sql_log_task(
+            workspace_type="customer_postgres",
+            status="ok",
+            raw_sql=raw_sql,
+            row_count=payload.get("row_count", 0),
+            user=user,
+            tenant_ctx=tenant_ctx,
+            connection_id=summary.id,
+            source_label=f"Connection {summary.id}",
+        )
+        return JSONResponse(payload, background=bg_task)
 
     return await _run_in_pool(_worker)
 
@@ -2206,9 +2360,19 @@ async def api_datasets_execute_sql(request: Request) -> JSONResponse:
             source_tables=sorted(base_tables),
         )
         if not has_access or not role_tables:
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="blocked",
+                raw_sql=raw_sql,
+                error_code="rbac_denied",
+                user=user,
+                tenant_ctx=tenant_ctx,
+                source_label=f"Dataset {dataset_id}",
+            )
             return JSONResponse(
                 {"error": "Access denied: your department role does not have permission for this dataset."},
                 status_code=403,
+                background=bg_task,
             )
         engine_factory, _sp2, _allowed = get_owned_dataset_context(
             owner_key,
@@ -2218,11 +2382,43 @@ async def api_datasets_execute_sql(request: Request) -> JSONResponse:
         try:
             payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
         except SQLValidationError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="blocked",
+                raw_sql=raw_sql,
+                error_code="sql_validation",
+                user=user,
+                tenant_ctx=tenant_ctx,
+                source_label=f"Dataset {dataset_id}",
+            )
+            return JSONResponse({"error": str(exc)}, status_code=400, background=bg_task)
         except Exception as exc:
+            is_to = _is_timeout_error(exc)
             logger.warning("Dataset manual SQL failed: %s", exc.__class__.__name__)
-            return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
-        return JSONResponse(payload)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="error",
+                raw_sql=raw_sql,
+                error_code="timeout" if is_to else exc.__class__.__name__,
+                user=user,
+                tenant_ctx=tenant_ctx,
+                source_label=f"Dataset {dataset_id}",
+            )
+            return JSONResponse(
+                {"error": "Query execution failed. Check column/table names and syntax."},
+                status_code=400,
+                background=bg_task,
+            )
+        bg_task = _manual_sql_log_task(
+            workspace_type="customer_postgres",
+            status="ok",
+            raw_sql=raw_sql,
+            row_count=payload.get("row_count", 0),
+            user=user,
+            tenant_ctx=tenant_ctx,
+            source_label=f"Dataset {dataset_id}",
+        )
+        return JSONResponse(payload, background=bg_task)
 
     return await _run_in_pool(_worker)
 
@@ -3347,29 +3543,82 @@ def _is_csrf_origin_valid(request: Request) -> bool:
     return (candidate_scheme, candidate_host) in expected_origins
 
 
+def _apply_security_headers(response: Response, request: Request, csp_nonce: str) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        f"script-src 'self' 'nonce-{csp_nonce}'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' https://d8j0ntlcm91z4.cloudfront.net; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'",
+    )
+    if _is_https_request(request):
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if not _is_csrf_origin_valid(request):
-            return JSONResponse(
-                {"error": "Cross-origin request blocked by CSRF protection."},
-                status_code=403,
-            )
         import secrets as _secrets
 
         csp_nonce = _secrets.token_urlsafe(16)
         request.state.csp_nonce = csp_nonce
+        if not _is_csrf_origin_valid(request):
+            return _apply_security_headers(
+                JSONResponse(
+                    {"error": "Cross-origin request blocked by CSRF protection."},
+                    status_code=403,
+                ),
+                request,
+                csp_nonce,
+            )
         if request.method in _STATE_CHANGING_METHODS and request.url.path.startswith("/api/"):
-            max_bytes = 22 * 1024 * 1024 if request.url.path == "/api/datasets/upload" else 512 * 1024
+            # Avoid buffering up to 22 MB for unauthenticated dataset upload requests.
+            if request.url.path == "/api/datasets/upload":
+                access_token, _ = _extract_bearer_tokens(request)
+                if not access_token:
+                    return _apply_security_headers(
+                        JSONResponse({"error": "Authentication required. Please sign in."}, status_code=401),
+                        request,
+                        csp_nonce,
+                    )
+                max_bytes = 22 * 1024 * 1024
+            elif request.url.path == "/api/export/pdf":
+                max_bytes = 2 * 1024 * 1024
+            else:
+                max_bytes = 512 * 1024
             raw_len = (request.headers.get("content-length") or "").strip()
             if raw_len.isdigit() and int(raw_len) > max_bytes:
-                return JSONResponse({"error": "Request payload too large."}, status_code=413)
+                return _apply_security_headers(
+                    JSONResponse({"error": "Request payload too large."}, status_code=413),
+                    request,
+                    csp_nonce,
+                )
             # Enforce size limit on chunked streams too (no Content-Length header).
             chunks: list[bytes] = []
             total = 0
             async for chunk in request.stream():
                 total += len(chunk)
                 if total > max_bytes:
-                    return JSONResponse({"error": "Request payload too large."}, status_code=413)
+                    return _apply_security_headers(
+                        JSONResponse({"error": "Request payload too large."}, status_code=413),
+                        request,
+                        csp_nonce,
+                    )
                 chunks.append(chunk)
             request._body = b"".join(chunks)
         response = await call_next(request)
@@ -3378,31 +3627,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         if refreshed_user is not None and not _response_sets_auth_cookies(response):
             existing_slug = (request.cookies.get("nl2sql_company_slug") or "").strip() or None
             _set_session_cookies(response, refreshed_user, request, company_slug=existing_slug)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; "
-            f"script-src 'self' 'nonce-{csp_nonce}'; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com data:; "
-            "img-src 'self' data: blob:; "
-            "media-src 'self' https://d8j0ntlcm91z4.cloudfront.net; "
-            "connect-src 'self'; "
-            "frame-ancestors 'none'; "
-            "base-uri 'self'; "
-            "form-action 'self'",
-        )
-        if _is_https_request(request):
-            response.headers.setdefault(
-                "Strict-Transport-Security",
-                "max-age=31536000; includeSubDomains",
-            )
-        if request.url.path.startswith("/api/"):
-            response.headers.setdefault("Cache-Control", "no-store")
-        return response
+        return _apply_security_headers(response, request, csp_nonce)
 
 
 async def server_error_handler(request: Request, exc: Exception) -> Response:

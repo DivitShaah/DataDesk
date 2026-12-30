@@ -2045,6 +2045,372 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertEqual(web_app._extract_bearer_tokens(req_cookies), ("cookie-acc", "cookie-ref"))
 
+    def test_m1_export_enforces_can_export_and_sets_truncated_header(self):
+        from services.tenant_service import TenantContext
+
+        member_user = AuthenticatedUser(
+            user_id="u-noexp",
+            email="noexp@example.com",
+            full_name="No Export",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-noexp",
+            refresh_token="ref-noexp",
+        )
+        no_export_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-view",
+            role_name="Viewer",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=False,
+        )
+
+        # can_export=False is blocked (403) on both excel and pdf exports.
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=member_user),
+            patch("web_app._resolve_tenant_ctx", return_value=no_export_ctx),
+        ):
+            r_xlsx = _run(
+                web_app.api_export_excel(
+                    _make_request(
+                        "POST",
+                        "/api/export/excel",
+                        headers={"authorization": "Bearer tok-noexp"},
+                        json_body={"columns": ["a"], "rows": [{"a": 1}]},
+                    )
+                )
+            )
+            r_pdf = _run(
+                web_app.api_export_pdf(
+                    _make_request(
+                        "POST",
+                        "/api/export/pdf",
+                        headers={"cookie": "nl2sql_access_token=tok-noexp"},
+                        json_body={"columns": ["a"], "rows": [{"a": 1}]},
+                    )
+                )
+            )
+        self.assertEqual(r_xlsx.status_code, 403)
+        self.assertEqual(r_pdf.status_code, 403)
+
+        # Partial auth state (refresh token or company slug cookie without access token) must NOT bypass check.
+        with patch("web_app._rate_limit_response", return_value=None):
+            r_ref_only = _run(
+                web_app.api_export_excel(
+                    _make_request(
+                        "POST",
+                        "/api/export/excel",
+                        headers={"cookie": "nl2sql_refresh_token=ref-only"},
+                        json_body={"columns": ["a"], "rows": [{"a": 1}]},
+                    )
+                )
+            )
+            r_slug_only = _run(
+                web_app.api_export_pdf(
+                    _make_request(
+                        "POST",
+                        "/api/export/pdf",
+                        headers={"cookie": "nl2sql_company_slug=acme"},
+                        json_body={"columns": ["a"], "rows": [{"a": 1}]},
+                    )
+                )
+            )
+        self.assertEqual(r_ref_only.status_code, 401)
+        self.assertEqual(r_slug_only.status_code, 401)
+
+        # >200 rows sets X-Export-Truncated: true and caps at 200 rows.
+        big_rows = [{"a": i} for i in range(205)]
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app.dataframe_to_excel_bytes", return_value=b"PK\x03\x04") as mock_xlsx,
+            patch("web_app.dataframe_to_pdf_bytes", return_value=b"%PDF-1.4") as mock_pdf,
+        ):
+            r_xlsx_big = _run(
+                web_app.api_export_excel(
+                    _make_request("POST", "/api/export/excel", json_body={"columns": ["a"], "rows": big_rows})
+                )
+            )
+            r_pdf_big = _run(
+                web_app.api_export_pdf(
+                    _make_request("POST", "/api/export/pdf", json_body={"columns": ["a"], "rows": big_rows})
+                )
+            )
+            r_xlsx_small = _run(
+                web_app.api_export_excel(
+                    _make_request("POST", "/api/export/excel", json_body={"columns": ["a"], "rows": big_rows[:200]})
+                )
+            )
+        self.assertEqual(r_xlsx_big.status_code, 200)
+        self.assertEqual(r_xlsx_big.headers.get("x-export-truncated"), "true")
+        self.assertEqual(len(mock_xlsx.call_args_list[0].args[1]), 200)
+        self.assertEqual(r_pdf_big.status_code, 200)
+        self.assertEqual(r_pdf_big.headers.get("x-export-truncated"), "true")
+        self.assertEqual(len(mock_pdf.call_args.args[1]), 200)
+        self.assertNotIn("x-export-truncated", r_xlsx_small.headers)
+
+    def test_m2_security_headers_on_early_returns_and_pdf_2mb_limit(self):
+        from starlette.responses import JSONResponse
+
+        mw = web_app.SecurityHeadersMiddleware(app=MagicMock())
+
+        async def _ok_call_next(_req):
+            return JSONResponse({"ok": True}, status_code=200)
+
+        def _assert_sec_headers(resp):
+            self.assertEqual(resp.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(resp.headers.get("x-frame-options"), "DENY")
+            self.assertIn("script-src 'self' 'nonce-", resp.headers.get("content-security-policy", ""))
+            self.assertEqual(resp.headers.get("cache-control"), "no-store")
+
+        # 1. CSRF 403 early return gets security headers.
+        req_csrf = _make_request(
+            "POST",
+            "/api/export/pdf",
+            headers={"origin": "https://evil.example"},
+            json_body={"columns": ["a"], "rows": []},
+        )
+        res_csrf = _run(mw.dispatch(req_csrf, _ok_call_next))
+        self.assertEqual(res_csrf.status_code, 403)
+        _assert_sec_headers(res_csrf)
+
+        # 2. /api/export/pdf allows ~1.5 MB payload through middleware.
+        pdf_payload = {"columns": ["a"], "rows": [], "chart_image": "x" * (1500 * 1024)}
+        pdf_ok_len = len(json.dumps(pdf_payload).encode("utf-8"))
+        req_pdf_ok = _make_request(
+            "POST",
+            "/api/export/pdf",
+            headers={
+                "host": "testserver",
+                "origin": "http://testserver",
+                "content-type": "application/json",
+                "content-length": str(pdf_ok_len),
+            },
+            json_body=pdf_payload,
+        )
+        res_pdf_ok = _run(mw.dispatch(req_pdf_ok, _ok_call_next))
+        self.assertEqual(res_pdf_ok.status_code, 200)
+        _assert_sec_headers(res_pdf_ok)
+
+        # 3. /api/export/pdf >2 MB returns 413 WITH security headers.
+        big_len = str(2 * 1024 * 1024 + 10)
+        req_pdf_big = _make_request(
+            "POST",
+            "/api/export/pdf",
+            headers={"host": "testserver", "origin": "http://testserver", "content-length": big_len},
+        )
+        res_pdf_big = _run(mw.dispatch(req_pdf_big, _ok_call_next))
+        self.assertEqual(res_pdf_big.status_code, 413)
+        _assert_sec_headers(res_pdf_big)
+
+        # 4. Chunked >512 KB on normal API route returns 413 WITH security headers.
+        req_chunk = _make_request(
+            "POST",
+            "/api/export/excel",
+            headers={"host": "testserver", "origin": "http://testserver"},
+            json_body={"data": "a" * (600 * 1024)},
+        )
+        res_chunk = _run(mw.dispatch(req_chunk, _ok_call_next))
+        self.assertEqual(res_chunk.status_code, 413)
+        _assert_sec_headers(res_chunk)
+
+        # 5. Unauthenticated /api/datasets/upload rejected before buffering 22 MB.
+        req_upload = _make_request(
+            "POST",
+            "/api/datasets/upload",
+            headers={"host": "testserver", "origin": "http://testserver", "content-length": str(20 * 1024 * 1024)},
+        )
+        res_upload = _run(mw.dispatch(req_upload, _ok_call_next))
+        self.assertEqual(res_upload.status_code, 401)
+        _assert_sec_headers(res_upload)
+
+    def test_m3_manual_execute_sql_logs_query_and_audit_without_rows(self):
+        import pandas as pd
+        from types import SimpleNamespace
+        from services.connectors import ConnectorError
+        from services.sql_validation import SQLValidationError
+        from services.tenant_service import TenantContext
+
+        demo_user = AuthenticatedUser(
+            user_id="u-demo",
+            email="demo@example.com",
+            full_name="Demo",
+            role="demo",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-d",
+            refresh_token="ref-d",
+        )
+        member_user = AuthenticatedUser(
+            user_id="u-mem",
+            email="mem@example.com",
+            full_name="Member",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-m",
+            refresh_token="ref-m",
+        )
+        member_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-1",
+            role_name="Analyst",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=True,
+        )
+        summary = SimpleNamespace(
+            id="c-1",
+            provider="postgresql",
+            host="db.example.com",
+            port=5432,
+            dbname="appdb",
+            db_user="ro",
+            sslmode="require",
+            selected_tables=["orders"],
+            cached_schema={"orders": ["id", "total"]},
+        )
+        secret_row_val = "SUPER_SECRET_ROW_VALUE_999"
+
+        def _drain_bg(resp):
+            self.assertIsNotNone(resp.background)
+            resp.background.func(*resp.background.args, **resp.background.kwargs)
+
+        # 1. Presentation manual SQL: ok, blocked (SQLValidationError), timeout
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=demo_user),
+            patch("web_app._get_company_engine", return_value=MagicMock()),
+            patch("web_app.record_query_log") as mock_qlog,
+            patch("web_app.write_audit_log") as mock_alog,
+        ):
+            with patch("web_app.execute_read_only_query", return_value=pd.DataFrame([{"secret": secret_row_val}])):
+                r_ok = _run(
+                    web_app.api_presentation_execute_sql(
+                        _make_request("POST", "/api/workspace/presentation/execute-sql", json_body={"sql": "SELECT secret FROM employees"})
+                    )
+                )
+            _drain_bg(r_ok)
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(mock_qlog.call_args.kwargs["status"], "ok")
+            self.assertEqual(mock_qlog.call_args.kwargs["row_count"], 1)
+            self.assertNotIn(secret_row_val, str(mock_qlog.call_args))
+            self.assertNotIn(secret_row_val, str(mock_alog.call_args))
+
+            with patch("web_app.execute_read_only_query", side_effect=SQLValidationError("DROP not allowed")):
+                r_blk = _run(
+                    web_app.api_presentation_execute_sql(
+                        _make_request("POST", "/api/workspace/presentation/execute-sql", json_body={"sql": "DROP TABLE employees"})
+                    )
+                )
+            _drain_bg(r_blk)
+            self.assertEqual(r_blk.status_code, 400)
+            self.assertEqual(mock_qlog.call_args.kwargs["status"], "blocked")
+            self.assertEqual(mock_alog.call_args.kwargs["event_type"], "query_blocked")
+
+            with patch("web_app.execute_read_only_query", side_effect=TimeoutError("query timed out")):
+                r_to = _run(
+                    web_app.api_presentation_execute_sql(
+                        _make_request("POST", "/api/workspace/presentation/execute-sql", json_body={"sql": "SELECT 1"})
+                    )
+                )
+            _drain_bg(r_to)
+            self.assertEqual(r_to.status_code, 400)
+            self.assertEqual(mock_qlog.call_args.kwargs["status"], "error")
+            self.assertEqual(mock_qlog.call_args.kwargs["error_code"], "timeout")
+
+        # 2. Connection manual SQL: ok, rbac_denied, sql_validation, ConnectorError timeout
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=member_user),
+            patch("web_app._resolve_tenant_ctx", return_value=member_ctx),
+            patch("web_app.get_owned_connection_context", return_value=(summary, MagicMock(), "pw", {})),
+            patch("web_app.record_query_log") as mock_qlog,
+            patch("web_app.write_audit_log") as mock_alog,
+        ):
+            req_conn = _make_request(
+                "POST",
+                "/api/connections/c-1/execute-sql",
+                path_params={"conn_id": "c-1"},
+                json_body={"sql": "SELECT secret FROM orders"},
+            )
+            with patch("web_app.filter_tables_for_role", return_value=(False, [])):
+                r_rbac = _run(web_app.api_connections_execute_sql(req_conn))
+            _drain_bg(r_rbac)
+            self.assertEqual(r_rbac.status_code, 403)
+            self.assertEqual(mock_qlog.call_args.kwargs["error_code"], "rbac_denied")
+            self.assertEqual(mock_alog.call_args.kwargs["event_type"], "query_blocked")
+
+            with (
+                patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+                patch("web_app._execute_connection_manual_sql", side_effect=ConnectorError("query timed out")),
+            ):
+                r_to = _run(web_app.api_connections_execute_sql(req_conn))
+            _drain_bg(r_to)
+            self.assertEqual(r_to.status_code, 400)
+            self.assertEqual(mock_qlog.call_args.kwargs["error_code"], "timeout")
+
+            with (
+                patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+                patch(
+                    "web_app._execute_connection_manual_sql",
+                    return_value=({"status": "ok", "row_count": 1, "rows": [{"secret": secret_row_val}]}, "PostgreSQL"),
+                ),
+            ):
+                r_ok = _run(web_app.api_connections_execute_sql(req_conn))
+            _drain_bg(r_ok)
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertNotIn(secret_row_val, str(mock_qlog.call_args))
+            self.assertNotIn(secret_row_val, str(mock_alog.call_args))
+
+        # 3. Dataset manual SQL: rbac_denied, sql_validation, timeout
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=member_user),
+            patch("web_app._resolve_tenant_ctx", return_value=member_ctx),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: MagicMock(), "schema", {"sales"})),
+            patch("web_app.record_query_log") as mock_qlog,
+            patch("web_app.write_audit_log") as mock_alog,
+        ):
+            req_ds = _make_request(
+                "POST",
+                "/api/datasets/d-1/execute-sql",
+                path_params={"dataset_id": "d-1"},
+                json_body={"sql": "SELECT 1 FROM sales"},
+            )
+            with patch("web_app.filter_tables_for_role", return_value=(False, [])):
+                r_rbac = _run(web_app.api_datasets_execute_sql(req_ds))
+            _drain_bg(r_rbac)
+            self.assertEqual(r_rbac.status_code, 403)
+            self.assertEqual(mock_qlog.call_args.kwargs["error_code"], "rbac_denied")
+
+            with (
+                patch("web_app.filter_tables_for_role", return_value=(True, ["sales"])),
+                patch("web_app._execute_dataset_manual_sql", side_effect=SQLValidationError("blocked")),
+            ):
+                r_blk = _run(web_app.api_datasets_execute_sql(req_ds))
+            _drain_bg(r_blk)
+            self.assertEqual(r_blk.status_code, 400)
+            self.assertEqual(mock_qlog.call_args.kwargs["status"], "blocked")
+            self.assertEqual(mock_alog.call_args.kwargs["event_type"], "query_blocked")
+
+            with (
+                patch("web_app.filter_tables_for_role", return_value=(True, ["sales"])),
+                patch("web_app._execute_dataset_manual_sql", side_effect=TimeoutError("timed out")),
+            ):
+                r_to = _run(web_app.api_datasets_execute_sql(req_ds))
+            _drain_bg(r_to)
+            self.assertEqual(r_to.status_code, 400)
+            self.assertEqual(mock_qlog.call_args.kwargs["error_code"], "timeout")
+
 
 if __name__ == "__main__":
     unittest.main()
