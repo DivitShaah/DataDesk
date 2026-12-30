@@ -315,12 +315,13 @@ class ConnectorsTests(unittest.TestCase):
         from services.connection_service import ALLOWED_SSLMODES
 
         sql_text = Path("migrations/012_expand_user_connections_providers.sql").read_text(encoding="utf-8")
+        sql_018 = Path("migrations/018_allow_prefer_sslmode.sql").read_text(encoding="utf-8")
         for item in CONNECTOR_CATALOG:
             if item.get("kind") == "remote":
                 self.assertIn(f"'{item['id']}'", sql_text)
         self.assertIn("'neon'", sql_text)
         for mode in ALLOWED_SSLMODES:
-            self.assertIn(f"'{mode}'", sql_text)
+            self.assertIn(f"'{mode}'", sql_018)
 
     def test_save_user_connection_validates_payload_for_all_remote_connectors(self) -> None:
         from services.connectors import CONNECTOR_CATALOG
