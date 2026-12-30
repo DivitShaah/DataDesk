@@ -844,10 +844,11 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
                   <span class="muted" style="font-size:11.5px">Change password</span>
                 </div>
                 <form id="ws-change-pw-form" style="display:flex;flex-direction:column;gap:8px">
-                  <input type="password" id="ws-new-pw" minlength="8" autocomplete="new-password" placeholder="New password (min 8 characters)" required>
+                  <input type="password" id="ws-new-pw" minlength="8" autocomplete="new-password" placeholder="New password (min 8 chars, letter + number)" required>
                   <input type="password" id="ws-confirm-pw" minlength="8" autocomplete="new-password" placeholder="Confirm new password" required>
-                  <div style="display:flex;align-items:center;gap:10px">
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                     <button type="submit" id="ws-change-pw-btn" class="btn btn-ghost btn-sm">Update Password</button>
+                    <button type="button" id="ws-delete-acct-btn" class="btn btn-danger btn-sm">Delete Account</button>
                   </div>
                 </form>
                 <div id="ws-change-pw-fb" style="margin-top:8px"></div>
@@ -2098,12 +2099,26 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
     paint();
   }
 
+  function _formatColHeader(col){
+    return String(col || "").replace(/_/g, " ").replace(/\b[a-z]/g, function(ch){ return ch.toUpperCase(); });
+  }
+  function _isIdOrYearCol(col){
+    var c = String(col || "").toLowerCase();
+    return c === "id" || c.endsWith("_id") || c === "year";
+  }
+  function _formatCellHtml(col, rawVal){
+    if(rawVal === null || rawVal === undefined || rawVal === "") return '<td></td>';
+    if(typeof rawVal === "number" && isFinite(rawVal) && !_isIdOrYearCol(col)){
+      return '<td style="text-align:right;font-variant-numeric:tabular-nums">'+esc(rawVal.toLocaleString())+'</td>';
+    }
+    return '<td>'+esc(rawVal)+'</td>';
+  }
   function renderTableHtml(columns, rows, maxDisplay, startIdx){
     if(!columns || !columns.length) return '<p class="muted">No columns returned.</p>';
     var offset = startIdx || 0;
     var visibleRows = maxDisplay ? rows.slice(offset, offset + maxDisplay) : rows;
-    var thead = "<thead><tr>" + columns.map(function(c){return "<th>"+esc(c)+"</th>";}).join("") + "</tr></thead>";
-    var tbody = "<tbody>" + visibleRows.map(function(r, i){return '<tr data-orig-row="'+(offset + i)+'">'+columns.map(function(c){return "<td>"+esc(r[c])+"</td>";}).join("")+"</tr>";}).join("") + "</tbody>";
+    var thead = "<thead><tr>" + columns.map(function(c){return "<th>"+esc(_formatColHeader(c))+"</th>";}).join("") + "</tr></thead>";
+    var tbody = "<tbody>" + visibleRows.map(function(r, i){return '<tr data-orig-row="'+(offset + i)+'">'+columns.map(function(c){return _formatCellHtml(c, r[c]);}).join("")+"</tr>";}).join("") + "</tbody>";
     return '<div class="table-wrap"><table>'+thead+tbody+"</table></div>";
   }
 
@@ -3628,6 +3643,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
     });
   }
+  var wsDelAcctBtn = document.getElementById("ws-delete-acct-btn");
+  if(wsDelAcctBtn){
+    wsDelAcctBtn.addEventListener("click", function(){
+      openDdModal({
+        title: "Delete Account",
+        sub: "Permanently delete your DataDesk account and sign out? This cannot be undone.",
+        confirmText: "Delete Account",
+        danger: true,
+        onConfirm: async function(){
+          var dr = await api("/api/auth/account", {method:"DELETE"});
+          if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not delete account."); return false; }
+          window.location.replace("/login");
+          return true;
+        }
+      });
+    });
+  }
   loadAiStatusLine();
     } else {
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not update billing settings.")+'</div>';
@@ -3780,6 +3812,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
     });
   }
+  var wsDelAcctBtn = document.getElementById("ws-delete-acct-btn");
+  if(wsDelAcctBtn){
+    wsDelAcctBtn.addEventListener("click", function(){
+      openDdModal({
+        title: "Delete Account",
+        sub: "Permanently delete your DataDesk account and sign out? This cannot be undone.",
+        confirmText: "Delete Account",
+        danger: true,
+        onConfirm: async function(){
+          var dr = await api("/api/auth/account", {method:"DELETE"});
+          if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not delete account."); return false; }
+          window.location.replace("/login");
+          return true;
+        }
+      });
+    });
+  }
   loadAiStatusLine();
     } else {
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not validate API key.")+'</div>';
@@ -3819,6 +3868,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       }
     });
   }
+  var wsDelAcctBtn = document.getElementById("ws-delete-acct-btn");
+  if(wsDelAcctBtn){
+    wsDelAcctBtn.addEventListener("click", function(){
+      openDdModal({
+        title: "Delete Account",
+        sub: "Permanently delete your DataDesk account and sign out? This cannot be undone.",
+        confirmText: "Delete Account",
+        danger: true,
+        onConfirm: async function(){
+          var dr = await api("/api/auth/account", {method:"DELETE"});
+          if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not delete account."); return false; }
+          window.location.replace("/login");
+          return true;
+        }
+      });
+    });
+  }
   loadAiStatusLine();
     } else {
       fb.innerHTML = '<div class="error-box">'+esc((r.data && r.data.error) || "Could not revoke API key.")+'</div>';
@@ -3846,6 +3912,23 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       } finally {
         btn.disabled = false; btn.textContent = "Update Password";
       }
+    });
+  }
+  var wsDelAcctBtn = document.getElementById("ws-delete-acct-btn");
+  if(wsDelAcctBtn){
+    wsDelAcctBtn.addEventListener("click", function(){
+      openDdModal({
+        title: "Delete Account",
+        sub: "Permanently delete your DataDesk account and sign out? This cannot be undone.",
+        confirmText: "Delete Account",
+        danger: true,
+        onConfirm: async function(){
+          var dr = await api("/api/auth/account", {method:"DELETE"});
+          if(!dr.ok){ showDdModalError((dr.data && dr.data.error) || "Could not delete account."); return false; }
+          window.location.replace("/login");
+          return true;
+        }
+      });
     });
   }
   loadAiStatusLine();

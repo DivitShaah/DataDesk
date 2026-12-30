@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DataDesk — Operational AI Data Infrastructure</title>
+<meta name="description" content="Ask questions in plain language and get verified read-only SQL, charts, and live dashboards across 16+ databases.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="DataDesk — Query Databases in Plain Language">
+<meta property="og:description" content="Read-only AI data workspace with multi-tenant RBAC, BYOK LLM support, and zero-AI live dashboards.">
+<link rel="canonical" href="https://datadesk-kgn6.onrender.com/">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2309090b'/%3E%3Cg fill='%23ffffff' transform='translate(12 12) scale(0.74) translate(-12 -12) rotate(-30 12 12)'%3E%3Ccircle cx='7.3' cy='3.2' r='1.45'/%3E%3Crect x='5.5' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Crect x='14.9' y='4.7' width='3.6' height='14.6' rx='1.8'/%3E%3Ccircle cx='16.7' cy='20.8' r='1.45'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -483,7 +488,7 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
 
   <div class="footer-bottom">
     <span>&copy; 2026 DataDesk. All rights reserved.</span>
-    <span>Read-only validated &middot; Encrypted tenant connections</span>
+    <span style="display:inline-flex;align-items:center;gap:10px">Read-only validated &middot; Encrypted tenant connections <button type="button" id="bg-toggle-btn" class="btn btn-ghost btn-sm" style="height:26px;padding:0 10px;font-size:11.5px">Pause bg</button></span>
   </div>
 </footer>
 
@@ -734,10 +739,24 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
       '</div></div>'+kpiHtml+bodyHtml+'</div>';
   }
 
+  function _formatColHeader(col){
+    return String(col || "").replace(/_/g, " ").replace(/\b[a-z]/g, function(ch){ return ch.toUpperCase(); });
+  }
+  function _isIdOrYearCol(col){
+    var c = String(col || "").toLowerCase();
+    return c === "id" || c.endsWith("_id") || c === "year";
+  }
+  function _formatCellHtml(col, rawVal){
+    if(rawVal === null || rawVal === undefined || rawVal === "") return '<td></td>';
+    if(typeof rawVal === "number" && isFinite(rawVal) && !_isIdOrYearCol(col)){
+      return '<td style="text-align:right;font-variant-numeric:tabular-nums">'+esc(rawVal.toLocaleString())+'</td>';
+    }
+    return '<td>'+esc(rawVal)+'</td>';
+  }
   function renderTableHtml(columns, rows){
     if(!columns || !columns.length) return '<p class="muted">No columns returned.</p>';
-    var thead = "<thead><tr>" + columns.map(function(c){return "<th>"+esc(c)+"</th>";}).join("") + "</tr></thead>";
-    var tbody = "<tbody>" + rows.map(function(r){return "<tr>"+columns.map(function(c){return "<td>"+esc(r[c])+"</td>";}).join("")+"</tr>";}).join("") + "</tbody>";
+    var thead = "<thead><tr>" + columns.map(function(c){return "<th>"+esc(_formatColHeader(c))+"</th>";}).join("") + "</tr></thead>";
+    var tbody = "<tbody>" + rows.map(function(r){return "<tr>"+columns.map(function(c){return _formatCellHtml(c, r[c]);}).join("")+"</tr>";}).join("") + "</tbody>";
     return '<div class="table-wrap"><table>'+thead+tbody+"</table></div>";
   }
 
@@ -1121,6 +1140,15 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
     });
   })();
 
+  var bgBtn = document.getElementById("bg-toggle-btn");
+  if(bgBtn){
+    var bgPaused = false;
+    bgBtn.addEventListener("click", function(){
+      bgPaused = !bgPaused;
+      document.querySelectorAll(".hero-photo video").forEach(function(v){ if(bgPaused) v.pause(); else { var p=v.play(); if(p&&p.catch) p.catch(function(){}); } });
+      bgBtn.textContent = bgPaused ? "Play bg" : "Pause bg";
+    });
+  }
   init();
   }
   bootLandingPage();

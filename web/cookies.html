@@ -61,7 +61,12 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
         <tr><td><code>nl2sql_access_token</code></td><td>Authenticates your signed-in Workspace session</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
         <tr><td><code>nl2sql_refresh_token</code></td><td>Maintains session continuity across page reloads</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
         <tr><td><code>nl2sql_company_slug</code></td><td>Remembers your active company workspace context</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, <code>Secure</code> on HTTPS, 7-day max age)</td></tr>
+        <tr><td><code>nl2sql_pkce_verifier</code></td><td>Stores short-lived OAuth PKCE code verifier during Google sign-in</td><td>Strictly Necessary Cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, 10-minute max age)</td></tr>
+        <tr><td><code>nl2sql_user_hint</code></td><td>Caches basic UI hint (email &amp; role) to prevent login-screen flicker</td><td>Essential Local Storage</td></tr>
         <tr><td><code>nl2sql_cookie_ack</code></td><td>Remembers dismissal of the essential cookie notice</td><td>Essential Local Storage</td></tr>
+        <tr><td><code>datadesk_theme</code></td><td>Remembers your System / Dark / Light workspace theme preference</td><td>Essential Local Storage</td></tr>
+        <tr><td><code>datadesk_start_tab</code></td><td>Remembers your preferred default Workspace landing tab</td><td>Essential Local Storage</td></tr>
+        <tr><td><code>datadesk_dash_autorefresh</code></td><td>Remembers your Dashboard auto-refresh interval preference</td><td>Essential Local Storage</td></tr>
         <tr><td><code>nl2sql_hero_seen</code></td><td>Prevents replaying entrance animations on reload</td><td>Essential Session Storage</td></tr>
       </tbody>
     </table>

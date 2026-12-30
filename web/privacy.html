@@ -61,14 +61,16 @@ footer{margin-top:52px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1
       <li><strong>Prompts &amp; Schema Context:</strong> Your natural-language question and permitted table/column names are sent to Groq (for platform-funded queries) or to the external AI provider you configure via Bring Your Own Key (BYOK), such as OpenAI, Anthropic, Google Gemini, DeepSeek, Groq, or a compatible HTTPS endpoint.</li>
       <li><strong>No Raw Row Egress:</strong> Query result rows and personally identifiable records from your database are not sent to external AI providers for SQL generation; numeric summaries are computed locally.</li>
       <li><strong>BYOK Key Protection:</strong> Tenant API keys are encrypted at rest with Fernet (<code>AI_KEY_MASTER_KEY</code>), masked in the UI, and never written to logs or client responses.</li>
-      <li><strong>Infrastructure Providers:</strong> DataDesk uses Supabase (authentication and PostgreSQL storage) and Render (application hosting).</li>
+      <li><strong>Infrastructure &amp; Media Providers:</strong> DataDesk uses Supabase (authentication and PostgreSQL storage), Render (application hosting), Google Fonts (typography delivery), and CloudFront CDN (background media delivery), which receive standard request metadata such as your IP address.</li>
     </ul>
 
     <h2>3. Analytics &amp; Third-Party Tracking</h2>
     <p>DataDesk does <strong>not</strong> use third-party advertising trackers, behavioral profiling, or analytics cookies. See our <a href="/cookies">Cookie Policy</a> for details.</p>
 
     <h2>4. Data Retention, Security &amp; Deletion</h2>
-    <p>We apply server-side authentication, tenant/table-level RBAC, SQLGlot read-only validation, SSRF checks, and append-only audit/credit ledgers; however, no online system can guarantee absolute security. You may delete saved database connections, uploaded datasets, or revoke BYOK keys at any time inside your Workspace. Signing out revokes your active session token in Supabase Auth and clears session cookies.</p>
+    <p>We apply server-side authentication, tenant/table-level RBAC, SQLGlot read-only validation, SSRF checks, and append-only audit/credit ledgers; however, no online system can guarantee absolute security. Query history and audit logs are retained for workspace security and billing integrity while your account is active.</p>
+    <p>You may delete saved database connections, uploaded datasets, or revoke BYOK keys at any time inside your Workspace, or permanently delete your account from <strong>Workspace &rarr; Account Security &rarr; Delete Account</strong> (<code>DELETE /api/auth/account</code>). Signing out revokes your active session token in Supabase Auth and clears session cookies.</p>
+    <p><strong>Privacy Contact:</strong> For privacy or data-deletion inquiries, contact <a href="mailto:divitshah795@gmail.com">divitshah795@gmail.com</a>.</p>
   </main>
 
   <footer>

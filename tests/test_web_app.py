@@ -1875,6 +1875,37 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("Go to homepage", err_html)
         self.assertIn("Try the demo", err_html)
 
+    def test_batch3_seo_account_deletion_password_strength_and_client_ip(self):
+        from services.auth_service import AuthenticationError, _validate_password_strength
+
+        # S11: Password strength requires letter + number and rejects common passwords
+        with self.assertRaises(AuthenticationError):
+            _validate_password_strength("onlyletters")
+        with self.assertRaises(AuthenticationError):
+            _validate_password_strength("12345678")
+        with self.assertRaises(AuthenticationError):
+            _validate_password_strength("password123")
+        _validate_password_strength("StrongPass99")
+
+        # S6: True-Client-IP preferred over X-Forwarded-For when present
+        req_tc = _make_request("GET", "/", headers={"true-client-ip": "198.51.100.7", "x-forwarded-for": "1.2.3.4, 10.0.0.1"})
+        self.assertEqual(web_app._get_client_ip(req_tc), "198.51.100.7")
+
+        # P6: /robots.txt and /sitemap.xml
+        rob = _run(web_app.page_robots(_make_request("GET", "/robots.txt")))
+        self.assertEqual(rob.status_code, 200)
+        self.assertIn("Sitemap:", rob.body.decode("utf-8"))
+        sm = _run(web_app.page_sitemap(_make_request("GET", "/sitemap.xml")))
+        self.assertEqual(sm.status_code, 200)
+        self.assertIn("<urlset", sm.body.decode("utf-8"))
+
+        # P2: DELETE /api/auth/account
+        with patch("web_app.delete_user_account") as del_mock:
+            del_req = _make_request("DELETE", "/api/auth/account", headers={"cookie": "nl2sql_access_token=tok-1; nl2sql_refresh_token=ref-1"})
+            del_res = _run(web_app.api_auth_delete_account(del_req))
+            self.assertEqual(del_res.status_code, 200)
+            del_mock.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

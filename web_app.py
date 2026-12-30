@@ -46,6 +46,7 @@ from services.admin_service import (
 from services.auth_service import (
     AuthenticationError,
     AuthenticatedUser,
+    delete_user_account,
     exchange_oauth_code,
     get_oauth_flow,
     get_oauth_url,
@@ -161,6 +162,10 @@ _MUTATION_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_second
 
 
 def _get_client_ip(request: Request) -> str:
+    for hdr in ("true-client-ip", "cf-connecting-ip"):
+        direct = request.headers.get(hdr, "").strip()
+        if direct:
+            return direct
     forwarded = request.headers.get("x-forwarded-for", "").strip()
     if forwarded:
         # Use the rightmost proxy-appended IP so clients cannot spoof leftmost entries.
@@ -473,6 +478,20 @@ async def page_terms(request: Request) -> HTMLResponse:
 
 async def page_cookies(request: Request) -> HTMLResponse:
     return _render_html_page(request, "cookies.html")
+
+
+async def page_robots(request: Request) -> Response:
+    base = _public_base_url(request)
+    body = f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /workspace\nSitemap: {base}/sitemap.xml\n"
+    return Response(body, media_type="text/plain; charset=utf-8")
+
+
+async def page_sitemap(request: Request) -> Response:
+    base = _public_base_url(request)
+    urls = [f"{base}/", f"{base}/login", f"{base}/privacy", f"{base}/terms", f"{base}/cookies"]
+    items = "".join(f"<url><loc>{u}</loc></url>" for u in urls)
+    xml = f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{items}</urlset>'
+    return Response(xml, media_type="application/xml; charset=utf-8")
 
 
 async def asset_mascot(_request: Request) -> FileResponse:
@@ -816,6 +835,14 @@ async def api_auth_login(request: Request) -> JSONResponse:
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
     requested_company = str(body.get("company_slug") or "").strip() or None
+    login_email = str(body.get("email") or "").strip().lower()
+    if login_email:
+        acct_ok, acct_retry = _AUTH_RATE_LIMITER.check_and_consume(f"login_acct:{login_email}")
+        if not acct_ok:
+            return JSONResponse(
+                {"error": f"Too many sign-in attempts for this account. Try again in {acct_retry}s."},
+                status_code=429,
+            )
     def _sync_login() -> tuple[AuthenticatedUser, dict[str, Any], TenantContext | None]:
         user = login(str(body.get("email") or ""), str(body.get("password") or ""))
         onboarding_res = complete_pending_tenant_onboarding(
@@ -908,6 +935,20 @@ async def api_auth_update_password(request: Request) -> JSONResponse:
         )
     except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_delete_account(request: Request) -> JSONResponse:
+    limited = _rate_limit_response(_AUTH_RATE_LIMITER, request, scope="delete_account")
+    if limited is not None:
+        return limited
+    access_token, refresh_token = _extract_bearer_tokens(request)
+    if not access_token:
+        return JSONResponse({"error": "Authentication required."}, status_code=401)
+    try:
+        await _run_in_pool(delete_user_account, access_token, refresh_token=refresh_token)
+    except (AuthenticationError, SupabaseConfigError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return _clear_session_cookies(JSONResponse({"status": "ok"}))
 
 
 async def api_auth_me(request: Request) -> JSONResponse:
@@ -1692,7 +1733,24 @@ async def api_connections_execute_sql(request: Request) -> JSONResponse:
     except Exception as exc:
         logger.warning("Connection manual SQL failed (%s): %s", summary.provider, exc.__class__.__name__)
         return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
-    return JSONResponse(payload)
+    if tenant_ctx is not None and not tenant_ctx.can_export and len(payload.get("rows") or []) > 50:
+        payload["rows"] = payload["rows"][:50]
+        payload["row_count"] = 50
+        payload["truncated"] = True
+    bg_task = None
+    if is_supabase_admin_configured():
+        bg_task = BackgroundTask(
+            record_query_log,
+            user_id=user.user_id,
+            user_email=user.email,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            workspace_type=f"connection:{summary.provider}:manual",
+            status="ok",
+            question=f"[Manual SQL] {raw_sql[:180]}",
+            generated_sql=payload.get("sql") or raw_sql,
+            row_count=int(payload.get("row_count") or 0),
+        )
+    return JSONResponse(payload, background=bg_task)
 
 
 async def api_datasets_list(request: Request) -> JSONResponse:
@@ -2007,7 +2065,24 @@ async def api_datasets_execute_sql(request: Request) -> JSONResponse:
     except Exception as exc:
         logger.warning("Dataset manual SQL failed: %s", exc.__class__.__name__)
         return JSONResponse({"error": "Query execution failed. Check column/table names and syntax."}, status_code=400)
-    return JSONResponse(payload)
+    if tenant_ctx is not None and not tenant_ctx.can_export and len(payload.get("rows") or []) > 50:
+        payload["rows"] = payload["rows"][:50]
+        payload["row_count"] = 50
+        payload["truncated"] = True
+    bg_task = None
+    if is_supabase_admin_configured():
+        bg_task = BackgroundTask(
+            record_query_log,
+            user_id=user.user_id,
+            user_email=user.email,
+            tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+            workspace_type="dataset:sqlite:manual",
+            status="ok",
+            question=f"[Manual SQL] {raw_sql[:180]}",
+            generated_sql=payload.get("sql") or raw_sql,
+            row_count=int(payload.get("row_count") or 0),
+        )
+    return JSONResponse(payload, background=bg_task)
 
 
 def _require_dashboard_editor(tenant_ctx: TenantContext | None) -> JSONResponse | None:
@@ -2885,6 +2960,8 @@ routes = [
     Route("/privacy", page_privacy, methods=["GET"]),
     Route("/terms", page_terms, methods=["GET"]),
     Route("/cookies", page_cookies, methods=["GET"]),
+    Route("/robots.txt", page_robots, methods=["GET"]),
+    Route("/sitemap.xml", page_sitemap, methods=["GET"]),
     Route("/assets/mascot.png", asset_mascot, methods=["GET"]),
     Route("/api/health", api_health, methods=["GET"]),
     Route("/api/export/excel", api_export_excel, methods=["POST"]),
@@ -2895,6 +2972,7 @@ routes = [
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/auth/reset-password", api_auth_reset, methods=["POST"]),
     Route("/api/auth/update-password", api_auth_update_password, methods=["POST"]),
+    Route("/api/auth/account", api_auth_delete_account, methods=["DELETE"]),
     Route("/api/auth/me", api_auth_me, methods=["GET"]),
     Route("/api/auth/session", api_auth_session, methods=["POST"]),
     Route("/api/auth/oauth/exchange", api_auth_oauth_exchange, methods=["POST"]),

@@ -202,6 +202,23 @@ def _fetch_or_create_profile(
     return new_profile
 
 
+_COMMON_WEAK_PASSWORDS = frozenset({
+    "password", "password123", "12345678", "123456789", "qwerty123",
+    "admin123", "welcome123", "letmein123", "changeme123", "iloveyou1",
+})
+
+
+def _validate_password_strength(password: str) -> None:
+    if not isinstance(password, str) or len(password) < 8:
+        raise AuthenticationError("Password must be at least 8 characters long.")
+    if len(password) > 256:
+        raise AuthenticationError("Password is too long.")
+    if not any(ch.isalpha() for ch in password) or not any(ch.isdigit() for ch in password):
+        raise AuthenticationError("Password must include at least one letter and one number.")
+    if password.strip().lower() in _COMMON_WEAK_PASSWORDS:
+        raise AuthenticationError("Please choose a stronger, less common password.")
+
+
 def sign_up(
     email: str,
     password: str,
@@ -213,8 +230,7 @@ def sign_up(
 ) -> dict[str, Any]:
     """Register a new Supabase Auth user (always provisioned as standard 'user' role)."""
     cleaned_email = _normalize_email(email)
-    if not password or len(password) < 8:
-        raise AuthenticationError("Password must be at least 8 characters long.")
+    _validate_password_strength(password)
 
     import re as _re
 
@@ -236,7 +252,7 @@ def sign_up(
     except Exception as exc:
         logger.warning("Signup failed for %s: %s", cleaned_email, exc.__class__.__name__)
         raise AuthenticationError(
-            "Account creation failed. Verify your email/password or check whether the email is already registered."
+            "Could not complete signup. Please check your details or sign in if you already have an account."
         ) from exc
 
     user_obj = _extract_attr(result, "user", None)
@@ -564,10 +580,7 @@ def update_user_password(
     service_client_factory: Callable[[], Any] = create_service_client,
 ) -> AuthenticatedUser:
     """Update the authenticated user's password and best-effort revoke other sessions."""
-    if not isinstance(new_password, str) or len(new_password) < 8:
-        raise AuthenticationError("Password must be at least 8 characters.")
-    if len(new_password) > 256:
-        raise AuthenticationError("Password is too long.")
+    _validate_password_strength(new_password)
 
     user = verify_session(
         access_token,
@@ -602,6 +615,40 @@ def update_user_password(
         service_client_factory=service_client_factory,
     )
     return user
+
+
+def delete_user_account(
+    access_token: str,
+    *,
+    refresh_token: str = "",
+    anon_client_factory: Callable[[], Any] = create_anon_client,
+    service_client_factory: Callable[[], Any] = create_service_client,
+) -> None:
+    """Delete the authenticated user's Supabase Auth account and log the deletion."""
+    user = verify_session(
+        access_token,
+        refresh_token=refresh_token,
+        anon_client_factory=anon_client_factory,
+        service_client_factory=service_client_factory,
+    )
+    try:
+        svc = service_client_factory()
+        svc.auth.admin.delete_user(user.user_id)
+    except SupabaseConfigError:
+        raise
+    except Exception as exc:
+        logger.warning("Account deletion failed for %s: %s", user.user_id, exc.__class__.__name__)
+        raise AuthenticationError("Could not delete account right now.") from exc
+
+    write_audit_log(
+        event_type="account_deleted",
+        email=user.email,
+        user_id=user.user_id,
+        actor_role=user.role,
+        status="info",
+        detail="User deleted their account",
+        service_client_factory=service_client_factory,
+    )
 
 
 def _check_supabase_provider_enabled(provider: str) -> bool | None:
