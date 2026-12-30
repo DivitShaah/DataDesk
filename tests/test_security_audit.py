@@ -148,7 +148,10 @@ class SecurityAuditTests(unittest.TestCase):
             access_token="tok",
             refresh_token="ref",
         )
-        with patch("services.admin_service.verify_session", return_value=regular_user):
+        with (
+            patch("web_app.verify_session", return_value=regular_user),
+            patch("services.admin_service.verify_session", return_value=regular_user),
+        ):
             resp = self.client.get("/api/admin/overview", cookies={"nl2sql_access_token": "tok"})
         self.assertEqual(resp.status_code, 403)
 
@@ -166,7 +169,10 @@ class SecurityAuditTests(unittest.TestCase):
         fake_req = MagicMock()
         fake_req.headers = {"x-forwarded-for": "1.2.3.4, 203.0.113.55"}
         fake_req.client = None
-        self.assertEqual(_get_client_ip(fake_req), "203.0.113.55")
+        self.assertEqual(_get_client_ip(fake_req), "guest")
+        fake_req.client = MagicMock(host="127.0.0.1")
+        with patch.dict(os.environ, {"TRUSTED_PROXY_IPS": "127.0.0.1"}):
+            self.assertEqual(_get_client_ip(fake_req), "203.0.113.55")
 
     def test_oversized_payload_rejected_with_413(self) -> None:
         resp = self.client.post(
@@ -227,7 +233,11 @@ class SecurityAuditTests(unittest.TestCase):
         self.assertEqual(start_resp.status_code, 200)
         self.assertIn("nl2sql_pkce_verifier", start_resp.cookies)
 
-        with patch("web_app.exchange_oauth_code", return_value=fake_user) as mock_ex:
+        with (
+            patch("web_app.exchange_oauth_code", return_value=fake_user) as mock_ex,
+            patch("web_app.complete_pending_tenant_onboarding", return_value={"status": "none"}),
+            patch("web_app.resolve_user_tenant_context", return_value=None),
+        ):
             ex_resp = self.client.post(
                 "/api/auth/oauth/exchange",
                 json={"code": "auth-code-xyz"},
@@ -245,14 +255,14 @@ class SecurityAuditTests(unittest.TestCase):
             user=SimpleNamespace(id="existing-id", identities=[]),
             session=None,
         )
-        with self.assertRaises(AuthenticationError) as ctx:
-            sign_up(
-                "already@example.com",
-                "Password123!",
-                anon_client_factory=lambda: fake_anon,
-                service_client_factory=lambda: MagicMock(),
-            )
-        self.assertIn("already exists", str(ctx.exception))
+        res = sign_up(
+            "already@example.com",
+            "Password123!",
+            anon_client_factory=lambda: fake_anon,
+            service_client_factory=lambda: MagicMock(),
+        )
+        self.assertTrue(res["requires_email_verification"])
+        self.assertIsNone(res["user"])
 
 
 if __name__ == "__main__":

@@ -137,6 +137,8 @@ class AuditFindings1To4Tests(unittest.TestCase):
         def _failing_client(exc: Exception):
             c = MagicMock()
             c.table.return_value.select.return_value.in_.return_value.in_.return_value.gte.return_value.execute.side_effect = exc
+            c.table.return_value.select.return_value.in_.return_value.in_.return_value.gte.return_value.order.return_value.range.return_value.execute.side_effect = exc
+            c.table.return_value.select.return_value.in_.return_value.in_.return_value.gte.return_value.order.return_value.execute.side_effect = exc
             c.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.side_effect = exc
             c.rpc.return_value.execute.side_effect = exc
             return c
@@ -194,7 +196,10 @@ class AuditFindings1To4Tests(unittest.TestCase):
         svc.store["solo_usage"].append({"user_id": "u-solo", "free_quota_total": 25, "free_quota_used": 23})
 
         with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_test_12345678", "PLATFORM_AI_KILL_SWITCH": "0"}, clear=False):
-            with patch("services.billing_service.create_service_client", return_value=svc):
+            with (
+                patch("services.billing_service.create_service_client", return_value=svc),
+                patch("services.ai_key_service.create_service_client", return_value=svc),
+            ):
                 # 1. Failed/timed-out solo call releases reservation and consumes 0 quota
                 with patch(
                     "services.ai_gateway.GroqAdapter.chat_completion",
@@ -308,7 +313,10 @@ class AuditFindings1To4Tests(unittest.TestCase):
             {"GROQ_API_KEY": "gsk_test_plat_1234", "BILLING_FAIL_CLOSED": "1", "PLATFORM_AI_KILL_SWITCH": "0"},
             clear=False,
         ):
-            with patch("services.billing_service.create_service_client", return_value=svc):
+            with (
+                patch("services.billing_service.create_service_client", return_value=svc),
+                patch("services.ai_key_service.create_service_client", return_value=svc),
+            ):
                 # 1. Solo timeout -> uncertain row retains reserved_minor > 0 and cost_minor == 0
                 with patch(
                     "services.ai_gateway.GroqAdapter.chat_completion",
@@ -390,7 +398,10 @@ class AuditFindings1To4Tests(unittest.TestCase):
             {"GROQ_API_KEY": "gsk_test_plat_1234", "BILLING_FAIL_CLOSED": "1", "PLATFORM_AI_KILL_SWITCH": "0"},
             clear=False,
         ):
-            with patch("services.billing_service.create_service_client", return_value=svc):
+            with (
+                patch("services.billing_service.create_service_client", return_value=svc),
+                patch("services.ai_key_service.create_service_client", return_value=svc),
+            ):
                 with patch(
                     "services.ai_gateway.GroqAdapter.chat_completion",
                     side_effect=ProviderCallError("timeout", "The AI provider request timed out."),
@@ -530,6 +541,8 @@ class AuditFindings1To4Tests(unittest.TestCase):
         err_42p01 = RuntimeError("relation public.usage_events does not exist 42P01")
         err_svc = MagicMock()
         err_svc.table.return_value.select.return_value.in_.return_value.in_.return_value.gte.return_value.execute.side_effect = err_42p01
+        err_svc.table.return_value.select.return_value.in_.return_value.in_.return_value.gte.return_value.order.return_value.range.return_value.execute.side_effect = err_42p01
+        err_svc.table.return_value.select.return_value.in_.return_value.in_.return_value.gte.return_value.order.return_value.execute.side_effect = err_42p01
         err_svc.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.side_effect = err_42p01
         err_svc.rpc.return_value.execute.side_effect = err_42p01
 

@@ -227,7 +227,7 @@ class WebAppTests(unittest.TestCase):
         bad = _run(web_app.api_auth_oauth_start(req_bad))
         self.assertEqual(bad.status_code, 400)
 
-        with patch("web_app.get_oauth_url", return_value="https://example.supabase.co/auth/v1/authorize?provider=google"):
+        with patch("web_app.get_oauth_flow", return_value=("https://example.supabase.co/auth/v1/authorize?provider=google", "ver-1")):
             req_ok = _make_request("GET", "/api/auth/oauth/google")
             req_ok.path_params["provider"] = "google"
             ok = _run(web_app.api_auth_oauth_start(req_ok))
@@ -1878,13 +1878,10 @@ class WebAppTests(unittest.TestCase):
         )
 
         # GET /reset-password serves 404 when reset_password.html is absent, 200 when present.
-        res_missing = _run(web_app.page_reset_password(_make_request("GET", "/reset-password")))
+        with patch("pathlib.Path.is_file", return_value=False):
+            res_missing = _run(web_app.page_reset_password(_make_request("GET", "/reset-password")))
         self.assertEqual(res_missing.status_code, 404)
-        with (
-            patch("pathlib.Path.is_file", return_value=True),
-            patch("web_app._render_html_page", return_value=web_app.HTMLResponse("<h1>Reset</h1>", status_code=200)),
-        ):
-            res_page = _run(web_app.page_reset_password(_make_request("GET", "/reset-password")))
+        res_page = _run(web_app.page_reset_password(_make_request("GET", "/reset-password")))
         self.assertEqual(res_page.status_code, 200)
 
         # POST /api/auth/reset-password/confirm
