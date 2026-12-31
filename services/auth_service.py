@@ -827,13 +827,14 @@ def delete_user_account(
         raise AuthenticationError("Could not delete your account right now.") from exc
 
     evict_user_sessions(user.user_id)
+    # auth.users row is already deleted, so omit FK user_id and record deleted_user_id in detail.
     write_audit_log(
         event_type="account_deleted",
         email=user.email,
-        user_id=user.user_id,
+        user_id=None,
         actor_role=user.role,
         status="success",
-        detail="User permanently deleted account",
+        detail=f"User permanently deleted account (deleted_user_id={user.user_id})",
         service_client_factory=service_client_factory,
     )
 

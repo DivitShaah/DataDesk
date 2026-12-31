@@ -602,6 +602,70 @@ class AuthServiceTests(unittest.TestCase):
         self.assertEqual(deleted_ids, ["uid-1"])
         self.assertEqual(self.svc.tables["auth_audit_logs"][-1]["event_type"], "account_deleted")
 
+    def test_h6_delete_user_account_audit_log_omits_fk_user_id_and_skips_on_failure(self):
+        auth_users = {"uid-1"}
+        fk_errors: list[str] = []
+
+        class _FkEnforcingTableQuery(_FakeTableQuery):
+            def execute(self):
+                if self._op == "insert" and self._table_name == "auth_audit_logs":
+                    uid = self._payload.get("user_id")
+                    if uid is not None and uid not in auth_users:
+                        fk_errors.append(str(uid))
+                        raise RuntimeError("violates foreign key constraint auth_audit_logs_user_id_fkey")
+                return super().execute()
+
+        class _FkServiceClient(_FakeServiceClient):
+            def table(self, name: str):
+                return _FkEnforcingTableQuery(self.tables.setdefault(name, []), name)
+
+        fk_svc = _FkServiceClient()
+        user = AuthenticatedUser(
+            user_id="uid-1",
+            email="delete-me@example.com",
+            full_name="Delete Me",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-del",
+            refresh_token="ref-del",
+        )
+
+        # 1. If delete_user fails, no account_deleted audit log is written.
+        def _fail_delete(_uid: str):
+            raise RuntimeError("supabase admin error")
+
+        fk_svc.auth = SimpleNamespace(admin=SimpleNamespace(delete_user=_fail_delete))
+        with self.assertRaisesRegex(AuthenticationError, "Could not delete your account"):
+            delete_user_account(
+                user,
+                "DELETE",
+                current_password="pw",
+                anon_client_factory=lambda: self.anon,
+                service_client_factory=lambda: fk_svc,
+            )
+        self.assertEqual(fk_svc.tables["auth_audit_logs"], [])
+        self.assertIn("uid-1", auth_users)
+
+        # 2. On success, row is removed from auth_users before audit insert; user_id=None avoids FK error.
+        fk_svc.auth = SimpleNamespace(admin=SimpleNamespace(delete_user=lambda uid: auth_users.discard(uid)))
+        delete_user_account(
+            user,
+            "DELETE",
+            current_password="pw",
+            anon_client_factory=lambda: self.anon,
+            service_client_factory=lambda: fk_svc,
+        )
+        self.assertNotIn("uid-1", auth_users)
+        self.assertEqual(fk_errors, [])
+        self.assertEqual(len(fk_svc.tables["auth_audit_logs"]), 1)
+        audit_row = fk_svc.tables["auth_audit_logs"][0]
+        self.assertEqual(audit_row["event_type"], "account_deleted")
+        self.assertIsNone(audit_row["user_id"])
+        self.assertEqual(audit_row["email"], "delete-me@example.com")
+        self.assertEqual(audit_row["status"], "success")
+        self.assertIn("deleted_user_id=uid-1", audit_row["detail"])
+
     def test_h7_concurrent_admin_demote_and_deactivate_never_leaves_zero_admins(self):
         lock = threading.Lock()
         roles = {
