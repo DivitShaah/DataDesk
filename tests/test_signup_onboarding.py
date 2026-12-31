@@ -33,7 +33,7 @@ def _make_request(
     headers: dict[str, str] | None = None,
 ) -> Request:
     raw_body = json.dumps(json_body).encode("utf-8") if json_body is not None else b""
-    hdrs: list[tuple[bytes, bytes]] = [(b"host", b"testserver")]
+    hdrs: list[tuple[bytes, bytes]] = [(b"host", b"127.0.0.1:8000")]
     if json_body is not None:
         hdrs.append((b"content-type", b"application/json"))
     for k, v in (headers or {}).items():

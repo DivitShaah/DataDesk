@@ -229,7 +229,7 @@ class SecurityAuditTests(unittest.TestCase):
             refresh_token="ref-g",
         )
         with patch("web_app.get_oauth_flow", return_value=("https://accounts.google.com/o/oauth2", "verifier-123")):
-            start_resp = self.client.get("/api/auth/oauth/google")
+            start_resp = self.client.get("/api/auth/oauth/google", headers={"Host": "127.0.0.1:8000"})
         self.assertEqual(start_resp.status_code, 200)
         self.assertIn("nl2sql_pkce_verifier", start_resp.cookies)
 
