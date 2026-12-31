@@ -846,9 +846,22 @@ async def api_demo_query(request: Request) -> JSONResponse:
     return await _run_in_pool(_worker)
 
 
+_LOCAL_DEV_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
 def _public_base_url(request: Request) -> str:
-    configured = (get_setting("APP_BASE_URL") or "").strip().rstrip("/")
-    return configured or str(request.base_url).rstrip("/")
+    configured = _configured_app_base_url()
+    if configured:
+        return configured
+    # Without APP_BASE_URL, only allow loopback dev hosts so spoofed Host headers cannot poison auth links.
+    parsed = urlparse(str(request.base_url))
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").strip().lower()
+    if scheme in ("http", "https") and host in _LOCAL_DEV_HOSTS and not parsed.username and not parsed.password:
+        port_part = f":{parsed.port}" if parsed.port else ""
+        formatted_host = f"[{host}]" if ":" in host else host
+        return f"{scheme}://{formatted_host}{port_part}"
+    raise ValueError("APP_BASE_URL must be configured for non-local requests.")
 
 
 async def api_auth_signup(request: Request) -> JSONResponse:
@@ -869,7 +882,10 @@ async def api_auth_signup(request: Request) -> JSONResponse:
     company_name = str(body.get("company_name") or "").strip()
     company_slug = str(body.get("company_slug") or "").strip()
     invite_code = str(body.get("invite_code") or "").strip()
-    redirect_url = _public_base_url(request) + "/login"
+    try:
+        redirect_url = _public_base_url(request) + "/login"
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
     def _worker():
         try:
@@ -1020,7 +1036,10 @@ async def api_auth_reset(request: Request) -> JSONResponse:
         return err
     if str(body.get("website") or "").strip():
         return JSONResponse({"error": "Invalid form submission."}, status_code=400)
-    reset_redirect = _public_base_url(request) + "/login"
+    try:
+        reset_redirect = _public_base_url(request) + "/login"
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
     def _worker():
         try:
@@ -1194,7 +1213,10 @@ async def api_auth_oauth_start(request: Request) -> JSONResponse:
     if limited is not None:
         return limited
     provider = request.path_params["provider"]
-    redirect_to = _public_base_url(request) + "/login"
+    try:
+        redirect_to = _public_base_url(request) + "/login"
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
     def _worker():
         try:
@@ -1692,7 +1714,7 @@ def _outcome_gave_answer(ser: dict[str, Any]) -> bool:
     st = ser.get("status")
     if st in ("ok", "empty"):
         return True
-    if st == "multi":
+    if st == "partial":
         return any((r.get("status") in ("ok", "empty")) for r in (ser.get("results") or []))
     return False
 

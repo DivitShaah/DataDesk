@@ -222,13 +222,13 @@ class WebAppTests(unittest.TestCase):
         self.assertTrue(res.body.startswith(b"PK"))
 
     def test_oauth_provider_validation_and_session_cookie_persistence(self):
-        req_bad = _make_request("GET", "/api/auth/oauth/github")
+        req_bad = _make_request("GET", "/api/auth/oauth/github", headers={"host": "127.0.0.1:8000"})
         req_bad.path_params["provider"] = "github"
         bad = _run(web_app.api_auth_oauth_start(req_bad))
         self.assertEqual(bad.status_code, 400)
 
         with patch("web_app.get_oauth_flow", return_value=("https://example.supabase.co/auth/v1/authorize?provider=google", "ver-1")):
-            req_ok = _make_request("GET", "/api/auth/oauth/google")
+            req_ok = _make_request("GET", "/api/auth/oauth/google", headers={"host": "127.0.0.1:8000"})
             req_ok.path_params["provider"] = "google"
             ok = _run(web_app.api_auth_oauth_start(req_ok))
             self.assertEqual(ok.status_code, 200)
@@ -340,7 +340,12 @@ class WebAppTests(unittest.TestCase):
         with patch("web_app.request_password_reset") as mock_reset:
             res = _run(
                 web_app.api_auth_reset(
-                    _make_request("POST", "/api/auth/reset-password", json_body={"email": "nobody@example.com"})
+                    _make_request(
+                        "POST",
+                        "/api/auth/reset-password",
+                        json_body={"email": "nobody@example.com"},
+                        headers={"host": "127.0.0.1:8000"},
+                    )
                 )
             )
             self.assertEqual(res.status_code, 200)
@@ -842,6 +847,7 @@ class WebAppTests(unittest.TestCase):
                     _make_request(
                         "POST",
                         "/api/auth/signup",
+                        headers={"host": "127.0.0.1:8000"},
                         json_body={
                             "email": "new@example.com",
                             "password": "StrongPassword123!",
@@ -873,6 +879,7 @@ class WebAppTests(unittest.TestCase):
                     _make_request(
                         "POST",
                         "/api/auth/signup",
+                        headers={"host": "127.0.0.1:8000"},
                         json_body={
                             "email": "new@example.com",
                             "password": "StrongPassword123!",
@@ -2544,11 +2551,96 @@ class WebAppTests(unittest.TestCase):
                 return_value=("https://example.supabase.co/auth/v1/authorize?provider=google", ""),
             ),
         ):
-            req = _make_request("GET", "/api/auth/oauth/google", path_params={"provider": "google"})
+            req = _make_request(
+                "GET",
+                "/api/auth/oauth/google",
+                path_params={"provider": "google"},
+                headers={"host": "127.0.0.1:8000"},
+            )
             res = _run(web_app.api_auth_oauth_start(req))
         self.assertEqual(res.status_code, 200)
         set_cookies = [v.decode("latin-1") for k, v in res.raw_headers if k == b"set-cookie"]
         self.assertTrue(any(c.startswith("nl2sql_pkce_verifier=") and "max-age=0" in c.lower() for c in set_cookies))
+
+    def test_high5_public_base_url_rejects_untrusted_host_and_uses_app_base_url(self):
+        # Configured APP_BASE_URL always wins over spoofed Host headers.
+        with patch("web_app.get_setting", return_value="https://app.datadesk.example/"):
+            req = _make_request("GET", "/api/auth/oauth/google", headers={"host": "evil.attacker.test"})
+            self.assertEqual(web_app._public_base_url(req), "https://app.datadesk.example")
+
+        # When APP_BASE_URL is unset, loopback dev hosts are allowed.
+        with patch("web_app.get_setting", return_value=""):
+            for host in ("localhost:8000", "127.0.0.1:8000", "[::1]:8000"):
+                with self.subTest(host=host):
+                    req = _make_request("GET", "/", headers={"host": host})
+                    self.assertEqual(web_app._public_base_url(req), f"http://{host}")
+
+            # Non-local / spoofed hosts are rejected directly and at auth endpoints.
+            for bad_host in ("evil.attacker.test", "localhost.evil.test", "testserver", ""):
+                with self.subTest(bad_host=bad_host):
+                    hdrs = {"host": bad_host} if bad_host else {}
+                    req = _make_request("GET", "/", headers=hdrs)
+                    with self.assertRaises(ValueError):
+                        web_app._public_base_url(req)
+
+            spoofed_reset = _make_request(
+                "POST",
+                "/api/auth/reset-password",
+                json_body={"email": "user@example.com"},
+                headers={"host": "evil.attacker.test"},
+            )
+            with patch("web_app._rate_limit_response", return_value=None), patch("web_app.request_password_reset") as mock_reset:
+                res_reset = _run(web_app.api_auth_reset(spoofed_reset))
+            self.assertEqual(res_reset.status_code, 400)
+            mock_reset.assert_not_called()
+
+            spoofed_signup = _make_request(
+                "POST",
+                "/api/auth/signup",
+                json_body={
+                    "email": "user@example.com",
+                    "password": "StrongPassword123!",
+                    "accepted_terms": True,
+                },
+                headers={"host": "evil.attacker.test"},
+            )
+            with patch("web_app._rate_limit_response", return_value=None), patch("web_app.sign_up") as mock_signup:
+                res_signup = _run(web_app.api_auth_signup(spoofed_signup))
+            self.assertEqual(res_signup.status_code, 400)
+            mock_signup.assert_not_called()
+
+            spoofed_oauth = _make_request(
+                "GET",
+                "/api/auth/oauth/google",
+                path_params={"provider": "google"},
+                headers={"host": "evil.attacker.test"},
+            )
+            with patch("web_app._rate_limit_response", return_value=None), patch("web_app.get_oauth_flow") as mock_oauth:
+                res_oauth = _run(web_app.api_auth_oauth_start(spoofed_oauth))
+            self.assertEqual(res_oauth.status_code, 400)
+            mock_oauth.assert_not_called()
+
+    def test_high7_outcome_gave_answer_handles_partial_status(self):
+        self.assertTrue(web_app._outcome_gave_answer({"status": "ok"}))
+        self.assertTrue(web_app._outcome_gave_answer({"status": "empty"}))
+        self.assertTrue(
+            web_app._outcome_gave_answer(
+                {"status": "partial", "results": [{"status": "blocked"}, {"status": "ok"}]}
+            )
+        )
+        self.assertTrue(
+            web_app._outcome_gave_answer(
+                {"status": "partial", "results": [{"status": "api_error"}, {"status": "empty"}]}
+            )
+        )
+        self.assertFalse(
+            web_app._outcome_gave_answer(
+                {"status": "partial", "results": [{"status": "blocked"}, {"status": "api_error"}]}
+            )
+        )
+        self.assertFalse(web_app._outcome_gave_answer({"status": "partial", "results": []}))
+        self.assertFalse(web_app._outcome_gave_answer({"status": "multi", "results": [{"status": "ok"}]}))
+        self.assertFalse(web_app._outcome_gave_answer({"status": "clarify"}))
 
 
 if __name__ == "__main__":
