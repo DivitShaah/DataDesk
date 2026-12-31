@@ -1729,6 +1729,92 @@ class Milestone2BillingTests(unittest.TestCase):
         )
         self.assertIsNone(cleared["monthly_spend_limit_minor"])
 
+    def test_med22_allow_platform_fallback_requires_strict_bool(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-bool",
+                "billing_mode": "free_trial",
+                "free_quota_total": 50,
+                "free_quota_used": 0,
+                "credits_balance_minor": 0,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        for bad_val in ("false", "true", "0", "1", 0, 1, [], {}):
+            with self.subTest(bad_val=bad_val):
+                with self.assertRaises(BillingValidationError):
+                    update_tenant_billing_settings(
+                        "t-bool",
+                        user_id="u-adm",
+                        is_admin=True,
+                        allow_platform_fallback=bad_val,
+                        service_client_factory=lambda: svc,
+                    )
+        enabled = update_tenant_billing_settings(
+            "t-bool",
+            user_id="u-adm",
+            is_admin=True,
+            allow_platform_fallback=True,
+            service_client_factory=lambda: svc,
+        )
+        self.assertIs(enabled["allow_platform_fallback"], True)
+        disabled = update_tenant_billing_settings(
+            "t-bool",
+            user_id="u-adm",
+            is_admin=True,
+            allow_platform_fallback=False,
+            service_client_factory=lambda: svc,
+        )
+        self.assertIs(disabled["allow_platform_fallback"], False)
+
+    def test_med22_solo_free_quota_zero_is_preserved(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["solo_usage"].append(
+            {"user_id": "u-zero", "free_quota_total": 0, "free_quota_used": 0}
+        )
+        summary = get_tenant_billing_summary(
+            None,
+            user_id="u-zero",
+            service_client_factory=lambda: svc,
+        )
+        self.assertEqual(summary["free_quota_total"], 0)
+        self.assertEqual(summary["free_quota_remaining"], 0)
+
+    def test_med22_can_manage_billing_preserves_is_admin_false(self):
+        svc = _FakeBillingServiceClient()
+        svc.store["tenant_billing"].append(
+            {
+                "tenant_id": "t-mgr",
+                "billing_mode": "free_trial",
+                "free_quota_total": 50,
+                "free_quota_used": 2,
+                "credits_balance_minor": 100,
+                "monthly_spend_limit_minor": None,
+                "allow_platform_fallback": False,
+            }
+        )
+        summary = get_tenant_billing_summary(
+            "t-mgr",
+            is_admin=False,
+            can_manage_billing=True,
+            service_client_factory=lambda: svc,
+        )
+        self.assertIs(summary["is_admin"], False)
+        self.assertEqual(summary["credits_balance_minor"], 100)
+
+        updated = update_tenant_billing_settings(
+            "t-mgr",
+            user_id="u-mgr",
+            is_admin=False,
+            can_manage_billing=True,
+            allow_platform_fallback=True,
+            service_client_factory=lambda: svc,
+        )
+        self.assertIs(updated["is_admin"], False)
+        self.assertIs(updated["allow_platform_fallback"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

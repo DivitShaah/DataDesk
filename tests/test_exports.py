@@ -191,6 +191,23 @@ class ExportAndChartTests(unittest.TestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
         self.assertGreater(len(pdf_bytes), 500)
 
+    def test_med21_pdf_cell_text_caps_newlines_and_prevents_table_crash(self):
+        from services.export_service import _PDF_MAX_CELL_LINES, _pdf_cell_text
+
+        for payload in ("\n" * 60, "\r\n" * 60, "\r" * 60, "\n".join(f"L{i}" for i in range(80))):
+            out = _pdf_cell_text(payload, max_len=200)
+            self.assertLessEqual(out.count("\n") + 1, _PDF_MAX_CELL_LINES)
+            self.assertTrue(out.endswith("..."))
+            self.assertLessEqual(len(out), 200)
+
+        pdf_bytes = dataframe_to_pdf_bytes(
+            ["notes", "alt"],
+            [{"notes": "\n" * 100, "alt": "line\n" * 60}],
+            sql_text="SELECT notes, alt FROM logs",
+        )
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        self.assertGreater(len(pdf_bytes), 500)
+
 
 if __name__ == "__main__":
     unittest.main()

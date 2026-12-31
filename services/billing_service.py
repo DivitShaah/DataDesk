@@ -938,7 +938,8 @@ def get_tenant_billing_summary(
     """Return billing status: full summary for Company Admin, read-only quota line for others."""
     if not tenant_id:
         limits = get_platform_limits(service_client_factory=service_client_factory)
-        default_solo = int(limits.get("solo_free_quota_total") or 25)
+        raw_default_solo = limits.get("solo_free_quota_total")
+        default_solo = int(raw_default_solo) if raw_default_solo is not None else 25
         used = 0
         has_solo_key = False
         solo_provider = "groq"
@@ -948,7 +949,8 @@ def get_tenant_billing_summary(
                 svc = (service_client_factory or create_service_client)()
                 r = svc.table("solo_usage").select("free_quota_total,free_quota_used").eq("user_id", user_id).limit(1).execute()
                 if r.data:
-                    default_solo = int(r.data[0].get("free_quota_total") or default_solo)
+                    raw_solo_total = r.data[0].get("free_quota_total")
+                    default_solo = int(raw_solo_total) if raw_solo_total is not None else default_solo
                     used = int(r.data[0].get("free_quota_used") or 0)
             except Exception as exc:
                 if fail_closed and not _is_missing_billing_schema_error(exc):
@@ -1057,7 +1059,7 @@ def get_tenant_billing_summary(
 
     return {
         "scope": "tenant",
-        "is_admin": True,
+        "is_admin": bool(is_admin),
         "billing_mode": str(billing.get("billing_mode") or "free_trial"),
         "has_active_key": has_key,
         "provider": active_provider if has_key else "groq",
@@ -1129,7 +1131,9 @@ def update_tenant_billing_settings(
             patch_data["monthly_spend_limit_minor"] = monthly_spend_limit_minor
 
     if allow_platform_fallback is not None:
-        patch_data["allow_platform_fallback"] = bool(allow_platform_fallback)
+        if not isinstance(allow_platform_fallback, bool):
+            raise BillingValidationError("allow_platform_fallback must be a boolean.")
+        patch_data["allow_platform_fallback"] = allow_platform_fallback
 
     if patch_data:
         svc = (service_client_factory or create_service_client)()
@@ -1160,7 +1164,8 @@ def update_tenant_billing_settings(
 
     return get_tenant_billing_summary(
         tenant_id,
-        is_admin=True,
+        is_admin=bool(is_admin),
+        can_manage_billing=bool(can_manage_billing),
         service_client_factory=service_client_factory,
     )
 

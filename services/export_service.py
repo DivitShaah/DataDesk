@@ -142,11 +142,24 @@ def _pdf_safe(value: Any) -> str:
     return text.translate(_PDF_UNICODE_MAP).encode("latin-1", "replace").decode("latin-1")
 
 
-def _pdf_cell_text(value: Any, max_len: int) -> str:
-    """Format and truncate a cell string so wide tables stay within one PDF page height."""
-    text = _pdf_safe(value)
+_PDF_MAX_CELL_LINES = 8
+
+
+def _pdf_cell_text(value: Any, max_len: int, max_lines: int = _PDF_MAX_CELL_LINES) -> str:
+    """Format and truncate a cell string so tall/wide cells stay within one PDF page height."""
+    text = _pdf_safe(value).replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    truncated = False
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        truncated = True
+    text = "\n".join(lines)
     if len(text) > max_len:
         return text[: max(1, max_len - 3)] + "..."
+    if truncated:
+        if len(text) + 3 > max_len:
+            return text[: max(1, max_len - 3)] + "..."
+        return text + "..."
     return text
 
 

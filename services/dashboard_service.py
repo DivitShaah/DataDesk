@@ -4,6 +4,11 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from sqlglot import ErrorLevel, exp, parse, tokenize
+from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokens import TokenType
+
+from services.sql_validation import MAX_SQL_LENGTH, _FORBIDDEN_EXPRESSIONS
 from services.supabase_client import create_service_client
 
 VALID_SOURCE_TYPES = frozenset({"connection", "dataset"})
@@ -12,6 +17,50 @@ VALID_VIZ_TYPES = frozenset({"kpi", "line", "bar", "table"})
 
 class DashboardServiceError(ValueError):
     """Safe user-facing error for dashboard operations."""
+
+
+def _validate_read_only_widget_sql(sql: str) -> str:
+    """Reject non-SELECT, multi-statement, or forbidden SQL before pinning a widget."""
+    clean_sql = str(sql or "").strip()
+    if not clean_sql:
+        raise DashboardServiceError("Widget SQL query is required.")
+    if len(clean_sql) > MAX_SQL_LENGTH:
+        raise DashboardServiceError("The SQL query exceeds the allowed length.")
+    try:
+        tokens = tokenize(clean_sql, read="postgres")
+        first_idx = 0
+        while first_idx < len(tokens) and tokens[first_idx].token_type is TokenType.L_PAREN:
+            first_idx += 1
+        if first_idx >= len(tokens) or tokens[first_idx].token_type not in (TokenType.SELECT, TokenType.WITH):
+            raise DashboardServiceError("Only read-only SELECT queries are allowed.")
+        if any(
+            comment.startswith(("!", "M!"))
+            for token in tokens
+            for comment in (token.comments or ())
+        ):
+            raise DashboardServiceError("Executable SQL comments are not allowed.")
+        if sum(token.token_type is TokenType.SEMICOLON for token in tokens) > 1:
+            raise DashboardServiceError("Exactly one SQL statement is allowed.")
+        statements = parse(clean_sql, read="postgres", error_level=ErrorLevel.RAISE)
+    except (ParseError, TokenError) as exc:
+        raise DashboardServiceError("The SQL query is not valid SQL syntax.") from exc
+
+    statements = [
+        statement
+        for statement in statements
+        if statement is not None and not isinstance(statement, exp.Semicolon)
+    ]
+    if len(statements) != 1:
+        raise DashboardServiceError("Exactly one SQL statement is allowed.")
+    query = statements[0]
+    root = query
+    while isinstance(root, exp.Subquery) and root.this is not None:
+        root = root.this
+    if not isinstance(root, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
+        raise DashboardServiceError("Only read-only SELECT queries are allowed.")
+    if any(isinstance(node, _FORBIDDEN_EXPRESSIONS) for node in query.walk()):
+        raise DashboardServiceError("The query contains a prohibited SQL operation.")
+    return clean_sql
 
 
 def _validate_uuid(value: str, label: str) -> str:
@@ -113,9 +162,7 @@ def add_dashboard_widget(
         raise DashboardServiceError("Invalid widget source type.")
     if not str(source_id or "").strip():
         raise DashboardServiceError("Widget source_id is required.")
-    clean_sql = str(saved_sql or "").strip()
-    if not clean_sql:
-        raise DashboardServiceError("Widget SQL query is required.")
+    clean_sql = _validate_read_only_widget_sql(saved_sql)
     clean_viz = str(viz_type or "table").strip().lower()
     if clean_viz not in VALID_VIZ_TYPES:
         raise DashboardServiceError("Invalid visualization type.")
