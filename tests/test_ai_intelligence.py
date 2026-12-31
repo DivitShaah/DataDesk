@@ -12,6 +12,7 @@ from services.ai_intelligence import (
     compute_aggregate_summary_stats,
     detect_language,
     is_retryable_sql_error,
+    split_multi_questions_heuristic,
     summarize_aggregates,
 )
 from services.demo_db import (
@@ -334,6 +335,107 @@ class AIIntelligenceTests(unittest.TestCase):
         self.assertEqual(stats["categorical_distinct_counts"]["meta"], 2)
         self.assertEqual(stats["categorical_distinct_counts"]["tags"], 2)
         self.assertEqual(stats["categorical_distinct_counts"]["mixed_keys"], 2)
+
+    def test_aggregate_summary_filters_non_finite_and_complex_values(self):
+        import json
+        from decimal import Decimal
+
+        df = pd.DataFrame(
+            {
+                "mixed_finite": [1.0, float("inf"), float("-inf"), float("nan"), 3.0],
+                "all_non_finite": [float("inf"), float("-inf"), float("nan"), float("inf"), float("nan")],
+                "overflow_sum": [1e308, 1e308, 0.0, 0.0, 0.0],
+                "dec_inf": [Decimal("10.0"), Decimal("Infinity"), Decimal("NaN"), Decimal("20.0"), Decimal("-Infinity")],
+                "cplx": [1 + 2j, 3 + 4j, 1 + 2j, 5 + 0j, 3 + 4j],
+            }
+        )
+        stats = compute_aggregate_summary_stats(df)
+        num = stats["numeric_aggregates"]
+        self.assertEqual(num["mixed_finite"], {"min": 1.0, "max": 3.0, "avg": 2.0, "sum": 4.0})
+        self.assertNotIn("all_non_finite", num)
+        self.assertNotIn("overflow_sum", num)
+        self.assertEqual(num["dec_inf"], {"min": 10.0, "max": 20.0, "avg": 15.0, "sum": 30.0})
+        self.assertNotIn("cplx", num)
+        self.assertEqual(stats["categorical_distinct_counts"]["cplx"], 3)
+        # Must serialize cleanly as strict JSON (no Infinity/NaN).
+        json.dumps(stats, allow_nan=False)
+
+    def test_split_multi_questions_heuristic_no_over_splitting(self):
+        # Single questions that previously over-split must stay intact.
+        single_prompts = [
+            "Show employees who also manage teams",
+            "Find users who are also admins",
+            "Show total and average salary",
+            "Show employees with highest salary and average bonus",
+            "Show orders and count",
+            "sales aur marketing ke employees dikhao",
+            "Mumbai ani Pune che customers dakhva",
+            "Show employees where name = 'a;b'",
+            'Find orders with note "foo; bar"',
+            "What's the average salary?",
+        ]
+        for prompt in single_prompts:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(split_multi_questions_heuristic(prompt), [prompt])
+
+        # Genuine multi-question prompts must still split.
+        self.assertEqual(
+            split_multi_questions_heuristic(
+                "Show the top 5 employees with the highest salary and average salary in each department"
+            ),
+            [
+                "Show the top 5 employees with the highest salary",
+                "average salary in each department",
+            ],
+        )
+        self.assertEqual(
+            split_multi_questions_heuristic("List departments; count employees"),
+            ["List departments", "count employees"],
+        )
+        self.assertEqual(
+            split_multi_questions_heuristic("How many employees? What is the average salary?"),
+            ["How many employees?", "What is the average salary?"],
+        )
+        self.assertEqual(
+            split_multi_questions_heuristic("Show employees and also show departments"),
+            ["Show employees", "show departments"],
+        )
+        self.assertEqual(
+            split_multi_questions_heuristic("Show employees, also count departments"),
+            ["Show employees", "count departments"],
+        )
+        self.assertEqual(
+            split_multi_questions_heuristic("Top 5 employees dikhao aur kitne departments hain"),
+            ["Top 5 employees dikhao", "kitne departments hain"],
+        )
+        self.assertEqual(
+            split_multi_questions_heuristic("Department wise count dakhva ani top 5 employees dakhva"),
+            ["Department wise count dakhva", "top 5 employees dakhva"],
+        )
+        self.assertEqual(
+            split_multi_questions_heuristic("Show orders where note = 'a;b' and list customers"),
+            ["Show orders where note = 'a;b'", "list customers"],
+        )
+
+    def test_detect_language_single_marker_hinglish_marathi_and_english_me(self):
+        # Single-marker Hinglish
+        for token in ("hai", "mein", "aur", "zyada", "jyada", "kisme", "koni", "ahe", "aahe", "pagar", "karmachari"):
+            with self.subTest(token=token):
+                self.assertEqual(detect_language(f"employees {token}"), "hinglish")
+        # Multi-marker with weaker tokens
+        self.assertEqual(detect_language("kam ki salary"), "hinglish")
+        self.assertEqual(detect_language("sabse kam salary"), "hinglish")
+        # Marathi informal imperative दाखव
+        self.assertEqual(detect_language("सर्व कर्मचारी दाखव"), "mr")
+        # English "me" + "kam"/"ki" must NOT false-positive as Hinglish
+        for prompt in (
+            "show me kam",
+            "show me ki",
+            "Show me Kam's salary",
+            "Tell me Ki's department",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(detect_language(prompt), "en")
 
 
 if __name__ == "__main__":

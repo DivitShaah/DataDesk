@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable
 from decimal import Decimal
@@ -28,11 +29,13 @@ _MARATHI_MARKERS = (
     "कोण",
     "कोणत्या",
     "दाखवा",
+    "दाखव",
     "सांगा",
     "पगार",
     "यादी",
 )
-_HINGLISH_MARKERS = frozenset(
+# Unambiguous single-token Romanized Hindi/Marathi markers.
+_STRONG_HINGLISH_MARKERS = frozenset(
     {
         "kitne",
         "kitna",
@@ -46,14 +49,9 @@ _HINGLISH_MARKERS = frozenset(
         "sabse",
         "zyada",
         "jyada",
-        "kam",
-        "ke",
-        "ki",
-        "ka",
         "mein",
-        "me",
         "aur",
-        "kya",
+        "hai",
         "dakhva",
         "sanga",
         "koni",
@@ -61,6 +59,15 @@ _HINGLISH_MARKERS = frozenset(
         "aahe",
         "pagar",
         "karmachari",
+    }
+)
+# Exclude English "me" so phrases like "show me kam" or "show me ki" stay English.
+_HINGLISH_MARKERS = _STRONG_HINGLISH_MARKERS | frozenset(
+    {
+        "kam",
+        "ke",
+        "ki",
+        "ka",
     }
 )
 
@@ -110,22 +117,9 @@ def detect_language(question: str) -> str:
         return "hi"
 
     words = set(re.findall(r"[a-z]+", text.lower()))
-    if len(words & _HINGLISH_MARKERS) >= 2:
+    if words & _STRONG_HINGLISH_MARKERS or "kya" in words:
         return "hinglish"
-    if words & {
-        "dikhao",
-        "dikha",
-        "batao",
-        "bata",
-        "kitne",
-        "kitna",
-        "kitni",
-        "kaun",
-        "kya",
-        "sabse",
-        "dakhva",
-        "sanga",
-    }:
+    if len(words & _HINGLISH_MARKERS) >= 2:
         return "hinglish"
 
     return "en"
@@ -141,21 +135,109 @@ def language_display_name(code: str) -> str:
     }.get(code, "English")
 
 
+def _mask_quoted_segments(text: str) -> str:
+    """Replace characters inside single/double quotes with 'x' preserving length."""
+    chars = list(text)
+    quote: str | None = None
+    i = 0
+    n = len(chars)
+    while i < n:
+        ch = chars[i]
+        if quote is None:
+            if ch == '"':
+                quote = ch
+            elif ch == "'" and not (i > 0 and chars[i - 1].isalnum()):
+                # Ignore intra-word apostrophes like "what's" or "employee's".
+                quote = ch
+        else:
+            if ch == "\\" and i + 1 < n:
+                chars[i] = "x"
+                chars[i + 1] = "x"
+                i += 2
+                continue
+            if ch == quote:
+                if i + 1 < n and chars[i + 1] == quote:
+                    chars[i] = "x"
+                    chars[i + 1] = "x"
+                    i += 2
+                    continue
+                quote = None
+            else:
+                chars[i] = "x"
+        i += 1
+    return "".join(chars)
+
+
+_HARD_SPLIT_RE = re.compile(r"(?<=\?)\s+|\n+|\s*;\s*")
+_VERB_STARTER_RE = re.compile(
+    r"^(?:show|list|find|get|count|calculate|tell|dikhao|dikha|batao|bata|dakhva|sanga)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_STARTER_RE = re.compile(
+    r"^(?:average|avg|how many|which|top|who|what|where|when|total|sum|"
+    r"kitne|kitna|kitni|kaun|kisme|kya|sabse|koni|kiti|kontya)\b",
+    re.IGNORECASE,
+)
+_CONJ_SPLIT_RE = re.compile(
+    r"\s+\band\s+also\b\s+|,\s*\balso\b\s+|\s+\b(?:and|aur|ani)\b\s+",
+    re.IGNORECASE,
+)
+
+
+def _should_split_conjunction(left: str, right: str, delim: str) -> bool:
+    """Only split conjunctions when both sides look like separate query clauses."""
+    left_words = re.findall(r"\w+", left)
+    right_words = re.findall(r"\w+", right)
+    if len(left_words) < 2 or len(right_words) < 2:
+        return False
+    delim_norm = delim.strip().lower()
+    if delim_norm in {"and also", ", also"}:
+        return True
+    if _VERB_STARTER_RE.match(right):
+        return True
+    if delim_norm in {"aur", "ani"}:
+        return bool(_CLAUSE_STARTER_RE.match(right))
+    return (
+        len(left_words) >= 3
+        and len(right_words) >= 3
+        and bool(_CLAUSE_STARTER_RE.match(right))
+    )
+
+
 def split_multi_questions_heuristic(question: str) -> list[str]:
     """Split obvious multi-question prompts for offline/demo fallback mode."""
     cleaned = (question or "").strip()
     if not cleaned:
         return []
 
-    # Split on explicit question marks, newlines, semicolons, Hinglish/Marathi
-    # conjunctions, or English 'and' followed by a new query starter.
-    parts = re.split(
-        r"(?<=\?)\s+|\n+|\s*;\s*|\s+\b(?:and also|also|aur|ani)\b\s+"
-        r"|\s+\band\b\s+(?=(?:average|avg|how many|count|show|list|which|top|find|get|who|what)\b)",
-        cleaned,
-        flags=re.IGNORECASE,
-    )
-    results = [p.strip(" \t\r\n;") for p in parts if p and p.strip(" \t\r\n;")]
+    # First pass: split on explicit unquoted delimiters (?, newline, ;).
+    masked = _mask_quoted_segments(cleaned)
+    coarse_parts: list[str] = []
+    start = 0
+    for match in _HARD_SPLIT_RE.finditer(masked):
+        piece = cleaned[start : match.start()].strip(" \t\r\n;")
+        if piece:
+            coarse_parts.append(piece)
+        start = match.end()
+    tail = cleaned[start:].strip(" \t\r\n;")
+    if tail:
+        coarse_parts.append(tail)
+
+    # Second pass: split unquoted conjunctions only when separating distinct clauses.
+    results: list[str] = []
+    for part in coarse_parts:
+        part_masked = _mask_quoted_segments(part)
+        seg_start = 0
+        for match in _CONJ_SPLIT_RE.finditer(part_masked):
+            left = part[seg_start : match.start()].strip()
+            right = part[match.end() :].strip()
+            if _should_split_conjunction(left, right, match.group(0)):
+                results.append(left)
+                seg_start = match.end()
+        rem = part[seg_start:].strip(" \t\r\n;")
+        if rem:
+            results.append(rem)
+
     return results[:MAX_SUB_QUERIES] or [cleaned]
 
 
@@ -214,7 +296,11 @@ def compute_aggregate_summary_stats(df: pd.DataFrame) -> dict[str, Any]:
                 and non_null.map(lambda v: isinstance(v, Decimal)).all()
             )
             if (
-                (pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series))
+                (
+                    pd.api.types.is_numeric_dtype(series)
+                    and not pd.api.types.is_bool_dtype(series)
+                    and not pd.api.types.is_complex_dtype(series)
+                )
                 or is_decimal_col
             ):
                 if len(non_null) > 0:
@@ -223,13 +309,26 @@ def compute_aggregate_summary_stats(df: pd.DataFrame) -> dict[str, Any]:
                         if is_decimal_col
                         else non_null
                     )
-                    if len(numeric_series) > 0:
-                        numeric_aggregates[col_name] = {
-                            "min": round(float(numeric_series.min()), 2),
-                            "max": round(float(numeric_series.max()), 2),
-                            "avg": round(float(numeric_series.mean()), 2),
-                            "sum": round(float(numeric_series.sum()), 2),
+                    # Filter inf/-inf/nan and complex values so JSON output stays compliant.
+                    finite_values: list[float] = []
+                    for val in numeric_series:
+                        if isinstance(val, complex):
+                            continue
+                        try:
+                            fval = float(val)
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        if math.isfinite(fval):
+                            finite_values.append(fval)
+                    if finite_values:
+                        raw_stats = {
+                            "min": round(float(min(finite_values)), 2),
+                            "max": round(float(max(finite_values)), 2),
+                            "avg": round(float(sum(finite_values) / len(finite_values)), 2),
+                            "sum": round(float(sum(finite_values)), 2),
                         }
+                        if all(math.isfinite(v) for v in raw_stats.values()):
+                            numeric_aggregates[col_name] = raw_stats
             else:
                 try:
                     categorical_cardinality[col_name] = int(series.nunique(dropna=True))
