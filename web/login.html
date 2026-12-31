@@ -112,6 +112,8 @@ button,input{font-family:inherit;color:inherit}
 @media (prefers-reduced-motion:reduce){.anim{animation:none!important}}
 
 :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+.skip-link{position:absolute;left:-9999px;top:12px;background:#fff;color:#000;padding:8px 14px;border-radius:6px;font-weight:600;z-index:200;text-decoration:none}
+.skip-link:focus{left:16px}
 .consent-row{display:flex;align-items:flex-start;gap:10px;margin:0 0 18px;font-size:12.5px;line-height:1.5;color:#a1a1aa;cursor:pointer}
 .consent-row input{margin-top:3px;width:15px;height:15px;accent-color:#ffffff;flex-shrink:0;cursor:pointer}
 .consent-row a{color:#e4e4e7;text-decoration:underline;text-underline-offset:2px}
@@ -137,6 +139,7 @@ button,input{font-family:inherit;color:inherit}
 </style>
 </head>
 <body style="background:#000;color:#fff">
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <div class="auth-overlay hidden" id="auth-overlay"><div><span class="spinner"></span>Completing sign-in</div></div>
 <div class="grain"></div>
 <div class="stage">
@@ -167,7 +170,7 @@ button,input{font-family:inherit;color:inherit}
   </section>
 
   <!-- RIGHT: Floating dark auth card -->
-  <section class="right">
+  <main class="right" id="main-content">
     <div class="auth-card anim" style="--d:.10s">
       <h1 class="card-title" id="auth-heading">Sign in to <em>DataDesk</em></h1>
       <p class="card-sub" id="auth-sub">Open your database workspace</p>
@@ -298,7 +301,7 @@ button,input{font-family:inherit;color:inherit}
         Don&#8217;t have an account? <button type="button" id="foot-switch-btn">Start Free</button>
       </div>
     </div>
-  </section>
+  </main>
 </div>
 
 <script>
