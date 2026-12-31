@@ -20,7 +20,7 @@ html, body { background: #000000 !important; color: #ffffff; }
 .skip-link:focus{left:16px}
 .cookie-notice{position:fixed;right:20px;bottom:20px;z-index:110;max-width:360px;background:rgba(14,14,18,.94);border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:12.5px;line-height:1.45;color:#d4d4d8;box-shadow:0 16px 40px rgba(0,0,0,.65);backdrop-filter:blur(16px)}
 .cookie-notice a{color:#fff;text-decoration:underline;text-underline-offset:2px}
-@media (max-width:560px){.cookie-notice{left:14px;right:14px;bottom:14px;max-width:none}}
+@media (max-width:560px){.cookie-notice{left:14px;right:14px;bottom:14px;max-width:none}.bg-toggle{left:14px;bottom:14px}body.cookie-notice-open .bg-toggle{bottom:var(--cookie-offset,112px)}}
 :root{
 --bg:#000000;--text:#ffffff;--muted:#9a9a9a;--stat:#d8d8d8;--border:rgba(255,255,255,.16);--border-soft:rgba(255,255,255,.11);
 --surface:rgba(10,10,12,.78);--surface-elevated:rgba(18,18,22,.86);
@@ -39,7 +39,7 @@ button,input,select,textarea{font-family:inherit;color:inherit}
 .hero-photo video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:1;pointer-events:none}
 .hero-photo video::-webkit-media-controls,.hero-photo video::-webkit-media-controls-start-playback-button{display:none!important;-webkit-appearance:none}
 .hero-photo::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.04) 45%,rgba(0,0,0,.62) 85%,rgba(0,0,0,.92) 100%);pointer-events:none}
-.bg-toggle{position:fixed;left:20px;bottom:20px;z-index:90;height:30px;padding:0 11px;border-radius:7px;border:1px solid rgba(255,255,255,.22);background:rgba(12,12,14,.72);color:#e4e4e7;font-size:12px;font-weight:500;cursor:pointer;backdrop-filter:blur(10px);transition:border-color .18s,background .18s,color .18s}
+.bg-toggle{position:fixed;left:20px;bottom:20px;z-index:90;height:30px;padding:0 11px;border-radius:7px;border:1px solid rgba(255,255,255,.22);background:rgba(12,12,14,.72);color:#e4e4e7;font-size:12px;font-weight:500;cursor:pointer;backdrop-filter:blur(10px);transition:border-color .18s,background .18s,color .18s,bottom .18s}
 .bg-toggle:hover{border-color:rgba(255,255,255,.45);background:rgba(255,255,255,.12);color:#fff}
 
 /* First-viewport exact hero frame */
@@ -1174,11 +1174,23 @@ body.menu-open #site-nav{opacity:1;visibility:visible}
   (function(){
     var notice = document.getElementById("cookie-notice");
     var ackBtn = document.getElementById("cookie-ack-btn");
+    function syncCookieOffset(){
+      if(!notice || notice.classList.contains("hidden")){
+        document.body.classList.remove("cookie-notice-open");
+        document.body.style.removeProperty("--cookie-offset");
+        return;
+      }
+      document.body.classList.add("cookie-notice-open");
+      document.body.style.setProperty("--cookie-offset", (notice.offsetHeight + 24) + "px");
+    }
     if(notice && ackBtn && !localStorage.getItem("nl2sql_cookie_ack")){
       notice.classList.remove("hidden");
+      syncCookieOffset();
+      window.addEventListener("resize", syncCookieOffset, {passive: true});
       ackBtn.addEventListener("click", function(){
         localStorage.setItem("nl2sql_cookie_ack", "1");
         notice.classList.add("hidden");
+        syncCookieOffset();
       });
     }
   })();
