@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -230,7 +231,25 @@ def compute_aggregate_summary_stats(df: pd.DataFrame) -> dict[str, Any]:
                             "sum": round(float(numeric_series.sum()), 2),
                         }
             else:
-                categorical_cardinality[col_name] = int(series.nunique(dropna=True))
+                try:
+                    categorical_cardinality[col_name] = int(series.nunique(dropna=True))
+                except TypeError:
+                    # Handle unhashable values (e.g. dict/list from JSON/JSONB/arrays/MongoDB).
+                    def _canonical_key(val: Any) -> str:
+                        try:
+                            return json.dumps(val, sort_keys=True, default=str)
+                        except TypeError:
+                            if isinstance(val, dict):
+                                normalized = sorted(
+                                    (f"{type(k).__name__}:{k}", _canonical_key(v))
+                                    for k, v in val.items()
+                                )
+                                return json.dumps(normalized)
+                            if isinstance(val, (list, tuple)):
+                                return json.dumps([_canonical_key(x) for x in val])
+                            return repr(val)
+
+                    categorical_cardinality[col_name] = len({_canonical_key(v) for v in non_null})
 
     return {
         "row_count": row_count,

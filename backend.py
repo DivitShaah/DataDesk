@@ -147,6 +147,22 @@ def _dialect_syntax_note(dialect: str) -> str:
     return "Use PostgreSQL SELECT syntax only (e.g. CURRENT_DATE - INTERVAL '2 years')."
 
 
+_XML_DELIMITER_TAG_RE = re.compile(
+    r"<\s*(/?)\s*(schema|question|failed_sql|database_error)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _escape_xml_delimiters(text: str) -> str:
+    """Neutralize XML delimiter tags in untrusted data without mangling SQL operators."""
+    if not text:
+        return ""
+    return _XML_DELIMITER_TAG_RE.sub(
+        lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
+        str(text),
+    )
+
+
 def build_system_prompt(schema_text: str, *, dialect: str = "PostgreSQL") -> str:
     """Build a schema-aware read-only SQL generation prompt for any supported target."""
     dialect_key = (dialect or "PostgreSQL").strip().lower()
@@ -171,10 +187,11 @@ def build_system_prompt(schema_text: str, *, dialect: str = "PostgreSQL") -> str
             f"- {dialect_note}"
         )
 
+    safe_schema = _escape_xml_delimiters(schema_text)
     return f"""You turn questions about a database into one {dialect} query.
 
 <schema>
-{schema_text}
+{safe_schema}
 </schema>
 
 Rules:
@@ -282,10 +299,11 @@ def build_intelligent_system_prompt(
     else:
         ci_filter_hint = "(e.g. `LOWER(col) = LOWER('completed')`)"
 
+    safe_schema = _escape_xml_delimiters(schema_text)
     return f"""You are an expert {dialect} SQL engineer. Turn natural-language questions (in English, Hindi, Marathi, or Hinglish) into accurate, safe, read-only {dialect} queries.
 
 <schema>
-{schema_text}
+{safe_schema}
 </schema>
 
 Rules:
@@ -417,9 +435,13 @@ def correct_sql_with_error(
     from services.ai_intelligence import language_display_name
 
     lang_name = language_display_name(language)
+    safe_schema = _escape_xml_delimiters(schema_text)
+    safe_question = _escape_xml_delimiters(question)
+    safe_failed_sql = _escape_xml_delimiters(failed_sql)
+    safe_error_hint = _escape_xml_delimiters(error_hint)
     system_prompt = (
         f"You fix failed read-only {dialect} SELECT queries.\n\n"
-        f"<schema>\n{schema_text}\n</schema>\n\n"
+        f"<schema>\n{safe_schema}\n</schema>\n\n"
         "Rules:\n"
         "- Return exactly ONE valid read-only SELECT statement using ONLY the schema above.\n"
         f"- Write the explanation in {lang_name}.\n"
@@ -427,9 +449,9 @@ def correct_sql_with_error(
         'Reply with JSON only: {"answerable": true, "sql": "...", "explanation": "..."}'
     )
     user_msg = (
-        f"<question>\n{question}\n</question>\n"
-        f"<failed_sql>\n{failed_sql}\n</failed_sql>\n"
-        f"<database_error>\n{error_hint}\n</database_error>\n"
+        f"<question>\n{safe_question}\n</question>\n"
+        f"<failed_sql>\n{safe_failed_sql}\n</failed_sql>\n"
+        f"<database_error>\n{safe_error_hint}\n</database_error>\n"
         "Provide a corrected read-only SELECT query."
     )
     raw = complete_chat_with_fallback(system_prompt, user_msg, temperature=0.0)

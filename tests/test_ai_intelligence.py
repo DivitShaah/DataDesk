@@ -138,9 +138,22 @@ class AIIntelligenceTests(unittest.TestCase):
         self.assertFalse(is_retryable_sql_error(RuntimeError("canceling statement due to statement timeout")))
         self.assertTrue(is_retryable_sql_error(RuntimeError("no such column: bogus")))
 
-        # Successful bounded retry on SQLite demo DB
+        bad_plan = {
+            "mode": "queries",
+            "language": "en",
+            "items": [
+                {
+                    "sub_question": "show employee bonus",
+                    "sql": "SELECT name, bonus FROM employees",
+                    "explanation": "Bad col",
+                }
+            ],
+        }
+
+        # Successful bounded retry on SQLite demo DB (requires active LLM plan)
         with (
-            patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False),
+            patch("services.config.has_llm_api_key", return_value=True),
+            patch("backend.analyze_and_generate_queries", return_value=bad_plan),
             patch(
                 "services.query_service.retry_sql_for_error",
                 return_value={
@@ -156,10 +169,6 @@ class AIIntelligenceTests(unittest.TestCase):
                 allowed_tables=DEMO_ALLOWED_TABLES,
                 allowed_functions=DEMO_ALLOWED_FUNCTIONS,
                 dialect="SQLite",
-                fallback_generator=lambda _q: {
-                    "sql": "SELECT name, bonus FROM employees",
-                    "explanation": "Bad col",
-                },
             )
         self.assertEqual(repaired["status"], "ok")
         self.assertEqual(repaired["retries_used"], 1)
@@ -168,7 +177,8 @@ class AIIntelligenceTests(unittest.TestCase):
 
         # Unsafe retry returning DELETE must be blocked by mandatory revalidation
         with (
-            patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False),
+            patch("services.config.has_llm_api_key", return_value=True),
+            patch("backend.analyze_and_generate_queries", return_value=bad_plan),
             patch(
                 "services.query_service.retry_sql_for_error",
                 return_value={
@@ -184,10 +194,6 @@ class AIIntelligenceTests(unittest.TestCase):
                 allowed_tables=DEMO_ALLOWED_TABLES,
                 allowed_functions=DEMO_ALLOWED_FUNCTIONS,
                 dialect="SQLite",
-                fallback_generator=lambda _q: {
-                    "sql": "SELECT name, bonus FROM employees",
-                    "explanation": "Bad col",
-                },
             )
         self.assertEqual(blocked["status"], "blocked")
 
@@ -259,6 +265,75 @@ class AIIntelligenceTests(unittest.TestCase):
         self.assertEqual(stats["numeric_aggregates"]["amount"]["avg"], 15.5)
         self.assertEqual(stats["numeric_aggregates"]["amount_2"]["avg"], 150.0)
         self.assertEqual(stats["categorical_distinct_counts"]["label"], 2)
+
+    def test_retry_skipped_when_no_llm_key_or_fallback_used(self):
+        from services.billing_service import BillingBlockedError
+
+        with (
+            patch("services.config.has_llm_api_key", return_value=False),
+            patch("services.sql_generation._has_active_byok", return_value=False),
+            patch(
+                "services.query_service.retry_sql_for_error",
+                side_effect=BillingBlockedError("billing_blocked", "should not be called"),
+            ) as retry_mock,
+        ):
+            res = process_intelligent_question(
+                "show employee bonus",
+                lambda: self.engine,
+                schema_text=DEMO_SCHEMA_TEXT,
+                allowed_tables=DEMO_ALLOWED_TABLES,
+                allowed_functions=DEMO_ALLOWED_FUNCTIONS,
+                dialect="SQLite",
+                fallback_generator=lambda _q: {
+                    "sql": "SELECT name, bonus FROM employees",
+                    "explanation": "Bad col",
+                },
+            )
+        self.assertEqual(res["status"], "sql_error")
+        retry_mock.assert_not_called()
+
+        # Even if an LLM key exists, if plan generation fell back to fallback_generator, skip retry.
+        with (
+            patch("services.config.has_llm_api_key", return_value=True),
+            patch(
+                "backend.analyze_and_generate_queries",
+                side_effect=RuntimeError("llm down"),
+            ),
+            patch(
+                "services.query_service.retry_sql_for_error",
+                side_effect=BillingBlockedError("billing_blocked", "should not be called"),
+            ) as retry_mock,
+        ):
+            res = process_intelligent_question(
+                "show employee bonus",
+                lambda: self.engine,
+                schema_text=DEMO_SCHEMA_TEXT,
+                allowed_tables=DEMO_ALLOWED_TABLES,
+                allowed_functions=DEMO_ALLOWED_FUNCTIONS,
+                dialect="SQLite",
+                fallback_generator=lambda _q: {
+                    "sql": "SELECT name, bonus FROM employees",
+                    "explanation": "Bad col",
+                },
+            )
+        self.assertEqual(res["status"], "sql_error")
+        retry_mock.assert_not_called()
+
+    def test_aggregate_summary_handles_unhashable_dict_and_list_columns(self):
+        df = pd.DataFrame(
+            {
+                "meta": [{"a": 1, "b": 2}, {"b": 2, "a": 1}, {"a": 3}, None],
+                "tags": [["x", "y"], ["x", "y"], ["z"], None],
+                "mixed_keys": [{1: "a", "b": 2}, {"b": 2, 1: "a"}, {3: "c"}, None],
+                "amount": [10, 20, 30, 40],
+            }
+        )
+        stats = compute_aggregate_summary_stats(df)
+        self.assertEqual(stats["row_count"], 4)
+        self.assertEqual(stats["numeric_aggregates"]["amount"]["avg"], 25.0)
+        self.assertEqual(stats["categorical_distinct_counts"]["meta"], 2)
+        self.assertEqual(stats["categorical_distinct_counts"]["tags"], 2)
+        self.assertEqual(stats["categorical_distinct_counts"]["mixed_keys"], 2)
 
 
 if __name__ == "__main__":

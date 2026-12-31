@@ -32,6 +32,7 @@ from services.query_execution import MAX_RETURNED_ROWS, execute_read_only_query
 from services.sql_generation import (
     generate_ai_plan,
     generate_sql,
+    has_configured_llm,
     retry_sql_for_error,
 )
 from services.sql_validation import SQLValidationError, parse_read_only_select
@@ -160,6 +161,7 @@ def process_intelligent_question(
     items = list(plan.get("items") or [])
     if not items:
         return {"status": "api_error"}
+    used_fallback = bool(plan.get("used_fallback"))
 
     results: list[dict[str, object]] = []
     collected_agent_steps: list[str] = []
@@ -277,7 +279,12 @@ def process_intelligent_question(
                 break
             except Exception as exc:
                 logging.exception("Could not run generated SQL (attempt=%s).", attempt)
-                if attempt < MAX_SQL_RETRIES and is_retryable_sql_error(exc):
+                if (
+                    attempt < MAX_SQL_RETRIES
+                    and not used_fallback
+                    and has_configured_llm()
+                    and is_retryable_sql_error(exc)
+                ):
                     try:
                         repaired = retry_sql_for_error(
                             sub_q,

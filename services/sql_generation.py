@@ -204,6 +204,13 @@ def _has_active_byok() -> bool:
     return False
 
 
+def has_configured_llm() -> bool:
+    """Return True when a platform LLM API key or active BYOK key is configured."""
+    from services.config import has_llm_api_key
+
+    return bool(has_llm_api_key() or _has_active_byok())
+
+
 def generate_sql_for_target(
     question: str,
     *,
@@ -299,7 +306,7 @@ def generate_ai_plan(
         if "params" in res and res["params"] is not None:
             item["params"] = res["params"]
         items.append(item)
-    return {"mode": "queries", "language": language, "items": items}
+    return {"mode": "queries", "language": language, "items": items, "used_fallback": True}
 
 
 def retry_sql_for_error(
@@ -312,9 +319,10 @@ def retry_sql_for_error(
     language: str = "en",
 ) -> SQLResponse | ParameterizedSQLResponse:
     """Attempt controlled SQL repair via the centralized AI Gateway when a retryable DB error occurs."""
-    from services.config import sync_groq_env_from_secrets
-
-    sync_groq_env_from_secrets()
+    if not has_configured_llm():
+        raise RuntimeError(
+            "No LLM API key or BYOK key is configured for SQL retry."
+        )
 
     from backend import correct_sql_with_error
 
