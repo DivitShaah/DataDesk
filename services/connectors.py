@@ -635,7 +635,7 @@ def _mssql_connect(
     if mode in ("require", "verify-ca", "verify-full"):
         cafile = _default_cafile()
         validate_host = mode != "verify-ca"
-    elif mode not in ("prefer", "preferred"):
+    else:
         raise ConnectorError(f"Unsupported SSL mode: '{sslmode}'.")
     return pytds.connect(
         server=clean_host,

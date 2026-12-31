@@ -331,6 +331,40 @@ class UserDatasetServiceTests(unittest.TestCase):
             ds_svc._validate_xlsx_zip(buf.getvalue())
         self.assertIn("5 mb", str(ctx.exception).lower())
 
+    def test_med18_execute_readonly_sqlite_query_rejects_non_positive_max_rows(self):
+        csv_bytes = b"id,val\n1,a\n2,b\n"
+        rec = ds_svc.upload_user_dataset("user_lim", "rows.csv", csv_bytes)
+        engine_factory, _, allowed_tables = ds_svc.get_owned_dataset_context("user_lim", rec["id"])
+        engine = engine_factory()
+        try:
+            for bad_limit in (0, -1, -100):
+                with self.subTest(max_rows=bad_limit):
+                    with self.assertRaisesRegex(ValueError, "positive"):
+                        ds_svc.execute_readonly_sqlite_query(
+                            engine,
+                            "SELECT id, val FROM rows",
+                            allowed_tables=frozenset(allowed_tables),
+                            max_rows=bad_limit,
+                        )
+        finally:
+            engine.dispose()
+
+    def test_med19_delete_user_dataset_handles_unlink_oserror_without_orphaning_metadata(self):
+        csv_bytes = b"id,val\n1,a\n"
+        rec = ds_svc.upload_user_dataset("user_del", "locked.csv", csv_bytes)
+        db_path = ds_svc._safe_user_dir("user_del") / f"{rec['id']}.db"
+        self.assertTrue(db_path.exists())
+
+        with patch.object(Path, "unlink", side_effect=PermissionError("locked by process")):
+            with self.assertRaisesRegex(ds_svc.DatasetServiceError, "in use or inaccessible") as ctx:
+                ds_svc.delete_user_dataset("user_del", rec["id"])
+        self.assertNotIn("locked by process", str(ctx.exception))
+
+        # Metadata must still contain the dataset so nothing is orphaned.
+        remaining = ds_svc.list_user_datasets("user_del")
+        self.assertEqual([r["id"] for r in remaining], [rec["id"]])
+        self.assertTrue(db_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

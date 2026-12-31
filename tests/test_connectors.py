@@ -421,6 +421,9 @@ class ConnectorsTests(unittest.TestCase):
             def eq(self, *_a):
                 return self
 
+            def is_(self, *_a):
+                return self
+
             def limit(self, *_a):
                 return self
 
@@ -1202,15 +1205,25 @@ class ConnectorsTests(unittest.TestCase):
 
         with patch("services.connection_service.validate_remote_host_ssrf", return_value=["1.1.1.1"]):
             ok = validate_connection_inputs(
-                name="PG Prefer",
-                provider="postgresql",
+                name="MySQL Prefer",
+                provider="mysql",
                 host="db.example.com",
-                port=5432,
+                port=3306,
                 dbname="app",
                 db_user="ro",
                 sslmode="prefer",
             )
             self.assertEqual(ok["sslmode"], "prefer")
+            with self.assertRaises(ConnectionServiceError):
+                validate_connection_inputs(
+                    name="PG Prefer",
+                    provider="postgresql",
+                    host="db.example.com",
+                    port=5432,
+                    dbname="app",
+                    db_user="ro",
+                    sslmode="prefer",
+                )
             with self.assertRaises(ConnectionServiceError):
                 validate_connection_inputs(
                     name="PG Preferred",
@@ -1581,6 +1594,57 @@ class ConnectorsTests(unittest.TestCase):
         self.assertEqual(res["status"], "recovery_required")
         self.assertIn("disabled", res["reason"].lower())
         self.assertTrue(deleted_pending)
+
+    def test_med15_rejects_prefer_sslmode_for_unsupported_providers(self) -> None:
+        import sys
+        from unittest.mock import MagicMock
+        from services.connection_service import build_customer_postgres_engine
+        from services.connectors import ConnectorError, _mssql_connect
+
+        # MySQL and MariaDB allow sslmode='prefer'.
+        for prov in ("mysql", "mariadb"):
+            ok = validate_connection_inputs(
+                name=f"OK {prov}",
+                provider=prov,
+                host="1.1.1.1",
+                port=3306,
+                dbname="app",
+                db_user="reader",
+                sslmode="prefer",
+            )
+            self.assertEqual(ok["sslmode"], "prefer")
+
+        # Providers without 'prefer' in CONNECTOR_CATALOG must reject it.
+        for prov in ("postgresql", "supabase", "neon", "mssql", "redshift"):
+            with self.subTest(provider=prov):
+                with self.assertRaisesRegex(ConnectionServiceError, "prefer"):
+                    validate_connection_inputs(
+                        name=f"Bad {prov}",
+                        provider=prov,
+                        host="1.1.1.1",
+                        port=5432,
+                        dbname="app",
+                        db_user="reader",
+                        sslmode="prefer",
+                    )
+
+        with patch("services.connection_service.validate_remote_host_ssrf", return_value=["1.1.1.1"]):
+            with self.assertRaisesRegex(ConnectionServiceError, "Invalid SSL mode"):
+                build_customer_postgres_engine(
+                    host="db.example.com",
+                    port=5432,
+                    dbname="app",
+                    db_user="ro",
+                    password="pw",
+                    sslmode="prefer",
+                )
+
+        fake_pytds = MagicMock()
+        with patch.dict(sys.modules, {"pytds": fake_pytds}), \
+             patch("services.connectors._ssrf_check_host", return_value=["93.184.216.34"]):
+            for bad_mode in ("prefer", "preferred"):
+                with self.assertRaisesRegex(ConnectorError, "Unsupported SSL mode"):
+                    _mssql_connect("sql.example.com", 1433, "dw", "ro", "pw", bad_mode)
 
 
 if __name__ == "__main__":

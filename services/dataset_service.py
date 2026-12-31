@@ -374,8 +374,14 @@ def delete_user_dataset(user_id: str, dataset_id: str) -> bool:
         remaining = [item for item in items if item.get("id") != safe_id]
         if len(remaining) == len(items):
             return False
+        db_path = _safe_user_dir(user_id) / f"{safe_id}.db"
+        try:
+            db_path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise DatasetServiceError(
+                "Could not delete dataset file because it is in use or inaccessible."
+            ) from exc
         _save_meta(user_id, remaining)
-    (_safe_user_dir(user_id) / f"{safe_id}.db").unlink(missing_ok=True)
     return True
 
 
@@ -405,6 +411,9 @@ def execute_readonly_sqlite_query(
     timeout_seconds: float | None = None,
 ) -> pd.DataFrame:
     """Validate and execute a single SELECT against a user's uploaded SQLite dataset."""
+    limit = int(max_rows)
+    if limit <= 0:
+        raise ValueError("max_rows must be a positive integer.")
     ast = parse_read_only_select(
         sql,
         allowed_tables=allowed_tables,
@@ -412,7 +421,7 @@ def execute_readonly_sqlite_query(
         dialect="sqlite",
     )
     normalized_sql = ast.sql(dialect="sqlite")
-    wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS dataset_result LIMIT {int(max_rows)}"
+    wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS dataset_result LIMIT {limit}"
 
     deadline_seconds = (
         DATASET_QUERY_TIMEOUT_SECONDS

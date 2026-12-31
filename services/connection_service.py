@@ -35,6 +35,14 @@ from services.supabase_client import create_service_client
 
 ALLOWED_PROVIDERS = REMOTE_PROVIDERS
 ALLOWED_SSLMODES = frozenset({"require", "verify-ca", "verify-full", "prefer"})
+_PREFER_SSLMODE_PROVIDERS = frozenset(
+    pid
+    for pid, meta in CONNECTOR_BY_ID.items()
+    if any(
+        f.get("key") == "sslmode" and "prefer" in (f.get("options") or ())
+        for f in (meta.get("fields") or ())
+    )
+)
 MAX_TABLES_IN_PROMPT = 40
 MAX_COLUMNS_PER_TABLE_IN_PROMPT = 30
 _MONGO_ATLAS_HOST_RE = re.compile(
@@ -178,6 +186,10 @@ def validate_connection_inputs(
         raise ConnectionServiceError(
             "SSL mode must be one of: require, verify-ca, verify-full, prefer."
         )
+    if cleaned_ssl == "prefer" and cleaned_provider not in _PREFER_SSLMODE_PROVIDERS:
+        raise ConnectionServiceError(
+            f"SSL mode 'prefer' is not supported for provider '{cleaned_provider}'."
+        )
 
     return {
         "name": cleaned_name,
@@ -202,7 +214,7 @@ def build_customer_postgres_engine(
 ) -> Engine:
     """Create an isolated PostgreSQL SQLAlchemy engine after validating SSRF rules."""
     resolved_ips = validate_remote_host_ssrf(host)
-    if sslmode not in ALLOWED_SSLMODES:
+    if sslmode not in (ALLOWED_SSLMODES - {"prefer"}):
         raise ConnectionServiceError("Invalid SSL mode.")
 
     url = URL.create(
@@ -446,6 +458,13 @@ def format_schema_for_prompt(
     return "\n".join(lines)
 
 
+def _apply_scope_filter(query: Any, *, user_id: str, tenant_id: str | None) -> Any:
+    """Scope a user_connections query to a tenant workspace or strictly solo (tenant_id IS NULL)."""
+    if tenant_id:
+        return query.eq("tenant_id", tenant_id)
+    return query.eq("user_id", user_id).is_("tenant_id", "null")
+
+
 def _row_to_summary(row: dict[str, Any]) -> ConnectionSummary:
     return ConnectionSummary(
         id=str(row["id"]),
@@ -479,7 +498,7 @@ def list_user_connections(
             "selected_tables, cached_schema, last_status, last_tested_at"
         )
     )
-    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query = _apply_scope_filter(query, user_id=user_id, tenant_id=tenant_id)
     response = query.order("created_at", desc=True).execute()
     rows = getattr(response, "data", None) or []
     return [_row_to_summary(row) for row in rows]
@@ -591,7 +610,7 @@ def save_user_connection(
     existing_rows: list[dict[str, Any]] = []
     try:
         dup_query = client.table("user_connections").select("id,tenant_id,user_id")
-        dup_query = dup_query.eq("tenant_id", tenant_id) if tenant_id else dup_query.eq("user_id", user_id)
+        dup_query = _apply_scope_filter(dup_query, user_id=user_id, tenant_id=tenant_id)
         existing_res = dup_query.eq("name", validated["name"]).limit(1).execute()
         existing_rows = getattr(existing_res, "data", None) or []
     except AttributeError:
@@ -612,7 +631,7 @@ def save_user_connection(
             update_payload.pop("user_id", None)
         try:
             update_query = client.table("user_connections").update(update_payload).eq("id", conn_id)
-            update_query = update_query.eq("tenant_id", tenant_id) if tenant_id else update_query.eq("user_id", user_id)
+            update_query = _apply_scope_filter(update_query, user_id=user_id, tenant_id=tenant_id)
             response = update_query.execute()
         except Exception as exc:
             logger.warning("Failed updating connection %s (%s): %s", conn_id, validated["provider"], exc.__class__.__name__)
@@ -667,7 +686,7 @@ def update_selected_tables(
     cleaned = [t.strip() for t in selected_tables if isinstance(t, str) and t.strip()]
     client = service_client_factory()
     query = client.table("user_connections").update({"selected_tables": cleaned}).eq("id", connection_id)
-    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query = _apply_scope_filter(query, user_id=user_id, tenant_id=tenant_id)
     query.execute()
 
 
@@ -683,7 +702,7 @@ def refresh_connection_schema(
     """Re-test and refresh public schema metadata strictly for `tenant_id` (or `user_id`)'s connection."""
     client = service_client_factory()
     query = client.table("user_connections").select("*").eq("id", connection_id)
-    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query = _apply_scope_filter(query, user_id=user_id, tenant_id=tenant_id)
     response = query.limit(1).execute()
     rows = getattr(response, "data", None) or []
     if not rows:
@@ -737,28 +756,42 @@ def refresh_connection_schema(
             )
             .eq("id", connection_id)
         )
-        update_query = update_query.eq("tenant_id", tenant_id) if tenant_id else update_query.eq("user_id", user_id)
+        update_query = _apply_scope_filter(update_query, user_id=user_id, tenant_id=tenant_id)
         updated = update_query.execute()
         updated_rows = getattr(updated, "data", None) or []
     except Exception as exc:
         now_iso = datetime.now(timezone.utc).isoformat()
-        err_query = (
-            client.table("user_connections")
-            .update({"last_status": "error", "last_tested_at": now_iso})
-            .eq("id", connection_id)
-        )
-        err_query = err_query.eq("tenant_id", tenant_id) if tenant_id else err_query.eq("user_id", user_id)
-        err_query.execute()
-        write_audit_log(
-            event_type="connection_tested",
-            email=user_email,
-            user_id=user_id,
-            tenant_id=tenant_id,
-            actor_role="user",
-            status="failure",
-            detail=f"Schema refresh failed for '{row['name']}'",
-            service_client_factory=service_client_factory,
-        )
+        try:
+            err_query = (
+                client.table("user_connections")
+                .update({"last_status": "error", "last_tested_at": now_iso})
+                .eq("id", connection_id)
+            )
+            err_query = _apply_scope_filter(err_query, user_id=user_id, tenant_id=tenant_id)
+            err_query.execute()
+        except Exception as err_exc:
+            logger.warning(
+                "Failed updating error status for connection %s: %s",
+                connection_id,
+                err_exc.__class__.__name__,
+            )
+        try:
+            write_audit_log(
+                event_type="connection_tested",
+                email=user_email,
+                user_id=user_id,
+                tenant_id=tenant_id,
+                actor_role="user",
+                status="failure",
+                detail=f"Schema refresh failed for '{row['name']}'",
+                service_client_factory=service_client_factory,
+            )
+        except Exception as audit_exc:
+            logger.warning(
+                "Failed writing failure audit log for connection %s: %s",
+                connection_id,
+                audit_exc.__class__.__name__,
+            )
         raise ConnectionServiceError(
             "Connection health check failed. Verify credentials and network reachability."
         ) from exc
@@ -795,7 +828,7 @@ def get_owned_connection_engine(
     """Fetch a connection owned strictly by `tenant_id` (or `user_id`) and return its isolated Engine."""
     client = service_client_factory()
     query = client.table("user_connections").select("*").eq("id", connection_id)
-    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query = _apply_scope_filter(query, user_id=user_id, tenant_id=tenant_id)
     response = query.limit(1).execute()
     rows = getattr(response, "data", None) or []
     if not rows:
@@ -829,7 +862,7 @@ def get_owned_connection_context(
     """Fetch any owned connection (Postgres-wire or non-Postgres connector) for querying."""
     client = service_client_factory()
     query = client.table("user_connections").select("*").eq("id", connection_id)
-    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query = _apply_scope_filter(query, user_id=user_id, tenant_id=tenant_id)
     response = query.limit(1).execute()
     rows = getattr(response, "data", None) or []
     if not rows:
@@ -866,7 +899,7 @@ def delete_user_connection(
     """Delete a saved connection strictly owned by `tenant_id` (or `user_id`) and dispose pooled engines."""
     client = service_client_factory()
     query = client.table("user_connections").delete().eq("id", connection_id)
-    query = query.eq("tenant_id", tenant_id) if tenant_id else query.eq("user_id", user_id)
+    query = _apply_scope_filter(query, user_id=user_id, tenant_id=tenant_id)
     response = query.execute()
     rows = getattr(response, "data", None) or []
     if not rows:

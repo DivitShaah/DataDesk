@@ -46,8 +46,25 @@ class _FakeConnTable:
         return self
 
     def eq(self, col, val):
-        self._filters.append((col, val))
+        self._filters.append(("eq", col, val))
         return self
+
+    def is_(self, col, val):
+        self._filters.append(("is", col, val))
+        return self
+
+    def _matches(self, row: dict) -> bool:
+        for op, col, val in self._filters:
+            if op == "is":
+                if str(val).lower() == "null":
+                    if row.get(col) is not None:
+                        return False
+                elif row.get(col) is not val:
+                    return False
+            else:
+                if row.get(col) != val:
+                    return False
+        return True
 
     def order(self, *_args, **_kwargs):
         return self
@@ -63,7 +80,7 @@ class _FakeConnTable:
         if self._op == "update":
             updated = []
             for r in self._rows:
-                if all(r.get(k) == v for k, v in self._filters):
+                if self._matches(r):
                     r.update(self._payload)
                     updated.append(dict(r))
             return SimpleNamespace(data=updated)
@@ -71,15 +88,13 @@ class _FakeConnTable:
             deleted = []
             remaining = []
             for r in self._rows:
-                if all(r.get(k) == v for k, v in self._filters):
+                if self._matches(r):
                     deleted.append(dict(r))
                 else:
                     remaining.append(r)
             self._rows[:] = remaining
             return SimpleNamespace(data=deleted)
-        matched = [
-            r for r in self._rows if all(r.get(k) == v for k, v in self._filters)
-        ]
+        matched = [r for r in self._rows if self._matches(r)]
         return SimpleNamespace(data=matched)
 
 
@@ -462,6 +477,152 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
 
         self.assertEqual(len(self.svc.connections), 1)
         self.assertFalse(any(a["event_type"] == "connection_deleted" for a in self.svc.audits))
+
+    def test_med16_solo_scope_excludes_tenant_scoped_rows(self):
+        from services.connection_service import (
+            get_owned_connection_context,
+            update_selected_tables,
+        )
+
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            tenant_conn = save_user_connection(
+                user_id="user-a",
+                user_email="a@example.com",
+                name="Shared Workspace DB",
+                provider="postgresql",
+                host="db.tenant.example",
+                port=5432,
+                dbname="analytics",
+                db_user="ro_user",
+                password="pw-tenant",
+                discover_schema=False,
+                tenant_id="tenant-t",
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+            # Solo list must not return the tenant-scoped row.
+            self.assertEqual(
+                list_user_connections("user-a", tenant_id=None, service_client_factory=lambda: self.svc),
+                [],
+            )
+
+            # Solo update_selected_tables must not mutate the tenant-scoped row.
+            update_selected_tables(
+                user_id="user-a",
+                connection_id=tenant_conn.id,
+                selected_tables=["hacked_table"],
+                tenant_id=None,
+                service_client_factory=lambda: self.svc,
+            )
+            self.assertEqual(self.svc.connections[0]["selected_tables"], [])
+
+            # Solo refresh, get_engine, get_context, and delete must all deny access.
+            with self.assertRaises(ConnectionServiceError):
+                refresh_connection_schema(
+                    user_id="user-a",
+                    user_email="a@example.com",
+                    connection_id=tenant_conn.id,
+                    tenant_id=None,
+                    encryption_key=self.fernet_key,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaises(ConnectionServiceError):
+                get_owned_connection_engine(
+                    user_id="user-a",
+                    connection_id=tenant_conn.id,
+                    tenant_id=None,
+                    encryption_key=self.fernet_key,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaises(ConnectionServiceError):
+                get_owned_connection_context(
+                    user_id="user-a",
+                    connection_id=tenant_conn.id,
+                    tenant_id=None,
+                    encryption_key=self.fernet_key,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaises(ConnectionServiceError):
+                delete_user_connection(
+                    user_id="user-a",
+                    user_email="a@example.com",
+                    connection_id=tenant_conn.id,
+                    tenant_id=None,
+                    service_client_factory=lambda: self.svc,
+                )
+
+            # Solo save with the same name inserts a separate solo row instead of overwriting tenant row.
+            solo_conn = save_user_connection(
+                user_id="user-a",
+                user_email="a@example.com",
+                name="Shared Workspace DB",
+                provider="postgresql",
+                host="db.solo.example",
+                port=5432,
+                dbname="personal",
+                db_user="ro_solo",
+                password="pw-solo",
+                discover_schema=False,
+                tenant_id=None,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+            self.assertNotEqual(solo_conn.id, tenant_conn.id)
+            self.assertEqual(len(self.svc.connections), 2)
+            self.assertEqual(self.svc.connections[0]["tenant_id"], "tenant-t")
+            self.assertEqual(self.svc.connections[0]["host"], "db.tenant.example")
+            self.assertIsNone(self.svc.connections[1].get("tenant_id"))
+
+    def test_med17_refresh_schema_guards_error_update_and_audit_log(self):
+        with patch(
+            "services.security.socket.getaddrinfo",
+            side_effect=self.public_resolver,
+        ):
+            summary = save_user_connection(
+                user_id="user-a",
+                user_email="a@example.com",
+                name="Flaky DB",
+                provider="postgresql",
+                host="db.flaky.example",
+                port=5432,
+                dbname="analytics",
+                db_user="ro_user",
+                password="pw-1",
+                discover_schema=False,
+                encryption_key=self.fernet_key,
+                service_client_factory=lambda: self.svc,
+            )
+
+        orig_table = self.svc.table
+
+        class _FailingUpdateTable(_FakeConnTable):
+            def execute(self):
+                if self._op == "update":
+                    raise RuntimeError("db outage during error status update")
+                return super().execute()
+
+        class _FailingUpdateSvc:
+            def table(self, name: str):
+                if name == "user_connections":
+                    return _FailingUpdateTable(self_svc.connections)
+                return orig_table(name)
+
+        self_svc = self.svc
+        with patch("services.connection_service.get_tenant_engine"), \
+             patch("services.connection_service.discover_public_schema", side_effect=RuntimeError("conn lost")), \
+             patch("services.connection_service.write_audit_log", side_effect=RuntimeError("audit outage")):
+            with self.assertRaisesRegex(ConnectionServiceError, "Connection health check failed"):
+                refresh_connection_schema(
+                    user_id="user-a",
+                    user_email="a@example.com",
+                    connection_id=summary.id,
+                    encryption_key=self.fernet_key,
+                    service_client_factory=lambda: _FailingUpdateSvc(),
+                )
 
 
 if __name__ == "__main__":
