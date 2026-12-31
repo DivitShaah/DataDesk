@@ -273,6 +273,13 @@ def _serialize_dataframe(df: pd.DataFrame | None) -> dict[str, Any]:
     return {"columns": columns, "rows": rows, "row_count": len(rows)}
 
 
+def _effective_max_rows(tenant_ctx: TenantContext | None) -> int:
+    """Enforce a 50-row cap for roles without export permission."""
+    if tenant_ctx is not None and not tenant_ctx.can_export:
+        return min(MAX_RETURNED_ROWS, 50)
+    return MAX_RETURNED_ROWS
+
+
 def _serialize_outcome(outcome: dict[str, Any], *, row_cap: int) -> dict[str, Any]:
     results = []
     for item in outcome.get("results") or []:
@@ -490,6 +497,105 @@ async def page_reset_password(request: Request) -> HTMLResponse:
     if not (WEB_DIR / "reset_password.html").is_file():
         return _render_html_page(request, "404.html", status_code=404)
     return _render_html_page(request, "reset_password.html")
+
+
+def _confirm_email_html(title: str, message: str, *, ok: bool, link_href: str = "/login", link_label: str = "Go to Sign In") -> str:
+    box_style = (
+        "background:rgba(60,180,120,.15);border:1px solid rgba(90,220,150,.4);color:#d6ffe7;"
+        if ok
+        else "background:rgba(190,55,45,.15);border:1px solid rgba(255,115,105,.45);color:#ffd5d1;"
+    )
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        f"<title>DataDesk — {escape(title)}</title>"
+        "<style>html,body{background:#000;color:#fff;font-family:Inter,system-ui,sans-serif;margin:0;min-height:100vh;"
+        "display:grid;place-items:center;padding:24px}"
+        ".card{width:100%;max-width:440px;background:rgba(12,12,15,.92);border:1px solid rgba(255,255,255,.12);"
+        "border-radius:16px;padding:28px;text-align:center}"
+        f"h1{{font-size:24px;margin:0 0 12px}}.msg{{{box_style}border-radius:9px;padding:12px 14px;"
+        "font-size:14px;line-height:1.45;margin-bottom:20px}"
+        "a.btn{display:inline-flex;align-items:center;justify-content:center;height:42px;padding:0 20px;"
+        "border-radius:8px;background:#f4f4f6;color:#111113;text-decoration:none;font-size:14px;font-weight:600}"
+        "a.btn:hover{background:#fff}</style></head><body><main class=\"card\">"
+        f"<h1>{escape(title)}</h1><div class=\"msg\">{escape(message)}</div>"
+        f"<a class=\"btn\" href=\"{escape(link_href)}\">{escape(link_label)}</a></main></body></html>"
+    )
+
+
+async def page_confirm_email(request: Request) -> HTMLResponse:
+    """Verify Supabase email confirmation token_hash links (type=signup/email)."""
+    token_hash = (request.query_params.get("token_hash") or "").strip()
+    otp_type = (request.query_params.get("type") or "signup").strip().lower()
+    if otp_type not in ("signup", "email"):
+        return HTMLResponse(
+            _confirm_email_html(
+                "Invalid link",
+                "This email confirmation link type is not supported.",
+                ok=False,
+            ),
+            status_code=400,
+        )
+    if not token_hash:
+        return HTMLResponse(
+            _confirm_email_html(
+                "Invalid link",
+                "Email confirmation link is invalid or missing.",
+                ok=False,
+            ),
+            status_code=400,
+        )
+
+    def _verify():
+        from services.supabase_client import create_anon_client
+
+        anon = create_anon_client()
+        return anon.auth.verify_otp({"token_hash": token_hash, "type": otp_type})
+
+    try:
+        otp_resp = await _run_in_pool(_verify)
+    except SupabaseConfigError:
+        return HTMLResponse(
+            _confirm_email_html(
+                "Verification unavailable",
+                "Email verification is temporarily unavailable. Please try again later.",
+                ok=False,
+            ),
+            status_code=503,
+        )
+    except Exception as exc:
+        logger.warning("Email confirmation verify_otp failed: %s", exc.__class__.__name__)
+        return HTMLResponse(
+            _confirm_email_html(
+                "Link expired or invalid",
+                "This email confirmation link is invalid or has expired. Please sign in or request a new link.",
+                ok=False,
+            ),
+            status_code=400,
+        )
+
+    user_obj = getattr(otp_resp, "user", None)
+    if user_obj is None and isinstance(otp_resp, dict):
+        user_obj = otp_resp.get("user")
+    if not user_obj:
+        return HTMLResponse(
+            _confirm_email_html(
+                "Link expired or invalid",
+                "This email confirmation link is invalid or has expired.",
+                ok=False,
+            ),
+            status_code=400,
+        )
+    return HTMLResponse(
+        _confirm_email_html(
+            "Email confirmed",
+            "Your email address has been verified. You can now sign in to DataDesk.",
+            ok=True,
+            link_href="/login?mode=login",
+            link_label="Sign In",
+        ),
+        status_code=200,
+    )
 
 
 async def page_workspace(request: Request) -> HTMLResponse:
@@ -727,9 +833,18 @@ async def api_export_excel(request: Request) -> Response:
         return JSONResponse({"error": "Invalid JSON request body."}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
-    columns = [str(c) for c in (body.get("columns") or [])][:50]
-    raw_rows = body.get("rows") or []
-    truncated = isinstance(raw_rows, list) and len(raw_rows) > _MAX_EXPORT_ROWS
+    raw_columns = body.get("columns")
+    if raw_columns is None:
+        raw_columns = []
+    if not isinstance(raw_columns, list):
+        return JSONResponse({"error": "columns must be a list."}, status_code=400)
+    raw_rows = body.get("rows")
+    if raw_rows is None:
+        raw_rows = []
+    if not isinstance(raw_rows, list):
+        return JSONResponse({"error": "rows must be a list."}, status_code=400)
+    columns = [str(c) for c in raw_columns][:50]
+    truncated = len(raw_rows) > _MAX_EXPORT_ROWS
     rows = [r for r in raw_rows[:_MAX_EXPORT_ROWS] if isinstance(r, dict)]
     sql_text = str(body.get("sql") or "")[:4000]
     filename = sanitize_filename(str(body.get("filename") or "nl2sql_result")) + ".xlsx"
@@ -761,9 +876,18 @@ async def api_export_pdf(request: Request) -> Response:
         return JSONResponse({"error": "Invalid JSON request body."}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "JSON request body must be an object."}, status_code=400)
-    columns = [str(c) for c in (body.get("columns") or [])][:50]
-    raw_rows = body.get("rows") or []
-    truncated = isinstance(raw_rows, list) and len(raw_rows) > _MAX_EXPORT_ROWS
+    raw_columns = body.get("columns")
+    if raw_columns is None:
+        raw_columns = []
+    if not isinstance(raw_columns, list):
+        return JSONResponse({"error": "columns must be a list."}, status_code=400)
+    raw_rows = body.get("rows")
+    if raw_rows is None:
+        raw_rows = []
+    if not isinstance(raw_rows, list):
+        return JSONResponse({"error": "rows must be a list."}, status_code=400)
+    columns = [str(c) for c in raw_columns][:50]
+    truncated = len(raw_rows) > _MAX_EXPORT_ROWS
     rows = [r for r in raw_rows[:_MAX_EXPORT_ROWS] if isinstance(r, dict)]
     sql_text = str(body.get("sql") or "")[:4000]
     query_label = str(body.get("query_label") or "SQL Query")[:80]
@@ -1499,6 +1623,22 @@ async def api_connections_test(request: Request) -> JSONResponse:
     body, err = await _read_json_object(request)
     if err is not None:
         return err
+    raw_port = body.get("port")
+    if raw_port is None or raw_port == "":
+        port_val = 0
+    elif isinstance(raw_port, bool):
+        return JSONResponse({"error": "port must be a valid integer."}, status_code=400)
+    elif isinstance(raw_port, int):
+        port_val = raw_port
+    elif isinstance(raw_port, str):
+        try:
+            port_val = int(raw_port.strip())
+        except ValueError:
+            return JSONResponse({"error": "port must be a valid integer."}, status_code=400)
+    else:
+        return JSONResponse({"error": "port must be a valid integer."}, status_code=400)
+    if port_val < 0 or port_val > 65535:
+        return JSONResponse({"error": "port must be between 0 and 65535."}, status_code=400)
     extra = {k: body.get(k) for k in ("warehouse", "schema_name", "role", "http_path", "account_id") if body.get(k)}
 
     def _worker():
@@ -1506,7 +1646,7 @@ async def api_connections_test(request: Request) -> JSONResponse:
             test_postgres_connection(
                 provider=str(body.get("provider") or "postgresql"),
                 host=str(body.get("host") or ""),
-                port=int(body.get("port") or 0),
+                port=port_val,
                 dbname=str(body.get("dbname") or ""),
                 db_user=str(body.get("db_user") or ""),
                 password=str(body.get("password") or ""),
@@ -1811,6 +1951,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
             if tenant_ctx is not None
             else {"enabled": False}
         )
+        effective_max_rows = _effective_max_rows(tenant_ctx)
         ai_token = set_ai_request_context(
             tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
             user_id=user.user_id,
@@ -1826,7 +1967,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
                     schema_text=schema_prompt,
                     allowed_tables=frozenset(permitted),
                     dialect=dialect,
-                    max_rows=MAX_RETURNED_ROWS,
+                    max_rows=effective_max_rows,
                     agent_config=agent_cfg,
                 )
             elif summary.provider == "mongodb":
@@ -1847,7 +1988,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
                     df = execute_mongodb_readonly(
                         host=summary.host, port=summary.port, dbname=summary.dbname,
                         db_user=summary.db_user, password=secret, query_json=json.dumps(spec),
-                        allowed_collections=frozenset(permitted), max_rows=MAX_RETURNED_ROWS,
+                        allowed_collections=frozenset(permitted), max_rows=effective_max_rows,
                     )
                     outcome = {
                         "status": "ok",
@@ -1870,7 +2011,7 @@ async def api_connections_query(request: Request) -> JSONResponse:
                     schema_text=schema_prompt,
                     allowed_tables=allowed_frozenset,
                     dialect=dialect,
-                    executor_fn=lambda _eng, sql_q, _params, max_rows=MAX_RETURNED_ROWS: execute_connector_readonly_query(
+                    executor_fn=lambda _eng, sql_q, _params, max_rows=effective_max_rows: execute_connector_readonly_query(
                         provider=summary.provider,
                         host=summary.host,
                         port=summary.port,
@@ -1883,11 +2024,11 @@ async def api_connections_query(request: Request) -> JSONResponse:
                         allowed_tables=allowed_frozenset,
                         max_rows=max_rows,
                     ),
-                    max_rows=MAX_RETURNED_ROWS,
+                    max_rows=effective_max_rows,
                     agent_config=agent_cfg,
                 )
             serialized = _apply_target_language(
-                _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
+                _serialize_outcome(outcome, row_cap=effective_max_rows),
                 provider=summary.provider,
                 target_lang=target_lang,
                 question=question,
@@ -1948,6 +2089,8 @@ def _execute_connection_manual_sql(
     extra: dict[str, Any],
     raw_sql: str,
     permitted: list[str],
+    *,
+    max_rows: int = MAX_RETURNED_ROWS,
 ) -> tuple[dict[str, Any], str]:
     """Validate and execute user-edited read-only SQL/Mongo query on a connection."""
     allowed_frozenset = frozenset(permitted)
@@ -1958,7 +2101,7 @@ def _execute_connection_manual_sql(
             engine,
             raw_sql,
             allowed_tables=allowed_frozenset,
-            max_rows=MAX_RETURNED_ROWS,
+            max_rows=max_rows,
         )
     elif summary.provider == "mongodb":
         df = execute_mongodb_readonly(
@@ -1969,7 +2112,7 @@ def _execute_connection_manual_sql(
             password=secret,
             query_json=raw_sql,
             allowed_collections=allowed_frozenset,
-            max_rows=MAX_RETURNED_ROWS,
+            max_rows=max_rows,
         )
         label = "MongoDB"
     else:
@@ -1984,14 +2127,14 @@ def _execute_connection_manual_sql(
             extra=extra,
             sql=raw_sql,
             allowed_tables=allowed_frozenset,
-            max_rows=MAX_RETURNED_ROWS,
+            max_rows=max_rows,
         )
     table = _serialize_dataframe(df)
     return {
         "status": "ok",
         "sql": raw_sql,
-        "truncated": table["row_count"] >= MAX_RETURNED_ROWS,
-        "row_cap": MAX_RETURNED_ROWS,
+        "truncated": table["row_count"] >= max_rows,
+        "row_cap": max_rows,
         "query_language_label": label,
         **table,
     }, label
@@ -2055,7 +2198,15 @@ async def api_connections_execute_sql(request: Request) -> JSONResponse:
                 background=bg_task,
             )
         try:
-            payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
+            payload, _label = _execute_connection_manual_sql(
+                summary,
+                engine,
+                secret,
+                extra,
+                raw_sql,
+                permitted,
+                max_rows=_effective_max_rows(tenant_ctx),
+            )
         except SQLValidationError as exc:
             bg_task = _manual_sql_log_task(
                 workspace_type="customer_postgres",
@@ -2322,6 +2473,7 @@ async def api_datasets_query(request: Request) -> JSONResponse:
             if tenant_ctx is not None
             else {"enabled": False}
         )
+        effective_max_rows = _effective_max_rows(tenant_ctx)
         ai_token = set_ai_request_context(
             tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
             user_id=user.user_id,
@@ -2337,14 +2489,14 @@ async def api_datasets_query(request: Request) -> JSONResponse:
                 allowed_tables=allowed_frozenset,
                 dialect="sqlite",
                 fallback_generator=lambda q: generate_sql_demo(q, schema_tables=allowed_frozenset),
-                executor_fn=lambda eng, sql, params, max_rows=MAX_RETURNED_ROWS: execute_readonly_sqlite_query(
+                executor_fn=lambda eng, sql, params, max_rows=effective_max_rows: execute_readonly_sqlite_query(
                     eng, sql, params, allowed_tables=allowed_frozenset, max_rows=max_rows
                 ),
-                max_rows=MAX_RETURNED_ROWS,
+                max_rows=effective_max_rows,
                 agent_config=agent_cfg,
             )
             serialized = _apply_target_language(
-                _serialize_outcome(outcome, row_cap=MAX_RETURNED_ROWS),
+                _serialize_outcome(outcome, row_cap=effective_max_rows),
                 provider="dataset",
                 target_lang=target_lang,
                 question=question,
@@ -2394,6 +2546,8 @@ def _execute_dataset_manual_sql(
     engine_factory: Any,
     raw_sql: str,
     role_tables: list[str],
+    *,
+    max_rows: int = MAX_RETURNED_ROWS,
 ) -> dict[str, Any]:
     """Validate and execute user-edited read-only SQLite SQL on an uploaded dataset."""
     allowed_frozenset = frozenset(role_tables)
@@ -2402,14 +2556,14 @@ def _execute_dataset_manual_sql(
         raw_sql,
         None,
         allowed_tables=allowed_frozenset,
-        max_rows=MAX_RETURNED_ROWS,
+        max_rows=max_rows,
     )
     table = _serialize_dataframe(df)
     return {
         "status": "ok",
         "sql": raw_sql,
-        "truncated": table["row_count"] >= MAX_RETURNED_ROWS,
-        "row_cap": MAX_RETURNED_ROWS,
+        "truncated": table["row_count"] >= max_rows,
+        "row_cap": max_rows,
         "query_language_label": "SQLite",
         **table,
     }
@@ -2473,7 +2627,12 @@ async def api_datasets_execute_sql(request: Request) -> JSONResponse:
             allowed_tables_filter=set(role_tables),
         )
         try:
-            payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
+            payload = _execute_dataset_manual_sql(
+                engine_factory,
+                raw_sql,
+                role_tables,
+                max_rows=_effective_max_rows(tenant_ctx),
+            )
         except SQLValidationError as exc:
             bg_task = _manual_sql_log_task(
                 workspace_type="customer_postgres",
@@ -2629,19 +2788,58 @@ async def api_dashboards_add_widget(request: Request) -> JSONResponse:
         return err
 
     def _worker():
+        source_type = str(body.get("source_type") or "").strip()
+        source_id = str(body.get("source_id") or "").strip()
+        tenant_id = tenant_ctx.tenant_id if tenant_ctx else None
+        if source_type == "connection":
+            if not source_id:
+                return JSONResponse({"error": "Widget source_id is required."}, status_code=400)
+            try:
+                summary, _engine, _secret, _extra = get_owned_connection_context(
+                    user_id=user.user_id,
+                    connection_id=source_id,
+                    tenant_id=tenant_id,
+                )
+            except ConnectionServiceError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=404)
+            base_permitted = summary.selected_tables or list(summary.cached_schema.keys())
+            has_access, permitted = filter_tables_for_role(
+                tenant_ctx,
+                source_type="connection",
+                source_id=summary.id,
+                source_tables=base_permitted,
+            )
+            if not has_access or not permitted:
+                return JSONResponse({"error": "Access denied for your role on this data source."}, status_code=403)
+        elif source_type == "dataset":
+            if not source_id:
+                return JSONResponse({"error": "Widget source_id is required."}, status_code=400)
+            owner_key = tenant_id if tenant_id else user.user_id
+            try:
+                _ef, _sp, base_tables = get_owned_dataset_context(owner_key, source_id)
+            except DatasetServiceError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=404)
+            has_access, role_tables = filter_tables_for_role(
+                tenant_ctx,
+                source_type="dataset",
+                source_id=source_id,
+                source_tables=sorted(base_tables),
+            )
+            if not has_access or not role_tables:
+                return JSONResponse({"error": "Access denied for your role on this dataset."}, status_code=403)
         try:
             widget = add_dashboard_widget(
                 user_id=user.user_id,
-                tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+                tenant_id=tenant_id,
                 dashboard_id=dashboard_id,
                 title=str(body.get("title") or ""),
-                source_type=str(body.get("source_type") or ""),
-                source_id=str(body.get("source_id") or ""),
+                source_type=source_type,
+                source_id=source_id,
                 saved_sql=str(body.get("saved_sql") or ""),
                 viz_type=str(body.get("viz_type") or "table"),
                 viz_config=body.get("viz_config") if isinstance(body.get("viz_config"), dict) else {},
             )
-        except DashboardServiceError as exc:
+        except (DashboardServiceError, SQLValidationError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"widget": widget}, status_code=201)
 
@@ -2724,7 +2922,15 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
             if not has_access or not permitted:
                 return JSONResponse({"error": "Access denied for your role on this data source."}, status_code=403)
             try:
-                payload, _label = _execute_connection_manual_sql(summary, engine, secret, extra, raw_sql, permitted)
+                payload, _label = _execute_connection_manual_sql(
+                    summary,
+                    engine,
+                    secret,
+                    extra,
+                    raw_sql,
+                    permitted,
+                    max_rows=_effective_max_rows(tenant_ctx),
+                )
             except (SQLValidationError, ConnectorError) as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             except Exception as exc:
@@ -2751,7 +2957,12 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
             allowed_tables_filter=set(role_tables),
         )
         try:
-            payload = _execute_dataset_manual_sql(engine_factory, raw_sql, role_tables)
+            payload = _execute_dataset_manual_sql(
+                engine_factory,
+                raw_sql,
+                role_tables,
+                max_rows=_effective_max_rows(tenant_ctx),
+            )
         except SQLValidationError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
@@ -3210,15 +3421,18 @@ async def api_tenant_billing_get(request: Request) -> JSONResponse:
             ctx = _resolve_tenant_ctx(user, request)
         except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
-        from services.billing_service import get_tenant_billing_summary
+        from services.billing_service import BillingBlockedError, get_tenant_billing_summary
 
-        return JSONResponse(
-            get_tenant_billing_summary(
-                ctx.tenant_id if ctx else None,
-                user_id=user.user_id,
-                is_admin=bool(ctx and ctx.is_admin),
+        try:
+            return JSONResponse(
+                get_tenant_billing_summary(
+                    ctx.tenant_id if ctx else None,
+                    user_id=user.user_id,
+                    is_admin=bool(ctx and ctx.is_admin),
+                )
             )
-        )
+        except BillingBlockedError as exc:
+            return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=503)
 
     return await _run_in_pool(_worker)
 
@@ -3241,6 +3455,7 @@ async def api_tenant_billing_update(request: Request) -> JSONResponse:
     def _worker():
         from services.billing_service import (
             BillingAccessError,
+            BillingBlockedError,
             BillingValidationError,
             update_tenant_billing_settings,
         )
@@ -3258,6 +3473,8 @@ async def api_tenant_billing_update(request: Request) -> JSONResponse:
                 allow_platform_fallback=body.get("allow_platform_fallback"),
             )
             return JSONResponse(summary)
+        except BillingBlockedError as exc:
+            return JSONResponse({"error": exc.safe_message, "code": exc.code}, status_code=503)
         except BillingAccessError as exc:
             return JSONResponse({"error": str(exc)}, status_code=403)
         except (BillingValidationError, ValueError) as exc:
@@ -3536,6 +3753,7 @@ routes = [
     Route("/", page_landing, methods=["GET"]),
     Route("/login", page_login, methods=["GET"]),
     Route("/reset-password", page_reset_password, methods=["GET"]),
+    Route("/confirm-email", page_confirm_email, methods=["GET"]),
     Route("/workspace", page_workspace, methods=["GET"]),
     Route("/app", page_app, methods=["GET"]),
     Route("/privacy", page_privacy, methods=["GET"]),

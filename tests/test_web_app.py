@@ -2642,6 +2642,499 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse(web_app._outcome_gave_answer({"status": "multi", "results": [{"status": "ok"}]}))
         self.assertFalse(web_app._outcome_gave_answer({"status": "clarify"}))
 
+    def test_med1_effective_max_rows_cap_for_non_export_roles(self):
+        import pandas as pd
+        from types import SimpleNamespace
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="u-1",
+            email="u@test.local",
+            full_name="Test User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        no_export_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-1",
+            role_name="Viewer",
+            is_admin=False,
+            can_query=True,
+            can_export=False,
+            can_manage_sources=False,
+            membership_active=True,
+        )
+        export_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-2",
+            role_name="Analyst",
+            is_admin=False,
+            can_query=True,
+            can_export=True,
+            can_manage_sources=False,
+            membership_active=True,
+        )
+        self.assertEqual(web_app._effective_max_rows(no_export_ctx), 50)
+        self.assertEqual(web_app._effective_max_rows(export_ctx), web_app.MAX_RETURNED_ROWS)
+        self.assertEqual(web_app._effective_max_rows(None), web_app.MAX_RETURNED_ROWS)
+
+        df_50 = pd.DataFrame([{"id": i} for i in range(50)])
+        conn_summary = SimpleNamespace(
+            id="conn-1",
+            provider="postgresql",
+            host="db.example.com",
+            port=5432,
+            dbname="app",
+            db_user="ro",
+            sslmode="require",
+            selected_tables=["orders"],
+            cached_schema={"orders": [{"column": "id", "type": "integer"}]},
+        )
+        captured_max_rows = []
+
+        def _fake_exec_ro(_eng, _sql, allowed_tables=None, max_rows=None):
+            captured_max_rows.append(max_rows)
+            return df_50
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=no_export_ctx),
+            patch("web_app.get_owned_connection_context", return_value=(conn_summary, object(), "sec", {})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+            patch("web_app.execute_read_only_query", side_effect=_fake_exec_ro),
+            patch("web_app._manual_sql_log_task", return_value=None),
+        ):
+            res_conn_sql = _run(
+                web_app.api_connections_execute_sql(
+                    _make_request(
+                        "POST",
+                        "/api/connections/conn-1/execute-sql",
+                        path_params={"conn_id": "conn-1"},
+                        json_body={"sql": "SELECT id FROM orders"},
+                    )
+                )
+            )
+        self.assertEqual(res_conn_sql.status_code, 200)
+        body_conn_sql = json.loads(res_conn_sql.body.decode("utf-8"))
+        self.assertEqual(captured_max_rows[-1], 50)
+        self.assertEqual(body_conn_sql["row_cap"], 50)
+        self.assertTrue(body_conn_sql["truncated"])
+
+        def _fake_intel(_q, _ef=None, **kwargs):
+            captured_max_rows.append(kwargs.get("max_rows"))
+            return {"status": "ok", "language": "en", "sql": "SELECT id FROM orders", "df": df_50}
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=no_export_ctx),
+            patch("web_app.get_owned_connection_context", return_value=(conn_summary, object(), "sec", {})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+            patch("web_app.process_intelligent_question", side_effect=_fake_intel),
+            patch("services.sql_agent.get_tenant_agent_settings", return_value={"enabled": False}),
+            patch("web_app.record_query_log"),
+            patch("web_app.write_audit_log"),
+        ):
+            res_conn_q = _run(
+                web_app.api_connections_query(
+                    _make_request(
+                        "POST",
+                        "/api/connections/conn-1/query",
+                        path_params={"conn_id": "conn-1"},
+                        json_body={"question": "list orders"},
+                    )
+                )
+            )
+        self.assertEqual(res_conn_q.status_code, 200)
+        body_conn_q = json.loads(res_conn_q.body.decode("utf-8"))
+        self.assertEqual(captured_max_rows[-1], 50)
+        self.assertEqual(body_conn_q["row_cap"], 50)
+        self.assertTrue(body_conn_q["truncated"])
+
+        def _fake_sqlite(_eng, _sql, _params, allowed_tables=None, max_rows=None):
+            captured_max_rows.append(max_rows)
+            return df_50
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=no_export_ctx),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: object(), "schema", {"sales"})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["sales"])),
+            patch("web_app.execute_readonly_sqlite_query", side_effect=_fake_sqlite),
+            patch("web_app._manual_sql_log_task", return_value=None),
+        ):
+            res_ds_sql = _run(
+                web_app.api_datasets_execute_sql(
+                    _make_request(
+                        "POST",
+                        "/api/datasets/ds-1/execute-sql",
+                        path_params={"dataset_id": "ds-1"},
+                        json_body={"sql": "SELECT id FROM sales"},
+                    )
+                )
+            )
+        self.assertEqual(res_ds_sql.status_code, 200)
+        body_ds_sql = json.loads(res_ds_sql.body.decode("utf-8"))
+        self.assertEqual(captured_max_rows[-1], 50)
+        self.assertEqual(body_ds_sql["row_cap"], 50)
+        self.assertTrue(body_ds_sql["truncated"])
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=no_export_ctx),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: object(), "schema", {"sales"})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["sales"])),
+            patch("web_app.process_intelligent_question", side_effect=_fake_intel),
+            patch("services.sql_agent.get_tenant_agent_settings", return_value={"enabled": False}),
+            patch("web_app.record_query_log"),
+            patch("web_app.write_audit_log"),
+        ):
+            res_ds_q = _run(
+                web_app.api_datasets_query(
+                    _make_request(
+                        "POST",
+                        "/api/datasets/ds-1/query",
+                        path_params={"dataset_id": "ds-1"},
+                        json_body={"question": "list sales"},
+                    )
+                )
+            )
+        self.assertEqual(res_ds_q.status_code, 200)
+        body_ds_q = json.loads(res_ds_q.body.decode("utf-8"))
+        self.assertEqual(captured_max_rows[-1], 50)
+        self.assertEqual(body_ds_q["row_cap"], 50)
+        self.assertTrue(body_ds_q["truncated"])
+
+        widget = {
+            "id": "w-1",
+            "source_type": "dataset",
+            "source_id": "ds-1",
+            "saved_sql": "SELECT id FROM sales",
+        }
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=no_export_ctx),
+            patch("web_app.get_dashboard_widget", return_value=widget),
+            patch("web_app.get_owned_dataset_context", return_value=(lambda: object(), "schema", {"sales"})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["sales"])),
+            patch("web_app.execute_readonly_sqlite_query", side_effect=_fake_sqlite),
+        ):
+            res_w = _run(
+                web_app.api_dashboards_refresh_widget(
+                    _make_request(
+                        "POST",
+                        "/api/dashboards/widgets/w-1/refresh",
+                        path_params={"widget_id": "w-1"},
+                    )
+                )
+            )
+        self.assertEqual(res_w.status_code, 200)
+        body_w = json.loads(res_w.body.decode("utf-8"))
+        self.assertEqual(captured_max_rows[-1], 50)
+        self.assertEqual(body_w["row_cap"], 50)
+        self.assertTrue(body_w["truncated"])
+
+    def test_med4_confirm_email_route_and_login_redirect(self):
+        from types import SimpleNamespace
+        from services.supabase_client import SupabaseConfigError
+
+        def _req_qs(qs: str) -> Request:
+            return Request(
+                {
+                    "type": "http",
+                    "method": "GET",
+                    "path": "/confirm-email",
+                    "query_string": qs.encode("utf-8"),
+                    "headers": [],
+                    "path_params": {},
+                    "client": ("127.0.0.1", 12345),
+                }
+            )
+
+        res_missing = _run(web_app.page_confirm_email(_req_qs("type=signup")))
+        self.assertEqual(res_missing.status_code, 400)
+
+        res_bad_type = _run(web_app.page_confirm_email(_req_qs("token_hash=abc&type=recovery")))
+        self.assertEqual(res_bad_type.status_code, 400)
+
+        mock_anon = MagicMock()
+        mock_anon.auth.verify_otp.return_value = SimpleNamespace(user={"id": "u-1"})
+        with patch("services.supabase_client.create_anon_client", return_value=mock_anon):
+            res_ok = _run(web_app.page_confirm_email(_req_qs("token_hash=tok123&type=signup")))
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertIn("Email confirmed", res_ok.body.decode("utf-8"))
+        mock_anon.auth.verify_otp.assert_called_once_with({"token_hash": "tok123", "type": "signup"})
+
+        mock_anon_email = MagicMock()
+        mock_anon_email.auth.verify_otp.return_value = SimpleNamespace(user={"id": "u-1"})
+        with patch("services.supabase_client.create_anon_client", return_value=mock_anon_email):
+            res_email = _run(web_app.page_confirm_email(_req_qs("token_hash=tok456&type=email")))
+        self.assertEqual(res_email.status_code, 200)
+        mock_anon_email.auth.verify_otp.assert_called_once_with({"token_hash": "tok456", "type": "email"})
+
+        mock_anon_fail = MagicMock()
+        mock_anon_fail.auth.verify_otp.side_effect = ValueError("expired")
+        with patch("services.supabase_client.create_anon_client", return_value=mock_anon_fail):
+            res_fail = _run(web_app.page_confirm_email(_req_qs("token_hash=bad&type=signup")))
+        self.assertEqual(res_fail.status_code, 400)
+
+        with patch("services.supabase_client.create_anon_client", side_effect=SupabaseConfigError("missing")):
+            res_cfg = _run(web_app.page_confirm_email(_req_qs("token_hash=tok&type=signup")))
+        self.assertEqual(res_cfg.status_code, 503)
+
+        route_paths = {r.path for r in web_app.routes}
+        self.assertIn("/confirm-email", route_paths)
+
+        login_html = _run(web_app.page_login(_make_request("GET", "/login"))).body.decode("utf-8")
+        self.assertIn('/confirm-email?token_hash=', login_html)
+        self.assertIn('queryType === "signup" || queryType === "email"', login_html)
+
+    def test_med20_add_widget_verifies_source_and_handles_sql_validation_error(self):
+        from types import SimpleNamespace
+        from services.connection_service import ConnectionServiceError
+        from services.dataset_service import DatasetServiceError
+        from services.sql_validation import SQLValidationError
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="u-1",
+            email="u@test.local",
+            full_name="Test User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        admin_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-1",
+            role_name="Admin",
+            is_admin=True,
+            can_query=True,
+            can_export=True,
+            can_manage_sources=True,
+            membership_active=True,
+        )
+
+        # Unowned/missing connection -> 404
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.get_owned_connection_context", side_effect=ConnectionServiceError("Not found")),
+        ):
+            res_404_c = _run(
+                web_app.api_dashboards_add_widget(
+                    _make_request(
+                        "POST",
+                        "/api/dashboards/d-1/widgets",
+                        path_params={"dashboard_id": "d-1"},
+                        json_body={
+                            "title": "W",
+                            "source_type": "connection",
+                            "source_id": "conn-missing",
+                            "saved_sql": "SELECT 1",
+                        },
+                    )
+                )
+            )
+        self.assertEqual(res_404_c.status_code, 404)
+
+        # Unowned/missing dataset -> 404
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.get_owned_dataset_context", side_effect=DatasetServiceError("Not found")),
+        ):
+            res_404_d = _run(
+                web_app.api_dashboards_add_widget(
+                    _make_request(
+                        "POST",
+                        "/api/dashboards/d-1/widgets",
+                        path_params={"dashboard_id": "d-1"},
+                        json_body={
+                            "title": "W",
+                            "source_type": "dataset",
+                            "source_id": "ds-missing",
+                            "saved_sql": "SELECT 1",
+                        },
+                    )
+                )
+            )
+        self.assertEqual(res_404_d.status_code, 404)
+
+        # SQLValidationError from add_dashboard_widget -> 400
+        conn_summary = SimpleNamespace(
+            id="conn-1",
+            selected_tables=["orders"],
+            cached_schema={"orders": [{"column": "id", "type": "integer"}]},
+        )
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.get_owned_connection_context", return_value=(conn_summary, object(), "sec", {})),
+            patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+            patch("web_app.add_dashboard_widget", side_effect=SQLValidationError("Only SELECT allowed")),
+        ):
+            res_400_sql = _run(
+                web_app.api_dashboards_add_widget(
+                    _make_request(
+                        "POST",
+                        "/api/dashboards/d-1/widgets",
+                        path_params={"dashboard_id": "d-1"},
+                        json_body={
+                            "title": "W",
+                            "source_type": "connection",
+                            "source_id": "conn-1",
+                            "saved_sql": "DELETE FROM orders",
+                        },
+                    )
+                )
+            )
+        self.assertEqual(res_400_sql.status_code, 400)
+
+    def test_med22_billing_endpoints_return_503_on_billing_blocked_error(self):
+        from services.billing_service import BillingBlockedError
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="u-1",
+            email="admin@test.local",
+            full_name="Admin User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        admin_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-1",
+            role_name="Admin",
+            is_admin=True,
+            can_query=True,
+            can_export=True,
+            can_manage_sources=True,
+            membership_active=True,
+        )
+        err = BillingBlockedError("billing_unavailable", "Billing service unavailable.", status_code=503)
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("services.billing_service.get_tenant_billing_summary", side_effect=err),
+        ):
+            res_get = _run(web_app.api_tenant_billing_get(_make_request("GET", "/api/tenant/billing")))
+        self.assertEqual(res_get.status_code, 503)
+        self.assertEqual(json.loads(res_get.body.decode("utf-8"))["code"], "billing_unavailable")
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_tenant_admin", return_value=(user, admin_ctx)),
+            patch("services.billing_service.update_tenant_billing_settings", side_effect=err),
+        ):
+            res_put = _run(
+                web_app.api_tenant_billing_update(
+                    _make_request("PUT", "/api/tenant/billing", json_body={"billing_mode": "platform_managed"})
+                )
+            )
+        self.assertEqual(res_put.status_code, 503)
+        self.assertEqual(json.loads(res_put.body.decode("utf-8"))["code"], "billing_unavailable")
+
+    def test_med23_export_list_validation_and_connection_test_port_validation(self):
+        from services.tenant_service import TenantContext
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._check_export_permission", return_value=None),
+        ):
+            for handler, path in (
+                (web_app.api_export_excel, "/api/export/excel"),
+                (web_app.api_export_pdf, "/api/export/pdf"),
+            ):
+                for bad_payload in (
+                    {"columns": "not-a-list", "rows": []},
+                    {"columns": {"a": 1}, "rows": []},
+                    {"columns": ["a"], "rows": "not-a-list"},
+                    {"columns": ["a"], "rows": 123},
+                ):
+                    with self.subTest(path=path, payload=bad_payload):
+                        res = _run(handler(_make_request("POST", path, json_body=bad_payload)))
+                        self.assertEqual(res.status_code, 400)
+
+        user = AuthenticatedUser(
+            user_id="u-1",
+            email="admin@test.local",
+            full_name="Admin User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        admin_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-1",
+            role_name="Admin",
+            is_admin=True,
+            can_query=True,
+            can_export=True,
+            can_manage_sources=True,
+            membership_active=True,
+        )
+        for bad_port in (True, False, "abc", {"p": 5432}, [5432], -1, 70000):
+            with (
+                self.subTest(bad_port=bad_port),
+                patch("web_app._rate_limit_response", return_value=None),
+                patch("web_app._require_verified_user", return_value=user),
+                patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+                patch("web_app.test_postgres_connection") as mock_test_conn,
+            ):
+                res = _run(
+                    web_app.api_connections_test(
+                        _make_request(
+                            "POST",
+                            "/api/connections/test",
+                            json_body={"provider": "postgresql", "host": "db.example.com", "port": bad_port},
+                        )
+                    )
+                )
+                self.assertEqual(res.status_code, 400)
+                mock_test_conn.assert_not_called()
+
+    def test_login_html_aria_radiogroup_and_roving_tabindex(self):
+        html = _run(web_app.page_login(_make_request("GET", "/login"))).body.decode("utf-8")
+        self.assertIn('class="mode-tabs su-mode-tabs" role="radiogroup" aria-label="Account type"', html)
+        self.assertIn('role="radio" aria-checked="true" tabindex="0" data-su-mode="solo"', html)
+        self.assertNotIn('aria-controls="form-signup" data-su-mode=', html)
+        self.assertIn('id="tab-login" role="tab" aria-selected="true" aria-controls="form-login" tabindex="0"', html)
+        self.assertIn('id="tab-signup" role="tab" aria-selected="false" aria-controls="form-signup" tabindex="-1"', html)
+        self.assertIn('b.setAttribute("tabindex", isAct ? "0" : "-1");', html)
+        self.assertIn('x.setAttribute("aria-checked", isAct ? "true" : "false");', html)
+        self.assertIn('e.key === "ArrowRight"', html)
+        self.assertIn('e.key === "ArrowLeft"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

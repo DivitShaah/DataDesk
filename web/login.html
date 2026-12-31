@@ -173,9 +173,9 @@ button,input{font-family:inherit;color:inherit}
       <p class="card-sub" id="auth-sub">Open your database workspace</p>
 
       <div class="mode-tabs" role="tablist" aria-label="Authentication modes">
-        <button type="button" class="mode-tab active" id="tab-login" role="tab" aria-selected="true" aria-controls="form-login" data-mode="login">Sign In</button>
-        <button type="button" class="mode-tab" id="tab-signup" role="tab" aria-selected="false" aria-controls="form-signup" data-mode="signup">Start Free</button>
-        <button type="button" class="mode-tab" id="tab-reset" role="tab" aria-selected="false" aria-controls="form-reset" data-mode="reset">Reset Key</button>
+        <button type="button" class="mode-tab active" id="tab-login" role="tab" aria-selected="true" aria-controls="form-login" tabindex="0" data-mode="login">Sign In</button>
+        <button type="button" class="mode-tab" id="tab-signup" role="tab" aria-selected="false" aria-controls="form-signup" tabindex="-1" data-mode="signup">Start Free</button>
+        <button type="button" class="mode-tab" id="tab-reset" role="tab" aria-selected="false" aria-controls="form-reset" tabindex="-1" data-mode="reset">Reset Key</button>
       </div>
 
       <div id="auth-feedback" class="feedback" role="status" aria-live="polite"></div>
@@ -212,10 +212,10 @@ button,input{font-family:inherit;color:inherit}
 
       <!-- SIGN UP FORM -->
       <form id="form-signup" class="hidden" role="tabpanel" aria-labelledby="tab-signup">
-        <div class="mode-tabs su-mode-tabs" role="tablist" aria-label="Account type">
-          <button type="button" class="mode-tab active" role="tab" aria-selected="true" aria-controls="form-signup" data-su-mode="solo">Solo</button>
-          <button type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="su-create-fields" data-su-mode="create_company">Create Company</button>
-          <button type="button" class="mode-tab" role="tab" aria-selected="false" aria-controls="su-join-fields" data-su-mode="join_company">Join via Invite</button>
+        <div class="mode-tabs su-mode-tabs" role="radiogroup" aria-label="Account type">
+          <button type="button" class="mode-tab active" role="radio" aria-checked="true" tabindex="0" data-su-mode="solo">Solo</button>
+          <button type="button" class="mode-tab" role="radio" aria-checked="false" tabindex="-1" data-su-mode="create_company">Create Company</button>
+          <button type="button" class="mode-tab" role="radio" aria-checked="false" tabindex="-1" data-su-mode="join_company">Join via Invite</button>
         </div>
         <div id="su-create-fields" class="field-grid-2 hidden">
           <div class="field">
@@ -325,6 +325,10 @@ button,input{font-family:inherit;color:inherit}
   if(tokenHash && queryType === "recovery"){
     if(overlay) overlay.classList.remove("hidden");
     window.location.replace("/reset-password?token_hash=" + encodeURIComponent(tokenHash) + "&type=recovery");
+    return;
+  } else if(tokenHash && (queryType === "signup" || queryType === "email")){
+    if(overlay) overlay.classList.remove("hidden");
+    window.location.replace("/confirm-email?token_hash=" + encodeURIComponent(tokenHash) + "&type=" + encodeURIComponent(queryType));
     return;
   } else if(authCode){
     if(overlay) overlay.classList.remove("hidden");
@@ -447,6 +451,7 @@ button,input{font-family:inherit;color:inherit}
       var isAct = b.dataset.mode === mode;
       b.classList.toggle("active", isAct);
       b.setAttribute("aria-selected", isAct ? "true" : "false");
+      b.setAttribute("tabindex", isAct ? "0" : "-1");
     });
     ["login","signup","reset"].forEach(function(m){ document.getElementById("form-"+m).classList.toggle("hidden", m !== mode); });
     document.getElementById("auth-heading").innerHTML = modeMeta[mode].h;
@@ -457,8 +462,22 @@ button,input{font-family:inherit;color:inherit}
     if(sw) sw.addEventListener("click", function(){ setMode(modeMeta[mode].next); });
   }
 
-  document.querySelectorAll("[data-mode]").forEach(function(b){
+  var modeTabs = Array.prototype.slice.call(document.querySelectorAll("[data-mode]"));
+  modeTabs.forEach(function(b, idx){
     b.addEventListener("click", function(){ setMode(b.dataset.mode); });
+    b.addEventListener("keydown", function(e){
+      var nextIdx = -1;
+      if(e.key === "ArrowRight") nextIdx = (idx + 1) % modeTabs.length;
+      else if(e.key === "ArrowLeft") nextIdx = (idx - 1 + modeTabs.length) % modeTabs.length;
+      else if(e.key === "Home") nextIdx = 0;
+      else if(e.key === "End") nextIdx = modeTabs.length - 1;
+      if(nextIdx >= 0){
+        e.preventDefault();
+        var target = modeTabs[nextIdx];
+        setMode(target.dataset.mode);
+        target.focus();
+      }
+    });
   });
   document.getElementById("to-reset-link").addEventListener("click", function(){ setMode("reset"); });
 
@@ -504,16 +523,32 @@ button,input{font-family:inherit;color:inherit}
   });
 
     var suMode = "solo";
-    document.querySelectorAll("[data-su-mode]").forEach(function(b){
-      b.addEventListener("click", function(){
-        suMode = b.dataset.suMode;
-        document.querySelectorAll("[data-su-mode]").forEach(function(x){
-          var isAct = x === b;
-          x.classList.toggle("active", isAct);
-          x.setAttribute("aria-selected", isAct ? "true" : "false");
-        });
-        document.getElementById("su-create-fields").classList.toggle("hidden", suMode !== "create_company");
-        document.getElementById("su-join-fields").classList.toggle("hidden", suMode !== "join_company");
+    var suTabs = Array.prototype.slice.call(document.querySelectorAll("[data-su-mode]"));
+    function setSuMode(nextMode){
+      suMode = nextMode;
+      suTabs.forEach(function(x){
+        var isAct = x.dataset.suMode === suMode;
+        x.classList.toggle("active", isAct);
+        x.setAttribute("aria-checked", isAct ? "true" : "false");
+        x.setAttribute("tabindex", isAct ? "0" : "-1");
+      });
+      document.getElementById("su-create-fields").classList.toggle("hidden", suMode !== "create_company");
+      document.getElementById("su-join-fields").classList.toggle("hidden", suMode !== "join_company");
+    }
+    suTabs.forEach(function(b, idx){
+      b.addEventListener("click", function(){ setSuMode(b.dataset.suMode); });
+      b.addEventListener("keydown", function(e){
+        var nextIdx = -1;
+        if(e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % suTabs.length;
+        else if(e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + suTabs.length) % suTabs.length;
+        else if(e.key === "Home") nextIdx = 0;
+        else if(e.key === "End") nextIdx = suTabs.length - 1;
+        if(nextIdx >= 0){
+          e.preventDefault();
+          var target = suTabs[nextIdx];
+          setSuMode(target.dataset.suMode);
+          target.focus();
+        }
       });
     });
     var consentEl = document.getElementById("su-consent");
