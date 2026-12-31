@@ -611,7 +611,7 @@ def filter_tables_for_role(
 
     allowed = set(str(t) for t in (entry.get("allowed_tables") or []))
     if not source_tables:
-        return bool(allowed), sorted(allowed)
+        return True, []
     filtered = [t for t in source_tables if t in allowed]
     return bool(filtered), filtered
 
@@ -1197,8 +1197,13 @@ def provision_company_member(
     actor_email: str = "",
 ) -> dict[str, Any]:
     """Allow a Company Admin to directly create a member with their own credentials & role."""
-    clean_email = (email or "").strip().lower()
-    if "@" not in clean_email or len(password or "") < 8:
+    from services.auth_service import AuthenticationError, _normalize_email
+
+    try:
+        clean_email = _normalize_email(email)
+    except AuthenticationError as exc:
+        raise TenantServiceError("Provide a valid email and a password of at least 8 characters.") from exc
+    if not password or not password.strip() or len(password) < 8:
         raise TenantServiceError("Provide a valid email and a password of at least 8 characters.")
     client = create_service_client()
     role_rows = (
@@ -1266,6 +1271,8 @@ def validate_pending_onboarding_request(
 ) -> dict[str, str] | None:
     """Validate create/join company signup parameters before auth user creation."""
     mode = (signup_mode or "").strip().lower()
+    if mode == "solo":
+        return None
     if mode == "join_company" or (invite_code or "").strip():
         clean_slug = slugify_company(company_slug)
         code = (invite_code or "").strip().upper()
@@ -1481,7 +1488,26 @@ def complete_pending_tenant_onboarding(
                                 "status": "recovery_required",
                                 "reason": "Your membership in this company has been disabled.",
                             }
-                        return {"status": "completed", "reason": ""}
+                        if not bool(target_tenant.get("is_active", True)):
+                            return {
+                                "status": "recovery_required",
+                                "reason": "This company workspace is currently inactive.",
+                            }
+                        tenant_info: dict[str, Any] = {
+                            "tenant_id": str(target_tenant.get("id") or ""),
+                            "tenant_name": str(target_tenant.get("name") or ""),
+                            "tenant_slug": str(target_tenant.get("slug") or ""),
+                        }
+                        try:
+                            resolved_ctx = resolve_user_tenant_context(
+                                str(user_id),
+                                requested_company_slug=slug,
+                            )
+                            if resolved_ctx is not None:
+                                tenant_info = resolved_ctx.to_dict()
+                        except (TenantAccessError, TenantServiceError):
+                            pass
+                        return {"status": "completed", "reason": "", "tenant": tenant_info}
                 ctx = join_tenant_with_invite(
                     user_id=str(user_id),
                     email=email,

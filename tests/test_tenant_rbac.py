@@ -1445,6 +1445,215 @@ class MultiTenantRbacTests(unittest.TestCase):
             with self.assertRaisesRegex(TenantServiceError, "non-admin"):
                 create_tenant_with_admin(user_id="u-1", company_name="Acme", company_slug="acme")
 
+    def test_provision_company_member_validates_email_and_whitespace_password(self):
+        from services.tenant_service import provision_company_member
+
+        with patch("services.tenant_service.create_service_client") as mock_client:
+            for bad_email in (
+                "a b@example.com",
+                "a@b@example.com",
+                "@example.com",
+                "a@.",
+                "a@.b",
+                "a@b.",
+                "a@b..c",
+            ):
+                with self.assertRaises(TenantServiceError, msg=f"Should reject {bad_email!r}"):
+                    provision_company_member(
+                        tenant_id="t-acme",
+                        role_id="r-sales",
+                        email=bad_email,
+                        full_name="Test",
+                        password="Password123!",
+                    )
+            with self.assertRaises(TenantServiceError):
+                provision_company_member(
+                    tenant_id="t-acme",
+                    role_id="r-sales",
+                    email="valid@acme.com",
+                    full_name="Test",
+                    password="        ",
+                )
+            mock_client.assert_not_called()
+
+    def test_filter_tables_for_role_empty_source_tables_returns_empty_not_ghost_tables(self):
+        sales_ctx = TenantContext(
+            tenant_id="t-acme",
+            tenant_name="Acme Corp",
+            tenant_slug="acme-corp",
+            role_id="r-sales",
+            role_name="Sales",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=True,
+        )
+        perm_map = {
+            ("connection", "conn-empty"): {
+                "allow_all_tables": False,
+                "allowed_tables": ["ghost_table_1", "ghost_table_2"],
+            }
+        }
+        has_access, tables = filter_tables_for_role(
+            sales_ctx,
+            source_type="connection",
+            source_id="conn-empty",
+            source_tables=[],
+            perm_map=perm_map,
+        )
+        self.assertTrue(has_access)
+        self.assertEqual(tables, [])
+
+    def test_validate_pending_onboarding_request_respects_explicit_solo_mode(self):
+        from services.tenant_service import validate_pending_onboarding_request
+
+        with patch("services.tenant_service.create_service_client") as mock_client:
+            self.assertIsNone(
+                validate_pending_onboarding_request(
+                    signup_mode="solo",
+                    email="solo@example.com",
+                    company_name="Acme Corp",
+                    company_slug="acme-corp",
+                )
+            )
+            self.assertIsNone(
+                validate_pending_onboarding_request(
+                    signup_mode="SOLO",
+                    email="solo@example.com",
+                    company_slug="acme-corp",
+                    invite_code="NL2-CODE",
+                )
+            )
+            mock_client.assert_not_called()
+
+    def test_complete_pending_onboarding_join_existing_member_checks_tenant_active_and_returns_tenant(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from services.tenant_service import complete_pending_tenant_onboarding
+
+        def _make_client(tenant_active: bool):
+            pending_rows = [
+                {
+                    "user_id": "u-join",
+                    "mode": "join_company",
+                    "company_name": "",
+                    "company_slug": "acme",
+                    "invite_code": "NL2-CODE",
+                    "email": "u@acme.com",
+                    "claim_token": None,
+                    "claimed_at": None,
+                    "claim_expires_at": None,
+                    "expires_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+                }
+            ]
+            tables = {
+                "pending_tenant_onboarding": pending_rows,
+                "tenants": [{"id": "t-acme", "name": "Acme Corp", "slug": "acme", "is_active": tenant_active}],
+                "tenant_memberships": [
+                    {"id": "m-1", "tenant_id": "t-acme", "user_id": "u-join", "role_id": "r-sales", "is_active": True}
+                ],
+                "tenant_roles": [
+                    {
+                        "id": "r-sales",
+                        "tenant_id": "t-acme",
+                        "name": "Sales",
+                        "is_admin": False,
+                        "can_manage_sources": False,
+                        "can_query": True,
+                        "can_export": True,
+                    }
+                ],
+            }
+
+            class _Q:
+                def __init__(self, name):
+                    self._name = name
+                    self._op = None
+                    self._payload = None
+                    self._filters = []
+
+                def select(self, *_a):
+                    self._op = "select"
+                    return self
+
+                def update(self, payload):
+                    self._op = "update"
+                    self._payload = dict(payload)
+                    return self
+
+                def delete(self):
+                    self._op = "delete"
+                    return self
+
+                def eq(self, col, val):
+                    self._filters.append(("eq", col, val))
+                    return self
+
+                def is_(self, col, val):
+                    self._filters.append(("is", col, val))
+                    return self
+
+                def in_(self, col, vals):
+                    self._filters.append(("in", col, list(vals)))
+                    return self
+
+                def order(self, *_a, **_kw):
+                    return self
+
+                def limit(self, *_a):
+                    return self
+
+                def _match(self, row):
+                    for kind, col, val in self._filters:
+                        if kind == "eq" and row.get(col) != val:
+                            return False
+                        if kind == "is" and val == "null" and row.get(col) is not None:
+                            return False
+                        if kind == "in" and row.get(col) not in val:
+                            return False
+                    return True
+
+                def execute(self):
+                    rows = tables.setdefault(self._name, [])
+                    if self._op == "select":
+                        return SimpleNamespace(data=[dict(r) for r in rows if self._match(r)])
+                    if self._op == "update":
+                        out = []
+                        for r in rows:
+                            if self._match(r):
+                                r.update(self._payload)
+                                out.append(dict(r))
+                        return SimpleNamespace(data=out)
+                    if self._op == "delete":
+                        tables[self._name] = [r for r in rows if not self._match(r)]
+                        return SimpleNamespace(data=[])
+                    return SimpleNamespace(data=[])
+
+            return SimpleNamespace(table=lambda name: _Q(name))
+
+        # 1. Existing active member on INACTIVE tenant -> recovery_required
+        with patch("services.tenant_service.create_service_client", return_value=_make_client(tenant_active=False)):
+            res_inact = complete_pending_tenant_onboarding(
+                user_id="u-join",
+                email="u@acme.com",
+                email_verified=True,
+            )
+            self.assertEqual(res_inact["status"], "recovery_required")
+            self.assertIn("inactive", res_inact["reason"].lower())
+
+        # 2. Existing active member on ACTIVE tenant -> completed with tenant dict
+        with patch("services.tenant_service.create_service_client", return_value=_make_client(tenant_active=True)):
+            res_ok = complete_pending_tenant_onboarding(
+                user_id="u-join",
+                email="u@acme.com",
+                email_verified=True,
+            )
+            self.assertEqual(res_ok["status"], "completed")
+            self.assertIn("tenant", res_ok)
+            self.assertEqual(res_ok["tenant"]["tenant_id"], "t-acme")
+            self.assertEqual(res_ok["tenant"]["tenant_slug"], "acme")
+            self.assertEqual(res_ok["tenant"]["role_name"], "Sales")
+
 
 if __name__ == "__main__":
     unittest.main()

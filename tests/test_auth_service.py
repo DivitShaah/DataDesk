@@ -11,6 +11,7 @@ from services.auth_service import (
     AuthenticationError,
     _SESSION_CACHE,
     _SESSION_USER_KEYS,
+    _normalize_email,
     _session_cache_key,
     complete_password_reset_with_token_hash,
     delete_user_account,
@@ -939,6 +940,66 @@ class AuthServiceTests(unittest.TestCase):
         self.assertEqual(results, ["blocked", "deleted"])
         active_admins = [m for m in memberships if m["is_active"] and m["role_id"] == "r-admin"]
         self.assertEqual(len(active_admins), 1)
+
+    def test_rejects_whitespace_only_passwords(self):
+        user = AuthenticatedUser(
+            user_id="uid-1",
+            email="user@example.com",
+            full_name="Alice",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-1",
+            refresh_token="ref-1",
+        )
+        for bad_pw in ("        ", "\t\n      "):
+            with self.assertRaises(AuthenticationError):
+                sign_up(
+                    "user@example.com",
+                    bad_pw,
+                    anon_client_factory=lambda: self.anon,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaises(AuthenticationError):
+                update_user_password(
+                    user,
+                    bad_pw,
+                    current_password="old-password",
+                    anon_client_factory=lambda: self.anon,
+                    service_client_factory=lambda: self.svc,
+                )
+            with self.assertRaises(AuthenticationError):
+                complete_password_reset_with_token_hash(
+                    "valid-hash",
+                    bad_pw,
+                    anon_client_factory=lambda: self.anon,
+                    service_client_factory=lambda: self.svc,
+                )
+
+    def test_normalize_email_rejects_malformed_and_accepts_valid(self):
+        for bad_email in (
+            "",
+            "   ",
+            "plain",
+            "a b@example.com",
+            "a@b c.com",
+            "a@b@example.com",
+            "@example.com",
+            "a@.",
+            "a@.b",
+            "a@b.",
+            "a@b..c",
+            "a@domain",
+        ):
+            with self.assertRaises(AuthenticationError, msg=f"Should reject {bad_email!r}"):
+                _normalize_email(bad_email)
+
+        self.assertEqual(_normalize_email("  User@Example.COM "), "user@example.com")
+        self.assertEqual(
+            _normalize_email("first.last+tag@sub.example.co.uk"),
+            "first.last+tag@sub.example.co.uk",
+        )
+        self.assertEqual(_normalize_email("user@tenant-a.example"), "user@tenant-a.example")
 
 
 if __name__ == "__main__":

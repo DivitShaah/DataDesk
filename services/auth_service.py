@@ -89,7 +89,17 @@ def _safe_utc_now_iso() -> str:
 
 def _normalize_email(email: str) -> str:
     cleaned = (email or "").strip().lower()
-    if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+    parts = cleaned.split("@")
+    if (
+        len(parts) != 2
+        or any(ch.isspace() for ch in cleaned)
+        or not parts[0]
+        or not parts[1]
+        or "." not in parts[1]
+        or parts[1].startswith(".")
+        or parts[1].endswith(".")
+        or ".." in parts[1]
+    ):
         raise AuthenticationError("Please enter a valid email address.")
     return cleaned
 
@@ -219,7 +229,7 @@ def sign_up(
 ) -> dict[str, Any]:
     """Register a new Supabase Auth user (always provisioned as standard 'user' role)."""
     cleaned_email = _normalize_email(email)
-    if not password or len(password) < 8:
+    if not password or not password.strip() or len(password) < 8:
         raise AuthenticationError("Password must be at least 8 characters long.")
 
     import re as _re
@@ -656,7 +666,7 @@ def complete_password_reset_with_token_hash(
     clean_hash = (token_hash or "").strip()
     if not clean_hash:
         raise AuthenticationError("Password reset link is invalid or missing.")
-    if not new_password or len(new_password) < 8:
+    if not new_password or not new_password.strip() or len(new_password) < 8:
         raise AuthenticationError("New password must be at least 8 characters long.")
 
     try:
@@ -726,7 +736,7 @@ def update_user_password(
     """Update the authenticated user's password after current_password or recent Google-only sign-in."""
     if user is None or not user.user_id:
         raise AuthenticationError("You must be signed in to update your password.")
-    if not new_password or len(new_password) < 8:
+    if not new_password or not new_password.strip() or len(new_password) < 8:
         raise AuthenticationError("New password must be at least 8 characters long.")
 
     _verify_reauth(
