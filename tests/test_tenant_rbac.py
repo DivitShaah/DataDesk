@@ -829,6 +829,9 @@ class MultiTenantRbacTests(unittest.TestCase):
             def eq(self, *_a):
                 return self
 
+            def order(self, *_a, **_kw):
+                return self
+
             def execute(self):
                 raise self._exc
 
@@ -1230,6 +1233,9 @@ class MultiTenantRbacTests(unittest.TestCase):
             def in_(self, *_a):
                 return self
 
+            def order(self, *_a, **_kw):
+                return self
+
             def execute(self):
                 return type("R", (), {"data": self._rows})()
 
@@ -1309,6 +1315,135 @@ class MultiTenantRbacTests(unittest.TestCase):
                 res = _run(web_app.api_tenant_member_active(req))
                 self.assertEqual(res.status_code, 200)
                 self.assertEqual(mock_active.call_args.kwargs.get("actor_email"), "admin@acme.com")
+
+    def test_update_tenant_role_blocks_stripping_admin_permissions(self):
+        from services.tenant_service import update_tenant_role
+
+        class _FakeRoleQuery:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def select(self, *_a):
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                return type("R", (), {"data": self._rows})()
+
+        class _FakeClient:
+            def table(self, _name):
+                return _FakeRoleQuery(
+                    [
+                        {
+                            "id": "r-admin",
+                            "name": "Company Admin",
+                            "description": "Admin",
+                            "is_admin": True,
+                            "can_manage_sources": True,
+                            "can_query": True,
+                            "can_export": True,
+                        }
+                    ]
+                )
+
+        with patch("services.tenant_service.create_service_client", return_value=_FakeClient()):
+            for flag in ("can_manage_sources", "can_query", "can_export"):
+                with self.assertRaisesRegex(TenantServiceError, "Company Admin role permissions"):
+                    update_tenant_role(tenant_id="t-acme", role_id="r-admin", **{flag: False})
+
+    def test_resolve_user_tenant_context_orders_memberships_by_created_at(self):
+        from services.tenant_service import resolve_user_tenant_context
+
+        order_calls = []
+
+        class _FakeQuery:
+            def __init__(self, table_name, rows):
+                self._table_name = table_name
+                self._rows = rows
+
+            def select(self, *_a):
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def in_(self, *_a):
+                return self
+
+            def order(self, col, desc=False):
+                order_calls.append((self._table_name, col, desc))
+                return self
+
+            def execute(self):
+                return type("R", (), {"data": self._rows})()
+
+        class _FakeClient:
+            def __init__(self):
+                self._tables = {
+                    "tenant_memberships": [
+                        {"tenant_id": "t-1", "role_id": "r-1", "is_active": True, "created_at": "2026-01-01T00:00:00Z"}
+                    ],
+                    "tenants": [{"id": "t-1", "name": "Acme", "slug": "acme", "is_active": True}],
+                    "tenant_roles": [{"id": "r-1", "name": "Sales", "is_admin": False, "can_manage_sources": False}],
+                }
+
+            def table(self, name):
+                return _FakeQuery(name, self._tables.get(name, []))
+
+        with patch("services.tenant_service.create_service_client", return_value=_FakeClient()):
+            ctx = resolve_user_tenant_context("u-1")
+            self.assertIsNotNone(ctx)
+            self.assertEqual(ctx.tenant_id, "t-1")
+        self.assertIn(("tenant_memberships", "created_at", False), order_calls)
+
+    def test_create_tenant_with_admin_rejects_inactive_or_non_admin_existing_membership(self):
+        from services.tenant_service import create_tenant_with_admin
+
+        class _FakeQuery:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def select(self, *_a):
+                return self
+
+            def eq(self, *_a):
+                return self
+
+            def limit(self, *_a):
+                return self
+
+            def execute(self):
+                return type("R", (), {"data": self._rows})()
+
+        class _FakeClient:
+            def __init__(self, *, tenant_active: bool, role_is_admin: bool):
+                self._tables = {
+                    "tenants": [{"id": "t-1", "name": "Acme", "slug": "acme", "is_active": tenant_active}],
+                    "tenant_memberships": [{"id": "m-1", "tenant_id": "t-1", "user_id": "u-1", "role_id": "r-1", "is_active": True}],
+                    "tenant_roles": [{"id": "r-1", "name": "Role", "is_admin": role_is_admin, "can_manage_sources": role_is_admin}],
+                }
+
+            def table(self, name):
+                return _FakeQuery(self._tables.get(name, []))
+
+        with patch(
+            "services.tenant_service.create_service_client",
+            return_value=_FakeClient(tenant_active=False, role_is_admin=True),
+        ):
+            with self.assertRaisesRegex(TenantServiceError, "inactive"):
+                create_tenant_with_admin(user_id="u-1", company_name="Acme", company_slug="acme")
+
+        with patch(
+            "services.tenant_service.create_service_client",
+            return_value=_FakeClient(tenant_active=True, role_is_admin=False),
+        ):
+            with self.assertRaisesRegex(TenantServiceError, "non-admin"):
+                create_tenant_with_admin(user_id="u-1", company_name="Acme", company_slug="acme")
 
 
 if __name__ == "__main__":

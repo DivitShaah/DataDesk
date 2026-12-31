@@ -808,6 +808,138 @@ class AuthServiceTests(unittest.TestCase):
         active_admins = [m for m in memberships if m["is_active"] and roles[m["role_id"]]["is_admin"]]
         self.assertGreaterEqual(len(active_admins), 1)
 
+    def test_complete_password_reset_blocks_disabled_account_before_password_update(self):
+        update_calls = []
+
+        class _FakeAdmin:
+            def update_user_by_id(self, uid, attrs):
+                update_calls.append((uid, attrs))
+
+        class _FakeAnonAuth:
+            def verify_otp(self, _payload):
+                return SimpleNamespace(
+                    session=SimpleNamespace(access_token="acc-1", refresh_token="ref-1"),
+                    user=SimpleNamespace(id="uid-disabled", email="disabled@example.com"),
+                )
+
+        svc = _FakeServiceClient()
+        svc.tables["user_profiles"].append(
+            {
+                "id": "uid-disabled",
+                "email": "disabled@example.com",
+                "full_name": "Disabled",
+                "role": "user",
+                "is_active": False,
+            }
+        )
+        svc.auth = SimpleNamespace(admin=_FakeAdmin())
+        anon = SimpleNamespace(auth=_FakeAnonAuth())
+
+        with self.assertRaisesRegex(AuthenticationError, "disabled"):
+            complete_password_reset_with_token_hash(
+                "tok-hash-1",
+                "NewStrongPass123",
+                anon_client_factory=lambda: anon,
+                service_client_factory=lambda: svc,
+            )
+        self.assertEqual(update_calls, [])
+
+    def test_concurrent_delete_user_account_prevents_zero_active_admins(self):
+        lock = threading.Lock()
+        memberships = [
+            {"tenant_id": "t-del", "user_id": "admin-a", "role_id": "r-admin", "is_active": True},
+            {"tenant_id": "t-del", "user_id": "admin-b", "role_id": "r-admin", "is_active": True},
+        ]
+
+        class _DeleteRaceQuery:
+            def __init__(self, table_name):
+                self._table_name = table_name
+                self._filters = []
+
+            def select(self, *_args):
+                return self
+
+            def eq(self, col, val):
+                self._filters.append((col, val))
+                return self
+
+            def insert(self, payload):
+                return self
+
+            def execute(self):
+                if self._table_name != "tenant_memberships":
+                    return SimpleNamespace(data=[])
+                with lock:
+                    out = []
+                    for m in memberships:
+                        if all(m.get(k) == v for k, v in self._filters):
+                            row = dict(m)
+                            row["tenant_roles"] = {"is_admin": row["role_id"] == "r-admin"}
+                            out.append(row)
+                    return SimpleNamespace(data=out)
+
+        class _DeleteRaceAdmin:
+            def delete_user(self, uid):
+                with lock:
+                    for m in memberships:
+                        if m["user_id"] == uid:
+                            m["is_active"] = False
+
+        class _DeleteRaceClient:
+            def __init__(self):
+                self.auth = SimpleNamespace(admin=_DeleteRaceAdmin())
+
+            def table(self, name):
+                return _DeleteRaceQuery(name)
+
+        client = _DeleteRaceClient()
+        user_a = AuthenticatedUser(
+            user_id="admin-a",
+            email="a@example.com",
+            full_name="Admin A",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-a",
+            refresh_token="ref-a",
+        )
+        user_b = AuthenticatedUser(
+            user_id="admin-b",
+            email="b@example.com",
+            full_name="Admin B",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-b",
+            refresh_token="ref-b",
+        )
+
+        def _delete(u):
+            try:
+                delete_user_account(
+                    u,
+                    "DELETE",
+                    "CurrentPass123",
+                    anon_client_factory=lambda: self.anon,
+                    service_client_factory=lambda: client,
+                )
+                return "deleted"
+            except AuthenticationError:
+                return "blocked"
+
+        with (
+            patch("services.auth_service._verify_reauth"),
+            patch("services.auth_service.write_audit_log"),
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_delete, user_a)
+                f2 = pool.submit(_delete, user_b)
+                results = sorted([f1.result(), f2.result()])
+
+        self.assertEqual(results, ["blocked", "deleted"])
+        active_admins = [m for m in memberships if m["is_active"] and m["role_id"] == "r-admin"]
+        self.assertEqual(len(active_admins), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

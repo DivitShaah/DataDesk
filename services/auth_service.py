@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -677,8 +678,19 @@ def complete_password_reset_with_token_hash(
 
     try:
         svc = service_client_factory()
+        prof_rows = (
+            svc.table("user_profiles")
+            .select("is_active")
+            .eq("id", str(user_id))
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if prof_rows and not prof_rows[0].get("is_active", True):
+            raise AuthenticationError("Your account has been disabled.")
         svc.auth.admin.update_user_by_id(str(user_id), {"password": new_password})
-    except SupabaseConfigError:
+    except (SupabaseConfigError, AuthenticationError):
         raise
     except Exception as exc:
         logger.warning("Password recovery update failed for user_id=%s: %s", user_id, exc.__class__.__name__)
@@ -745,7 +757,7 @@ def update_user_password(
     )
 
 
-def _ensure_user_not_last_active_admin(svc: Any, user_id: str) -> None:
+def _ensure_user_not_last_active_admin(svc: Any, user_id: str) -> list[str]:
     try:
         my_memberships = (
             svc.table("tenant_memberships")
@@ -759,17 +771,19 @@ def _ensure_user_not_last_active_admin(svc: Any, user_id: str) -> None:
     except Exception as exc:
         low = str(exc).lower()
         if "pgrst205" in low or "42p01" in low or "does not exist" in low:
-            return
+            return []
         logger.warning("Could not verify tenant admin status before account deletion: %s", exc.__class__.__name__)
         raise AuthenticationError("Could not verify workspace admin status. Please try again.") from exc
 
-    admin_tenant_ids = [
-        str(m["tenant_id"])
-        for m in my_memberships
-        if m.get("tenant_id")
-        and isinstance(m.get("tenant_roles"), dict)
-        and m["tenant_roles"].get("is_admin")
-    ]
+    admin_tenant_ids = sorted(
+        {
+            str(m["tenant_id"])
+            for m in my_memberships
+            if m.get("tenant_id")
+            and isinstance(m.get("tenant_roles"), dict)
+            and m["tenant_roles"].get("is_admin")
+        }
+    )
     for tid in admin_tenant_ids:
         members = (
             svc.table("tenant_memberships")
@@ -792,6 +806,7 @@ def _ensure_user_not_last_active_admin(svc: Any, user_id: str) -> None:
                 "Cannot delete your account while you are the last active Company Admin. "
                 "Promote another member to Company Admin first."
             )
+    return admin_tenant_ids
 
 
 def delete_user_account(
@@ -815,16 +830,23 @@ def delete_user_account(
         action_label="delete your account",
     )
 
-    svc = service_client_factory()
-    _ensure_user_not_last_active_admin(svc, str(user.user_id))
+    from services.tenant_service import _get_tenant_admin_lock
 
-    try:
-        svc.auth.admin.delete_user(str(user.user_id))
-    except SupabaseConfigError:
-        raise
-    except Exception as exc:
-        logger.warning("Account deletion failed for user_id=%s: %s", user.user_id, exc.__class__.__name__)
-        raise AuthenticationError("Could not delete your account right now.") from exc
+    svc = service_client_factory()
+    # Serialize last-active-admin check + deletion per tenant (sorted to avoid deadlocks).
+    candidate_tenant_ids = _ensure_user_not_last_active_admin(svc, str(user.user_id))
+
+    with contextlib.ExitStack() as stack:
+        for tid in sorted(set(candidate_tenant_ids)):
+            stack.enter_context(_get_tenant_admin_lock(tid))
+        _ensure_user_not_last_active_admin(svc, str(user.user_id))
+        try:
+            svc.auth.admin.delete_user(str(user.user_id))
+        except SupabaseConfigError:
+            raise
+        except Exception as exc:
+            logger.warning("Account deletion failed for user_id=%s: %s", user.user_id, exc.__class__.__name__)
+            raise AuthenticationError("Could not delete your account right now.") from exc
 
     evict_user_sessions(user.user_id)
     # auth.users row is already deleted, so omit FK user_id and record deleted_user_id in detail.

@@ -190,7 +190,11 @@ def create_tenant_with_admin(
                 or []
             )
             if role_rows:
+                if not bool(existing_tenant.get("is_active", True)):
+                    raise TenantServiceError("This company workspace is inactive.")
                 role = role_rows[0]
+                if not bool(role.get("is_admin")):
+                    raise TenantServiceError("You already belong to this company with a non-admin role.")
                 return TenantContext(
                     tenant_id=existing_tid,
                     tenant_name=str(existing_tenant.get("name") or name),
@@ -498,6 +502,7 @@ def resolve_user_tenant_context(
             client.table("tenant_memberships")
             .select("*")
             .eq("user_id", user_id)
+            .order("created_at", desc=False)
             .execute()
             .data
             or []
@@ -790,6 +795,10 @@ def update_tenant_role(
     cur = existing[0]
     if cur.get("is_admin") and is_admin is False:
         raise TenantServiceError("Company Admin role cannot be stripped of admin privileges.")
+    if cur.get("is_admin") and (
+        can_manage_sources is False or can_query is False or can_export is False
+    ):
+        raise TenantServiceError("Company Admin role permissions cannot be removed.")
     if is_admin is True and not cur.get("is_admin"):
         raise TenantServiceError("Cannot promote a custom role to Company Admin.")
     updates: dict[str, Any] = {}
