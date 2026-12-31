@@ -739,8 +739,20 @@ def _pinned_http_post_json(
     raise ConnectorError("Could not reach connector endpoint.") from last_err
 
 
-def _clickhouse_query(host: str, port: int, dbname: str, db_user: str, password: str, sql: str) -> tuple[list[str], list[dict[str, Any]]]:
-    scheme = "http" if int(port) in (80, 8123) else "https"
+def _clickhouse_query(
+    host: str,
+    port: int,
+    dbname: str,
+    db_user: str,
+    password: str,
+    sql: str,
+    sslmode: str = "require",
+) -> tuple[list[str], list[dict[str, Any]]]:
+    mode = (sslmode or "require").strip().lower()
+    if mode in ("disable", "allow"):
+        scheme = "http" if int(port) in (80, 8123) else "https"
+    else:
+        scheme = "https"
     qs = urllib.parse.urlencode({"database": dbname, "default_format": "JSON"})
     clean_host = _extract_hostname(host)
     url_host = _bracket_ipv6_host(clean_host)
@@ -1091,7 +1103,7 @@ def test_connector_connection(
         finally:
             conn.close()
     elif provider == "clickhouse":
-        _clickhouse_query(host, port or 8443, dbname or "default", db_user or "default", password, "SELECT 1")
+        _clickhouse_query(host, port or 8443, dbname or "default", db_user or "default", password, "SELECT 1", sslmode=sslmode)
     elif provider == "turso":
         _turso_query(host, password, "SELECT 1")
     elif provider == "cloudflare_d1":
@@ -1186,6 +1198,7 @@ def discover_connector_schema(
         _cols, rows = _clickhouse_query(
             host, port or 8443, dbname or "default", db_user or "default", password,
             f"SELECT table, name, type FROM system.columns WHERE database = '{_escape_sql_literal(dbname or 'default')}' ORDER BY table, position",
+            sslmode=sslmode,
         )
         for r in rows:
             schema.setdefault(str(r["table"]), []).append({"column": str(r["name"]), "type": str(r["type"])})
@@ -1399,7 +1412,44 @@ def execute_connector_readonly_query(
             query_json=sql, allowed_collections=allowed_tables, max_rows=max_rows,
         )
 
-    ast = parse_read_only_select(sql, allowed_tables=allowed_tables, dialect=dialect)
+    allowed_schemas: frozenset[str] | None = None
+    allowed_catalogs: frozenset[str] | None = None
+    if provider == "databricks":
+        cat = str(dbname or "").replace("`", "").strip()
+        sch = str(extra.get("schema_name") or "").replace("`", "").strip()
+        if cat:
+            allowed_catalogs = frozenset({cat})
+        if sch:
+            allowed_schemas = frozenset({sch})
+    elif provider == "snowflake":
+        sch = str(extra.get("schema_name") or "PUBLIC").strip()
+        if dbname and str(dbname).strip():
+            allowed_catalogs = frozenset({str(dbname).strip()})
+        if sch:
+            allowed_schemas = frozenset({sch})
+    elif provider == "bigquery":
+        if dbname and str(dbname).strip():
+            allowed_catalogs = frozenset({str(dbname).strip()})
+        ds = str(extra.get("schema_name") or "").strip()
+        if ds:
+            allowed_schemas = frozenset({ds})
+    elif provider in ("mysql", "mariadb", "clickhouse"):
+        if dbname and str(dbname).strip():
+            allowed_schemas = frozenset({str(dbname).strip()})
+    elif provider == "mssql":
+        if dbname and str(dbname).strip():
+            allowed_catalogs = frozenset({str(dbname).strip()})
+        sch = str(extra.get("schema_name") or "").strip()
+        if sch:
+            allowed_schemas = frozenset({sch})
+
+    ast = parse_read_only_select(
+        sql,
+        allowed_tables=allowed_tables,
+        allowed_schemas=allowed_schemas,
+        allowed_catalogs=allowed_catalogs,
+        dialect=dialect,
+    )
     limited_ast = _apply_max_rows_limit(ast, int(max_rows))
     wrapped_sql = limited_ast.sql(dialect=dialect)
 
@@ -1435,7 +1485,7 @@ def execute_connector_readonly_query(
             conn.close()
 
     if provider == "clickhouse":
-        cols, rows = _clickhouse_query(host, port or 8443, dbname or "default", db_user or "default", password, wrapped_sql)
+        cols, rows = _clickhouse_query(host, port or 8443, dbname or "default", db_user or "default", password, wrapped_sql, sslmode=sslmode)
         return pd.DataFrame(rows, columns=cols)
 
     if provider == "turso":

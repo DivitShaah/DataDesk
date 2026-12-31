@@ -523,8 +523,8 @@ class ConnectorsTests(unittest.TestCase):
 
         captured_sql: list[str] = []
 
-        def _capture_ch(*_a):
-            captured_sql.append(_a[-1])
+        def _capture_ch(*_a, **_kw):
+            captured_sql.append(_a[5])
             return ["id"], [{"id": 1}]
 
         with patch("services.connectors._clickhouse_query", side_effect=_capture_ch):
@@ -612,7 +612,7 @@ class ConnectorsTests(unittest.TestCase):
         from services.connectors import discover_connector_schema
 
         ch_sqls: list[str] = []
-        with patch("services.connectors._clickhouse_query", side_effect=lambda *a: (ch_sqls.append(a[-1]), ([], []))[1]):
+        with patch("services.connectors._clickhouse_query", side_effect=lambda *a, **_kw: (ch_sqls.append(a[5]), ([], []))[1]):
             discover_connector_schema(
                 provider="clickhouse",
                 host="ch.example.com",
@@ -788,8 +788,80 @@ class ConnectorsTests(unittest.TestCase):
             _clickhouse_query("2001:db8::1", 8443, "default", "ro", "pw", "SELECT 1")
             self.assertTrue(mock_post.call_args[0][0].startswith("https://[2001:db8::1]:8443/"))
 
-            _clickhouse_query("[2001:db8::1]", 8123, "default", "ro", "pw", "SELECT 1")
+            _clickhouse_query("[2001:db8::1]", 8123, "default", "ro", "pw", "SELECT 1", sslmode="disable")
             self.assertTrue(mock_post.call_args[0][0].startswith("http://[2001:db8::1]:8123/"))
+
+            _clickhouse_query("[2001:db8::1]", 8123, "default", "ro", "pw", "SELECT 1", sslmode="require")
+            self.assertTrue(mock_post.call_args[0][0].startswith("https://[2001:db8::1]:8123/"))
+
+    def test_high4_clickhouse_sslmode_forwarded_and_enforced(self) -> None:
+        from services.connectors import (
+            _clickhouse_query,
+            discover_connector_schema,
+            execute_connector_readonly_query,
+            test_connector_connection,
+        )
+
+        # Scheme selection: https unless sslmode is disable/allow on port 80/8123.
+        with patch("services.connectors._pinned_http_post_json", return_value={"meta": [], "data": []}) as mock_post:
+            for mode in ("require", "prefer", "verify-ca", "verify-full", ""):
+                with self.subTest(mode=mode):
+                    _clickhouse_query("ch.example.com", 8123, "default", "ro", "pw", "SELECT 1", sslmode=mode)
+                    self.assertTrue(mock_post.call_args[0][0].startswith("https://ch.example.com:8123/"))
+            for mode in ("disable", "allow"):
+                with self.subTest(mode=mode):
+                    _clickhouse_query("ch.example.com", 8123, "default", "ro", "pw", "SELECT 1", sslmode=mode)
+                    self.assertTrue(mock_post.call_args[0][0].startswith("http://ch.example.com:8123/"))
+                    _clickhouse_query("ch.example.com", 8443, "default", "ro", "pw", "SELECT 1", sslmode=mode)
+                    self.assertTrue(mock_post.call_args[0][0].startswith("https://ch.example.com:8443/"))
+
+        # All 3 callers forward sslmode to _clickhouse_query.
+        with patch("services.connectors._clickhouse_query", return_value=(["c"], [])) as mock_ch:
+            test_connector_connection(
+                provider="clickhouse", host="ch.example.com", port=8123, dbname="default",
+                db_user="ro", password="pw", sslmode="verify-full",
+            )
+            self.assertEqual(mock_ch.call_args.kwargs.get("sslmode"), "verify-full")
+
+            discover_connector_schema(
+                provider="clickhouse", host="ch.example.com", port=8123, dbname="default",
+                db_user="ro", password="pw", sslmode="verify-ca",
+            )
+            self.assertEqual(mock_ch.call_args.kwargs.get("sslmode"), "verify-ca")
+
+            execute_connector_readonly_query(
+                provider="clickhouse", host="ch.example.com", port=8123, dbname="default",
+                db_user="ro", password="pw", sslmode="disable", extra={},
+                sql="SELECT c FROM events", allowed_tables=frozenset({"events"}),
+            )
+            self.assertEqual(mock_ch.call_args.kwargs.get("sslmode"), "disable")
+
+    def test_high3_execute_connector_passes_configured_schemas_and_catalogs(self) -> None:
+        from services.connectors import execute_connector_readonly_query
+        from services.sql_validation import SQLValidationError
+
+        with patch("services.connectors._databricks_query", return_value=(["x"], [{"x": 1}])):
+            df = execute_connector_readonly_query(
+                provider="databricks", host="dbc.cloud.databricks.com", port=443, dbname="prod",
+                db_user="-", password="tok", sslmode="require",
+                extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "analytics"},
+                sql="SELECT x FROM prod.analytics.orders", allowed_tables=frozenset({"orders"}),
+            )
+            self.assertEqual(df.iloc[0]["x"], 1)
+            with self.assertRaises(SQLValidationError):
+                execute_connector_readonly_query(
+                    provider="databricks", host="dbc.cloud.databricks.com", port=443, dbname="prod",
+                    db_user="-", password="tok", sslmode="require",
+                    extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "analytics"},
+                    sql="SELECT x FROM other_cat.analytics.orders", allowed_tables=frozenset({"orders"}),
+                )
+            with self.assertRaises(SQLValidationError):
+                execute_connector_readonly_query(
+                    provider="databricks", host="dbc.cloud.databricks.com", port=443, dbname="prod",
+                    db_user="-", password="tok", sslmode="require",
+                    extra={"http_path": "/sql/1.0/warehouses/wh1", "schema_name": "analytics"},
+                    sql="SELECT x FROM prod.other_schema.orders", allowed_tables=frozenset({"orders"}),
+                )
 
     def test_mongo_client_checks_ssrf_for_mongodb_net_hosts(self) -> None:
         import sys

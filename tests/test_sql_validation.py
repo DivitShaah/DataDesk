@@ -183,10 +183,28 @@ class SQLValidationTests(unittest.TestCase):
             is_read_only_select(
                 "SELECT * FROM `dev`.`stepright`.`orders`",
                 allowed_tables=allowed,
+                allowed_catalogs=frozenset({"dev"}),
+                allowed_schemas=frozenset({"stepright"}),
                 dialect="databricks",
             )
         )
         self.assertTrue(
+            is_read_only_select(
+                "SELECT * FROM stepright.orders",
+                allowed_tables=allowed,
+                allowed_schemas=frozenset({"stepright"}),
+                dialect="databricks",
+            )
+        )
+        # Without explicit allowlists, arbitrary non-system schemas/catalogs must be rejected.
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM `dev`.`stepright`.`orders`",
+                allowed_tables=allowed,
+                dialect="databricks",
+            )
+        )
+        self.assertFalse(
             is_read_only_select(
                 "SELECT * FROM stepright.orders",
                 allowed_tables=allowed,
@@ -898,6 +916,84 @@ class SQLValidationTests(unittest.TestCase):
         self.assertIn("<question>", captured["up"])
         self.assertIn("<failed_sql>", captured["up"])
         self.assertIn("<database_error>", captured["up"])
+
+
+    def test_high2_rejects_mssql_locking_table_hints(self):
+        allowed = frozenset({"orders", "customers"})
+        hints = (
+            "UPDLOCK",
+            "XLOCK",
+            "HOLDLOCK",
+            "TABLOCKX",
+            "ROWLOCK",
+            "PAGLOCK",
+            "TABLOCK",
+            "READPAST",
+            "NOWAIT",
+            "NOLOCK",
+        )
+        for hint in hints:
+            sql = f"SELECT * FROM orders WITH ({hint})"
+            with self.subTest(hint=hint):
+                self.assertFalse(is_read_only_select(sql, allowed_tables=allowed, dialect="tsql"))
+        for sql in (
+            "SELECT * FROM orders WITH (UPDLOCK, HOLDLOCK)",
+            "SELECT * FROM orders (UPDLOCK)",
+            "SELECT * FROM orders o JOIN customers c WITH (XLOCK) ON o.customer_id = c.id",
+            "WITH cte AS (SELECT * FROM orders WITH (TABLOCKX)) SELECT * FROM cte",
+        ):
+            with self.subTest(sql=sql):
+                self.assertFalse(is_read_only_select(sql, allowed_tables=allowed, dialect="tsql"))
+        # Plain MSSQL SELECT without table hints remains valid.
+        self.assertTrue(
+            is_read_only_select("SELECT TOP 5 * FROM orders", allowed_tables=allowed, dialect="tsql")
+        )
+
+    def test_high3_warehouse_rejects_arbitrary_schemas_catalogs_when_allowlists_none(self):
+        allowed = frozenset({"orders"})
+        cases = (
+            ("bigquery", "SELECT * FROM other_dataset.orders"),
+            ("bigquery", "SELECT * FROM other_proj.other_dataset.orders"),
+            ("mysql", "SELECT * FROM other_db.orders"),
+            ("tsql", "SELECT * FROM other_schema.orders"),
+            ("tsql", "SELECT * FROM other_db.other_schema.orders"),
+            ("databricks", "SELECT * FROM other_schema.orders"),
+            ("databricks", "SELECT * FROM other_cat.other_schema.orders"),
+            ("snowflake", "SELECT * FROM other_schema.orders"),
+            ("snowflake", "SELECT * FROM public.orders"),
+            ("snowflake", "SELECT * FROM other_db.other_schema.orders"),
+        )
+        for dialect, sql in cases:
+            with self.subTest(dialect=dialect, sql=sql):
+                self.assertFalse(is_read_only_select(sql, allowed_tables=allowed, dialect=dialect))
+
+        # Explicitly allowing catalog/schema permits the matching reference.
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT * FROM my_db.my_schema.orders",
+                allowed_tables=allowed,
+                allowed_catalogs=frozenset({"my_db"}),
+                allowed_schemas=frozenset({"my_schema"}),
+                dialect="snowflake",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT * FROM my_db.orders",
+                allowed_tables=allowed,
+                allowed_schemas=frozenset({"my_db"}),
+                dialect="mysql",
+            )
+        )
+        # Missing allowed_catalogs still blocks three-part even if allowed_schemas matches.
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT * FROM other_db.my_schema.orders",
+                allowed_tables=allowed,
+                allowed_schemas=frozenset({"my_schema"}),
+                dialect="databricks",
+            )
+        )
 
 
 if __name__ == "__main__":

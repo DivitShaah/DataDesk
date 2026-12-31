@@ -195,6 +195,7 @@ _FORBIDDEN_EXPRESSIONS = (
     exp.Into,
     exp.Lock,
     exp.Operator,
+    exp.WithTableHint,
 )
 _NILADIC_SYSTEM_FUNCTIONS = frozenset(
     {
@@ -457,8 +458,9 @@ def parse_read_only_select(
                 is_warehouse_dialect
                 and catalog.lower() not in _SYSTEM_SCHEMAS
                 and schema.lower() not in _SYSTEM_SCHEMAS
-                and (catalogs_allowlist is None or catalog.lower() in catalogs_allowlist)
-                and (schemas_allowlist is None or not schema or schema.lower() in schemas_allowlist)
+                and catalogs_allowlist is not None
+                and catalog.lower() in catalogs_allowlist
+                and (not schema or (schemas_allowlist is not None and schema.lower() in schemas_allowlist))
                 and name in tables_allowlist
             ):
                 continue
@@ -472,7 +474,8 @@ def parse_read_only_select(
             if (
                 is_warehouse_dialect
                 and schema.lower() not in _SYSTEM_SCHEMAS
-                and (schemas_allowlist is None or schema.lower() in schemas_allowlist)
+                and schemas_allowlist is not None
+                and schema.lower() in schemas_allowlist
                 and name in tables_allowlist
             ):
                 continue
@@ -480,8 +483,7 @@ def parse_read_only_select(
                 schema == "public"
                 and (
                     not is_warehouse_dialect
-                    or schemas_allowlist is None
-                    or "public" in schemas_allowlist
+                    or (schemas_allowlist is not None and "public" in schemas_allowlist)
                 )
                 and name in tables_allowlist
             ):
