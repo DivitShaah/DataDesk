@@ -2245,7 +2245,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         '</div>' +
         truncNote +
         '<div class="res-table-slot">' + renderTableHtml(item.columns, item.rows, pageSize, 0) + '</div>' +
-        (hasRows ? '<div class="ai-analysis-bar"><span class="muted" style="font-size:13px">Want insights and recommended charts from this output?</span><button type="button" class="btn btn-solid btn-sm ai-analysis-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg><span>AI Analysis</span></button></div><div class="ai-analysis-slot hidden"></div>' : "");
+        '<div class="ai-analysis-bar' + (hasRows ? '' : ' hidden') + '"><span class="muted" style="font-size:13px">Want insights and recommended charts from this output?</span><button type="button" class="btn btn-solid btn-sm ai-analysis-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg><span>AI Analysis</span></button></div><div class="ai-analysis-slot hidden"></div>';
       function bindTablePager(){
         var oldPager = card.querySelector(".tbl-pager");
         if(oldPager) oldPager.remove();
@@ -2317,6 +2317,8 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
             var slot = card.querySelector(".res-table-slot");
             if(slot) slot.innerHTML = renderTableHtml(item.columns, item.rows, pageSize, 0);
             bindTablePager();
+            var aiBarEl = card.querySelector(".ai-analysis-bar");
+            if(aiBarEl) aiBarEl.classList.toggle("hidden", totalRows === 0);
             var aiSlotEl = card.querySelector(".ai-analysis-slot");
             if(aiSlotEl){
               delete aiSlotEl.dataset.rendered;
@@ -3042,7 +3044,7 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         var startPref = localStorage.getItem("datadesk_start_tab") || "auto";
         var startSel = document.getElementById("dash-start-pref");
         if(startSel) startSel.value = startPref;
-        Promise.all([loadConnectorsCatalog(), loadConnections(), loadDatasets(), loadDashboards(false)]).then(function(){
+        Promise.all([loadConnectorsCatalog(), loadConnections(), loadDatasets(), loadDashboards(false, false, true)]).then(function(){
           var savedTab = sessionStorage.getItem("nl2sql_ws_tab");
           var hasWidgets = (state.dashboards || []).some(function(d){ return (d.widgets || []).length > 0; });
           var targetTab = savedTab;
@@ -4102,7 +4104,10 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
         + '<div class="dash-w-body"><span class="muted" style="font-size:12px">Click Refresh or Refresh All to load live data.</span></div></div>';
     }).join("");
     widgets.forEach(function(w){
-      var card = grid.querySelector('[data-wid="'+w.id+'"]');
+      var rawWid = String(w.id);
+      var escWid = (typeof CSS !== "undefined" && CSS.escape) ? CSS.escape(rawWid) : rawWid.replace(/["\\]/g, "\\$&");
+      var card = grid.querySelector('[data-wid="'+escWid+'"]');
+      if(!card) return;
       var bodyEl = card.querySelector(".dash-w-body");
       card.querySelectorAll("[data-wviz]").forEach(function(vb){
         vb.addEventListener("click", function(){
@@ -4159,15 +4164,15 @@ tr.row-highlight td{background:rgba(16,185,129,.16)!important;color:#fff!importa
       if(meta) meta.innerHTML = '<span class="dash-pulse-dot"></span><span>Refreshed just now \u00b7 0 AI tokens</span>';
     }
   }
-  async function loadDashboards(autoRefresh, forceFetch){
+  async function loadDashboards(autoRefresh, forceFetch, skipRender){
     if(!forceFetch && state.dashboards && _tabCache.dashAt && (Date.now() - _tabCache.dashAt) < 60000){
-      renderDashboardsView(!!autoRefresh);
+      if(!skipRender) renderDashboardsView(!!autoRefresh);
       return;
     }
     var res = await api("/api/dashboards");
     state.dashboards = (res.ok && res.data && res.data.dashboards) ? res.data.dashboards : [];
     _tabCache.dashAt = Date.now();
-    renderDashboardsView(!!autoRefresh);
+    if(!skipRender) renderDashboardsView(!!autoRefresh);
   }
   var dashAutoTimer = null;
   function applyDashAutoRefresh(msVal){
