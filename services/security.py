@@ -142,8 +142,10 @@ def validate_remote_host_ssrf(
 def mask_host(host: str) -> str:
     """Return a partially masked hostname safe for logs and summary views."""
     cleaned = (host or "").strip()
-    if len(cleaned) <= 6:
+    if len(cleaned) <= 7:
         return "***"
+    if len(cleaned) <= 10:
+        return f"{cleaned[:2]}***{cleaned[-2:]}"
     return f"{cleaned[:3]}***{cleaned[-4:]}"
 
 

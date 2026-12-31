@@ -269,13 +269,24 @@ def enforce_tenant_rate_limit(tenant_id: str) -> None:
         )
 
 
+def _parse_optional_cap(limits: dict[str, str], key: str, default: int | None) -> int | None:
+    raw = limits.get(key)
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+        return default
+    return max(int(raw), 0)
+
+
 def enforce_prompt_and_output_limits(
     system_prompt: str,
     user_prompt: str,
     max_output_tokens: int,
     limits: dict[str, str],
 ) -> int:
-    max_chars = max(int(limits.get("max_prompt_chars") or 24000), 500)
+    try:
+        max_chars = max(int(limits.get("max_prompt_chars") or 24000), 500)
+        cap_out = max(int(limits.get("max_output_tokens") or 1500), 64)
+    except (TypeError, ValueError) as exc:
+        _raise_billing_unavailable(exc)
     total_chars = len(system_prompt or "") + len(user_prompt or "")
     if total_chars > max_chars:
         raise BillingBlockedError(
@@ -283,7 +294,6 @@ def enforce_prompt_and_output_limits(
             "Question and schema exceed the maximum allowed prompt size.",
             status_code=400,
         )
-    cap_out = max(int(limits.get("max_output_tokens") or 1500), 64)
     return min(max(int(max_output_tokens or cap_out), 1), cap_out)
 
 
@@ -322,11 +332,17 @@ def check_platform_caps(
     today_start = _utc_today_start_iso()
 
     try:
-        global_cap = max(int(limits.get("global_daily_cap_minor") or 0), 0)
-        uncertain_cap = max(int(limits.get("uncertain_daily_cap_per_tenant") or 10), 1)
-        demo_cap = max(int(limits.get("public_demo_daily_cap") or 200), 0)
+        global_cap = _parse_optional_cap(limits, "global_daily_cap_minor", None)
+        uncertain_cap = _parse_optional_cap(limits, "uncertain_daily_cap_per_tenant", 10)
+        demo_cap = _parse_optional_cap(limits, "public_demo_daily_cap", 200)
         svc = (service_client_factory or create_service_client)()
-        if global_cap > 0:
+        if global_cap is not None:
+            if global_cap == 0:
+                raise BillingBlockedError(
+                    "global_daily_cap",
+                    "Platform daily AI capacity reached. Configure your own API key (BYOK) or try again tomorrow.",
+                    status_code=429,
+                )
             rows = _fetch_all_rows(
                 lambda: svc.table("usage_events")
                 .select("cost_minor,reserved_minor,status")
@@ -349,6 +365,12 @@ def check_platform_caps(
                 )
 
         if tenant_id and workspace_scope == "tenant":
+            if uncertain_cap == 0:
+                raise BillingBlockedError(
+                    "uncertain_daily_cap",
+                    "Too many timed-out AI requests today. Please try again later.",
+                    status_code=429,
+                )
             u_rows = _fetch_all_rows(
                 lambda: svc.table("usage_events")
                 .select("id")
@@ -364,7 +386,13 @@ def check_platform_caps(
                     status_code=429,
                 )
 
-        if workspace_scope == "public_demo" and demo_cap > 0:
+        if workspace_scope == "public_demo":
+            if demo_cap == 0:
+                raise BillingBlockedError(
+                    "public_demo_daily_cap",
+                    "Public Demo daily AI limit reached. Sign in to continue.",
+                    status_code=429,
+                )
             d_rows = _fetch_all_rows(
                 lambda: svc.table("usage_events")
                 .select("id")
@@ -508,21 +536,37 @@ def get_or_init_tenant_billing(
         )
         if res.data:
             return dict(res.data[0])
-        ins = (
-            svc.table("tenant_billing")
-            .insert(
-                {
-                    "tenant_id": tenant_id,
-                    "billing_mode": "free_trial",
-                    "free_quota_total": max(int(default_free_quota), 0),
-                    "free_quota_used": 0,
-                    "credits_balance_minor": 0,
-                }
+        try:
+            ins = (
+                svc.table("tenant_billing")
+                .insert(
+                    {
+                        "tenant_id": tenant_id,
+                        "billing_mode": "free_trial",
+                        "free_quota_total": max(int(default_free_quota), 0),
+                        "free_quota_used": 0,
+                        "credits_balance_minor": 0,
+                    }
+                )
+                .execute()
             )
-            .execute()
-        )
-        if ins.data:
-            return dict(ins.data[0])
+            if ins.data:
+                return dict(ins.data[0])
+        except Exception as ins_exc:
+            code = str(getattr(ins_exc, "code", "") or "").upper()
+            msg = str(ins_exc).lower()
+            is_unique_violation = code == "23505" or "duplicate key" in msg or "unique constraint" in msg
+            if is_unique_violation:
+                retry = (
+                    svc.table("tenant_billing")
+                    .select("*")
+                    .eq("tenant_id", tenant_id)
+                    .limit(1)
+                    .execute()
+                )
+                if retry.data:
+                    return dict(retry.data[0])
+            raise
     except Exception as exc:
         if _is_missing_billing_schema_error(exc):
             return None

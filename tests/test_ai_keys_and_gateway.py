@@ -284,6 +284,21 @@ class AIKeyCryptoAndRedactionTests(unittest.TestCase):
         self.assertGreaterEqual(logged.count("[REDACTED_API_KEY]"), 2)
         self.assertIn("outer failure", logged)
 
+    def test_redact_secrets_handles_x_goog_api_key_and_base64_bearer_tokens(self):
+        goog_key = "testGoogKeyValue+123/456=="
+        bearer_tok = "abc+def/ghi=jkl+mno/pqr=="
+        text = f"headers={{'x-goog-api-key': '{goog_key}', 'Authorization': 'Bearer {bearer_tok}'}}"
+        redacted = redact_secrets(text)
+        self.assertNotIn(goog_key, redacted)
+        self.assertNotIn(bearer_tok, redacted)
+        self.assertGreaterEqual(redacted.count("[REDACTED_API_KEY]"), 2)
+
+        # Also covers unquoted x-goog-api-key header format
+        raw_hdr = f"x-goog-api-key: {goog_key}"
+        redacted_hdr = redact_secrets(raw_hdr)
+        self.assertNotIn(goog_key, redacted_hdr)
+        self.assertIn("[REDACTED_API_KEY]", redacted_hdr)
+
 
 class ProviderAdapterAndGatewayTests(unittest.TestCase):
     def test_universal_provider_registry_and_custom_https_guard(self):

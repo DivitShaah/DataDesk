@@ -1815,6 +1815,120 @@ class Milestone2BillingTests(unittest.TestCase):
         self.assertIs(updated["is_admin"], False)
         self.assertIs(updated["allow_platform_fallback"], True)
 
+    def test_enforce_prompt_and_output_limits_malformed_strings_fail_closed(self):
+        from services.billing_service import enforce_prompt_and_output_limits
+
+        for bad_limits in (
+            {"max_prompt_chars": "not-an-int"},
+            {"max_output_tokens": "abc"},
+            {"max_prompt_chars": "12.5"},
+        ):
+            with self.subTest(bad_limits=bad_limits):
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    enforce_prompt_and_output_limits("sys", "user", 500, bad_limits)
+                self.assertEqual(ctx.exception.code, "billing_unavailable")
+                self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_check_platform_caps_explicit_zero_blocks_instead_of_unlimited(self):
+        from services.billing_service import check_platform_caps
+
+        svc = _FakeBillingServiceClient()
+        for val in ("0", 0):
+            with self.subTest(cap="global_daily_cap_minor", val=val):
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    check_platform_caps(
+                        tenant_id="t-zero",
+                        limits={"global_daily_cap_minor": val},
+                        workspace_scope="tenant",
+                        service_client_factory=lambda: svc,
+                    )
+                self.assertEqual(ctx.exception.code, "global_daily_cap")
+                self.assertEqual(ctx.exception.status_code, 429)
+
+            with self.subTest(cap="uncertain_daily_cap_per_tenant", val=val):
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    check_platform_caps(
+                        tenant_id="t-zero",
+                        limits={"uncertain_daily_cap_per_tenant": val},
+                        workspace_scope="tenant",
+                        service_client_factory=lambda: svc,
+                    )
+                self.assertEqual(ctx.exception.code, "uncertain_daily_cap")
+                self.assertEqual(ctx.exception.status_code, 429)
+
+            with self.subTest(cap="public_demo_daily_cap", val=val):
+                with self.assertRaises(BillingBlockedError) as ctx:
+                    check_platform_caps(
+                        tenant_id=None,
+                        limits={"public_demo_daily_cap": val},
+                        workspace_scope="public_demo",
+                        service_client_factory=lambda: svc,
+                    )
+                self.assertEqual(ctx.exception.code, "public_demo_daily_cap")
+                self.assertEqual(ctx.exception.status_code, 429)
+
+        # Absent / None keeps existing unlimited/default behavior
+        check_platform_caps(
+            tenant_id="t-ok",
+            limits={},
+            workspace_scope="tenant",
+            service_client_factory=lambda: svc,
+        )
+        check_platform_caps(
+            tenant_id=None,
+            limits={"public_demo_daily_cap": None},
+            workspace_scope="public_demo",
+            service_client_factory=lambda: svc,
+        )
+
+    def test_get_or_init_tenant_billing_reselects_on_unique_constraint_race(self):
+        from services.billing_service import get_or_init_tenant_billing
+
+        existing_row = {
+            "tenant_id": "t-race",
+            "billing_mode": "free_trial",
+            "free_quota_total": 50,
+            "free_quota_used": 3,
+            "credits_balance_minor": 0,
+        }
+
+        class _RaceQuery:
+            def __init__(self, state):
+                self._state = state
+                self._op = "select"
+
+            def select(self, *_args):
+                self._op = "select"
+                return self
+
+            def insert(self, _payload):
+                self._op = "insert"
+                return self
+
+            def eq(self, *_args):
+                return self
+
+            def limit(self, *_args):
+                return self
+
+            def execute(self):
+                res = MagicMock()
+                if self._op == "select":
+                    self._state["select_calls"] += 1
+                    res.data = [dict(existing_row)] if self._state["select_calls"] >= 2 else []
+                    return res
+                err = RuntimeError("duplicate key value violates unique constraint")
+                err.code = "23505"
+                raise err
+
+        state = {"select_calls": 0}
+        svc = MagicMock()
+        svc.table.side_effect = lambda _name: _RaceQuery(state)
+
+        row = get_or_init_tenant_billing("t-race", service_client_factory=lambda: svc)
+        self.assertEqual(row, existing_row)
+        self.assertEqual(state["select_calls"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

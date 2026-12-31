@@ -123,6 +123,9 @@ class SecurityAndSSRFTests(unittest.TestCase):
 
     def test_mask_host_and_config_secrets_fallback(self):
         self.assertEqual(mask_host("short"), "***")
+        self.assertEqual(mask_host("1.2.3.4"), "***")
+        self.assertEqual(mask_host("1.2.3.45"), "1.***45")
+        self.assertEqual(mask_host("a.bcde.com"), "a.***om")
         self.assertTrue(mask_host("db.supabase.co").startswith("db."))
         self.assertNotIn("supabase.co", mask_host("db.supabase.co"))
 

@@ -18,8 +18,8 @@ _KEY_PATTERNS = (
     re.compile(r"\bAIza[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\bxai-[A-Za-z0-9_-]{12,}\b"),
     re.compile(r"\bpplx-[A-Za-z0-9_-]{12,}\b"),
-    re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._-]{16,}"),
-    re.compile(r"(?i)(x-api-key['\"\s:=]+)[A-Za-z0-9._-]{12,}"),
+    re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._+/=-]{16,}"),
+    re.compile(r"(?i)(x-(?:goog-)?api-key['\"\s:=]+)[A-Za-z0-9._+/=-]{12,}"),
 )
 
 _SENSITIVE_ENV_VARS = (
