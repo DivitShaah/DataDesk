@@ -14,6 +14,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pandas as pd
 from sqlalchemy import create_engine, event
@@ -165,7 +166,8 @@ def ensure_public_demo_db(db_path: Path | None = None) -> Path:
 def create_public_demo_engine(db_path: Path | None = None) -> Engine:
     """Create a strictly read-only SQLite engine against the 3-table demo DB."""
     target = ensure_public_demo_db(db_path)
-    uri = f"file:{target.resolve().as_posix()}?mode=ro"
+    encoded_path = quote(target.resolve().as_posix(), safe="/:")
+    uri = f"file:{encoded_path}?mode=ro"
     engine = create_engine(
         "sqlite:///",
         creator=lambda: sqlite3.connect(

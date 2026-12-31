@@ -12,7 +12,18 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
-_LEADING_INVISIBLE_CHARS = " \t\r\n\f\v\ufeff\u200b"
+# Strip ASCII/C1 control chars plus Unicode whitespace/format/invisible chars before formula detection.
+_LEADING_INVISIBLE_CHARS = (
+    " "
+    + "".join(chr(c) for c in range(0x00, 0x20))
+    + "\x7f"
+    + "".join(chr(c) for c in range(0x80, 0xA0))
+    + "\u00a0\u00ad"
+    + "".join(chr(c) for c in range(0x2000, 0x2010))
+    + "".join(chr(c) for c in range(0x2028, 0x2030))
+    + "".join(chr(c) for c in range(0x205F, 0x2070))
+    + "\u3000\ufeff"
+)
 _ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _INVALID_SHEET_CHARS_RE = re.compile(r"[\\/*?:\[\]]")
 _TIME_COL_RE = re.compile(r"(date|month|year|week|day|time|quarter|period)", re.IGNORECASE)

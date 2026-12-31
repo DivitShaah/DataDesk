@@ -151,6 +151,39 @@ class ExportAndChartTests(unittest.TestCase):
         self.assertEqual(sanitize_export_cell("\u200b-10"), "'\u200b-10")
         self.assertEqual(sanitize_export_cell("\ufeffsafe"), "\ufeffsafe")
 
+    def test_high10_sanitize_export_cell_strips_control_and_unicode_invisible_chars(self):
+        prefixes = [
+            "\x00",
+            "\x08",
+            "\x0b",
+            "\x0c",
+            "\x1f",
+            "\x7f",
+            "\x85",
+            "\x9f",
+            "\u00a0",
+            "\u00ad",
+            "\u2002",
+            "\u200e",
+            "\u200f",
+            "\u2028",
+            "\u202e",
+            "\u202f",
+            "\u205f",
+            "\u2060",
+            "\u206f",
+            "\u3000",
+            "\ufeff",
+        ]
+        for ch in prefixes:
+            for trigger in ("=1+1", "+1", "-1", "@SUM(A1)"):
+                payload = f"{ch}{trigger}"
+                with self.subTest(prefix=repr(ch), trigger=trigger):
+                    self.assertEqual(sanitize_export_cell(payload), "'" + payload)
+        self.assertEqual(sanitize_export_cell("\x00\u00a0\u202e\u3000=CMD()"), "'\x00\u00a0\u202e\u3000=CMD()")
+        self.assertEqual(sanitize_export_cell("\u00a0safe text"), "\u00a0safe text")
+        self.assertEqual(sanitize_export_cell("\u3000123"), "\u3000123")
+
     def test_l5_dataframe_to_pdf_bytes_handles_50_wide_long_columns(self):
         cols = [f"very_long_column_name_{i}_with_extra_text" for i in range(50)]
         rows = [{c: "x" * 200 for c in cols}]
