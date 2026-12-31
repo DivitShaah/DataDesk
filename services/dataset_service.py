@@ -16,6 +16,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 import pandas as pd
 from sqlalchemy import create_engine, event
@@ -387,9 +388,11 @@ def delete_user_dataset(user_id: str, dataset_id: str) -> bool:
 
 def create_readonly_sqlite_engine(db_path: Path) -> Engine:
     resolved = db_path.resolve()
+    encoded_path = quote(resolved.as_posix(), safe="/:")
+    uri = f"file:{encoded_path}?mode=ro"
     engine = create_engine(
-        f"sqlite+pysqlite:///file:{resolved.as_posix()}?mode=ro&uri=true",
-        connect_args={"uri": True, "check_same_thread": False},
+        "sqlite+pysqlite:///",
+        creator=lambda: sqlite3.connect(uri, uri=True, check_same_thread=False),
     )
 
     @event.listens_for(engine, "connect")

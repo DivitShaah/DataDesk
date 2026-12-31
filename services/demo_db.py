@@ -9,6 +9,8 @@ SECURITY INVARIANT:
 from __future__ import annotations
 
 from contextlib import closing
+import math
+import re
 import sqlite3
 import time
 from collections.abc import Mapping
@@ -36,6 +38,7 @@ DEMO_ALLOWED_FUNCTIONS = DEFAULT_ALLOWED_FUNCTIONS | frozenset(
 
 DEMO_MAX_ROWS = 200
 DEMO_TIMEOUT_SECONDS = 3.0
+_DEMO_UNSAFE_WRITE_RE = re.compile(r"\b(?:delete|drop|update)\b")
 
 DEMO_EXAMPLES: list[str] = [
     "Show the top 5 employees with the highest salary",
@@ -196,7 +199,7 @@ def generate_public_demo_sql_fallback(question: str) -> dict[str, Any]:
 
     if "offline" in cleaned:
         raise ConnectionError("Demo mode offline error simulation.")
-    if "delete" in cleaned or "drop" in cleaned or "update " in cleaned:
+    if _DEMO_UNSAFE_WRITE_RE.search(cleaned):
         return {
             "sql": "DELETE FROM employees WHERE id = 1",
             "explanation": "Simulated unsafe write query to demonstrate SQL blocking.",
@@ -281,7 +284,7 @@ def execute_public_demo_query(
     timeout_seconds: float | None = None,
 ) -> pd.DataFrame:
     """Validate and execute a single SELECT against the isolated 3-table demo DB."""
-    if not isinstance(max_rows, int) or max_rows <= 0 or max_rows > DEMO_MAX_ROWS:
+    if isinstance(max_rows, bool) or not isinstance(max_rows, int) or max_rows <= 0 or max_rows > DEMO_MAX_ROWS:
         raise ValueError(f"max_rows must be between 1 and {DEMO_MAX_ROWS}.")
 
     ast = parse_read_only_select(
@@ -293,9 +296,14 @@ def execute_public_demo_query(
     normalized_sql = ast.sql(dialect="sqlite")
     wrapped_sql = f"SELECT * FROM ({normalized_sql}) AS demo_result LIMIT {max_rows}"
 
-    deadline_seconds = (
-        DEMO_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
-    )
+    if timeout_seconds is None:
+        deadline_seconds = DEMO_TIMEOUT_SECONDS
+    else:
+        if isinstance(timeout_seconds, bool):
+            raise ValueError("timeout_seconds must be a positive finite number.")
+        deadline_seconds = float(timeout_seconds)
+        if not math.isfinite(deadline_seconds) or deadline_seconds <= 0:
+            raise ValueError("timeout_seconds must be a positive finite number.")
     deadline = time.monotonic() + deadline_seconds
 
     def _check_deadline() -> int:

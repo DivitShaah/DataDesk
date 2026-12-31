@@ -103,7 +103,14 @@ def dataframe_to_excel_bytes(
         ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 48)
 
     if sql_text.strip():
-        meta_ws = wb.create_sheet(title="Query")
+        meta_title = "Query"
+        existing_lower = {name.lower() for name in wb.sheetnames}
+        if meta_title.lower() in existing_lower:
+            idx = 2
+            while f"Query ({idx})".lower() in existing_lower:
+                idx += 1
+            meta_title = f"Query ({idx})"
+        meta_ws = wb.create_sheet(title=meta_title)
         meta_ws.append(["Field", "Value"])
         meta_ws.cell(row=1, column=1).font = header_font
         meta_ws.cell(row=1, column=2).font = header_font

@@ -164,6 +164,8 @@ def validate_connection_inputs(
     elif not cleaned_host:
         raise ConnectionServiceError("Host / Account identifier is required.")
 
+    if isinstance(port, bool):
+        raise ConnectionServiceError("Port must be a number between 1 and 65535.")
     try:
         port_int = int(port) if port not in (None, "", 0) else default_port
     except (TypeError, ValueError) as exc:
@@ -214,7 +216,8 @@ def build_customer_postgres_engine(
 ) -> Engine:
     """Create an isolated PostgreSQL SQLAlchemy engine after validating SSRF rules."""
     resolved_ips = validate_remote_host_ssrf(host)
-    if sslmode not in (ALLOWED_SSLMODES - {"prefer"}):
+    normalized_sslmode = (sslmode or "").strip().lower()
+    if normalized_sslmode not in (ALLOWED_SSLMODES - {"prefer"}):
         raise ConnectionServiceError("Invalid SSL mode.")
 
     url = URL.create(
@@ -227,7 +230,7 @@ def build_customer_postgres_engine(
     )
     connect_args: dict[str, Any] = {
         "connect_timeout": connect_timeout,
-        "sslmode": sslmode,
+        "sslmode": normalized_sslmode,
     }
     if resolved_ips:
         # Pin validated public IP to prevent DNS-rebinding TOCTOU while keeping host for TLS SNI.
@@ -282,14 +285,17 @@ def get_tenant_engine(
         return cached_engine
 
     # Build engine (including DNS SSRF check) outside _ENGINE_LOCK.
-    new_engine = build_customer_postgres_engine(
-        host=host,
-        port=port,
-        dbname=dbname,
-        db_user=db_user,
-        password=plaintext_password,
-        sslmode=sslmode,
-    )
+    try:
+        new_engine = build_customer_postgres_engine(
+            host=host,
+            port=port,
+            dbname=dbname,
+            db_user=db_user,
+            password=plaintext_password,
+            sslmode=sslmode,
+        )
+    except SSRFValidationError as exc:
+        raise ConnectionServiceError(str(exc)) from exc
     stale_after: list[Engine] = []
     duplicate_engine: Engine | None = None
     with _ENGINE_LOCK:
@@ -373,14 +379,17 @@ def test_postgres_connection(
                 f"Could not connect to {validated['provider']}. Verify host, credentials, and network access."
             ) from exc
 
-    engine = build_customer_postgres_engine(
-        host=validated["host"],
-        port=validated["port"],
-        dbname=validated["dbname"],
-        db_user=validated["db_user"],
-        password=password,
-        sslmode=validated["sslmode"],
-    )
+    try:
+        engine = build_customer_postgres_engine(
+            host=validated["host"],
+            port=validated["port"],
+            dbname=validated["dbname"],
+            db_user=validated["db_user"],
+            password=password,
+            sslmode=validated["sslmode"],
+        )
+    except SSRFValidationError as exc:
+        raise ConnectionServiceError(str(exc)) from exc
     try:
         with engine.connect() as conn:
             with conn.begin():
@@ -532,7 +541,7 @@ def save_user_connection(
         db_user=db_user,
         sslmode=sslmode,
     )
-    if not password:
+    if not password or not str(password).strip():
         raise ConnectionServiceError("Database password or API token is required.")
 
     packed_secret = pack_connector_secret(password, extra)
@@ -545,14 +554,17 @@ def save_user_connection(
 
     if discover_schema:
         if validated["provider"] in POSTGRES_WIRE_PROVIDERS:
-            engine = build_customer_postgres_engine(
-                host=validated["host"],
-                port=validated["port"],
-                dbname=validated["dbname"],
-                db_user=validated["db_user"],
-                password=password,
-                sslmode=validated["sslmode"],
-            )
+            try:
+                engine = build_customer_postgres_engine(
+                    host=validated["host"],
+                    port=validated["port"],
+                    dbname=validated["dbname"],
+                    db_user=validated["db_user"],
+                    password=password,
+                    sslmode=validated["sslmode"],
+                )
+            except SSRFValidationError as exc:
+                raise ConnectionServiceError(str(exc)) from exc
             try:
                 schema_map = discover_public_schema(engine)
                 selected = list(schema_map.keys())[:MAX_TABLES_IN_PROMPT]

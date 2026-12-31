@@ -365,6 +365,32 @@ class UserDatasetServiceTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in remaining], [rec["id"]])
         self.assertTrue(db_path.exists())
 
+    def test_low_create_readonly_sqlite_engine_percent_encodes_path(self):
+        import sqlite3
+
+        special_dir = self.tmp_dir / "dir with space#hash"
+        special_dir.mkdir(parents=True, exist_ok=True)
+        db_path = special_dir / "data file#1.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("CREATE TABLE items (id INTEGER, name TEXT)")
+            conn.execute("INSERT INTO items (id, name) VALUES (1, 'alpha')")
+            conn.commit()
+        finally:
+            conn.close()
+
+        engine = ds_svc.create_readonly_sqlite_engine(db_path)
+        try:
+            df = ds_svc.execute_readonly_sqlite_query(
+                engine,
+                "SELECT id, name FROM items",
+                allowed_tables=frozenset({"items"}),
+            )
+            self.assertEqual(len(df), 1)
+            self.assertEqual(df.iloc[0]["name"], "alpha")
+        finally:
+            engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

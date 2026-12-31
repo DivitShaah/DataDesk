@@ -542,7 +542,15 @@ def unpack_connector_secret(raw: str) -> tuple[str, dict[str, Any]]:
     if raw and raw.startswith(_PACKED_PREFIX):
         try:
             obj = json.loads(raw)
-            return str(obj.get("secret") or ""), dict(obj.get("extra") or {})
+            if (
+                isinstance(obj, dict)
+                and set(obj.keys()) == {"__nl2sql_v2", "secret", "extra"}
+                and obj.get("__nl2sql_v2") == 1
+                and not isinstance(obj.get("__nl2sql_v2"), bool)
+                and isinstance(obj.get("secret"), str)
+                and isinstance(obj.get("extra"), dict)
+            ):
+                return obj["secret"], dict(obj["extra"])
         except Exception:
             pass
     return raw, {}

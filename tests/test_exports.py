@@ -208,6 +208,25 @@ class ExportAndChartTests(unittest.TestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
         self.assertGreater(len(pdf_bytes), 500)
 
+    def test_low_dataframe_to_excel_bytes_avoids_query_sheet_collision(self):
+        for title in ("Query", "query"):
+            with self.subTest(sheet_name=title):
+                xlsx = dataframe_to_excel_bytes(
+                    ["id", "name"],
+                    [{"id": 1, "name": "Alice"}],
+                    sheet_name=title,
+                    sql_text="SELECT id, name FROM users;",
+                )
+                wb = load_workbook(io.BytesIO(xlsx))
+                self.assertEqual(len(wb.sheetnames), 2)
+                self.assertEqual(wb.sheetnames[0], title)
+                self.assertEqual(wb[title]["A1"].value, "id")
+                self.assertEqual(wb[title]["B2"].value, "Alice")
+                meta_sheet = wb.sheetnames[1]
+                self.assertNotEqual(meta_sheet.lower(), title.lower())
+                self.assertEqual(wb[meta_sheet]["A2"].value, "Generated SQL")
+                self.assertEqual(wb[meta_sheet]["B2"].value, "SELECT id, name FROM users;")
+
 
 if __name__ == "__main__":
     unittest.main()

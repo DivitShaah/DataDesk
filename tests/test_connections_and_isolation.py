@@ -624,6 +624,123 @@ class ConnectionsAndIsolationTests(unittest.TestCase):
                     service_client_factory=lambda: _FailingUpdateSvc(),
                 )
 
+    def test_low_validate_connection_inputs_rejects_bool_port(self):
+        from services.connection_service import validate_connection_inputs
+
+        with patch("services.security.socket.getaddrinfo", side_effect=self.public_resolver):
+            for bad_port in (True, False):
+                with self.subTest(port=bad_port):
+                    with self.assertRaisesRegex(ConnectionServiceError, "Port must be"):
+                        validate_connection_inputs(
+                            name="BoolPort",
+                            provider="postgresql",
+                            host="db.example.com",
+                            port=bad_port,
+                            dbname="analytics",
+                            db_user="ro_user",
+                        )
+
+    def test_low_save_user_connection_rejects_whitespace_password(self):
+        with patch("services.security.socket.getaddrinfo", side_effect=self.public_resolver):
+            for bad_pw in ("", "   ", "\t\n"):
+                with self.subTest(password=repr(bad_pw)):
+                    with self.assertRaisesRegex(ConnectionServiceError, "password"):
+                        save_user_connection(
+                            user_id="user-a",
+                            user_email="a@example.com",
+                            name="WS PW",
+                            provider="postgresql",
+                            host="db.example.com",
+                            port=5432,
+                            dbname="analytics",
+                            db_user="ro_user",
+                            password=bad_pw,
+                            discover_schema=False,
+                            encryption_key=self.fernet_key,
+                            service_client_factory=lambda: self.svc,
+                        )
+
+    def test_low_build_customer_postgres_engine_normalizes_sslmode(self):
+        from services.connection_service import build_customer_postgres_engine
+
+        with patch("services.security.socket.getaddrinfo", side_effect=self.public_resolver), \
+             patch("services.connection_service.create_engine", return_value=MagicMock()) as mock_create:
+            build_customer_postgres_engine(
+                host="db.example.com",
+                port=5432,
+                dbname="analytics",
+                db_user="ro_user",
+                password="pw",
+                sslmode="  VERIFY-FULL  ",
+            )
+        self.assertEqual(mock_create.call_args.kwargs["connect_args"]["sslmode"], "verify-full")
+
+    def test_low_ssrf_errors_wrapped_as_connection_service_error(self):
+        from services.connection_service import test_postgres_connection
+        from services.security import SSRFValidationError, encrypt_secret
+
+        enc_pw = encrypt_secret("pw", encryption_key=self.fernet_key)
+        with patch(
+            "services.connection_service.build_customer_postgres_engine",
+            side_effect=SSRFValidationError("Blocked private IP"),
+        ):
+            with self.assertRaisesRegex(ConnectionServiceError, "Blocked private IP"):
+                get_tenant_engine(
+                    user_id="user-a",
+                    connection_id="conn-ssrf",
+                    host="db.example.com",
+                    port=5432,
+                    dbname="analytics",
+                    db_user="ro_user",
+                    encrypted_password=enc_pw,
+                    encryption_key=self.fernet_key,
+                )
+            with patch("services.security.socket.getaddrinfo", side_effect=self.public_resolver):
+                with self.assertRaisesRegex(ConnectionServiceError, "Blocked private IP"):
+                    test_postgres_connection(
+                        provider="postgresql",
+                        host="db.example.com",
+                        port=5432,
+                        dbname="analytics",
+                        db_user="ro_user",
+                        password="pw",
+                    )
+                with self.assertRaisesRegex(ConnectionServiceError, "Blocked private IP"):
+                    save_user_connection(
+                        user_id="user-a",
+                        user_email="a@example.com",
+                        name="SSRF Save",
+                        provider="postgresql",
+                        host="db.example.com",
+                        port=5432,
+                        dbname="analytics",
+                        db_user="ro_user",
+                        password="pw",
+                        discover_schema=True,
+                        encryption_key=self.fernet_key,
+                        service_client_factory=lambda: self.svc,
+                    )
+
+    def test_low_unpack_connector_secret_requires_valid_v2_envelope(self):
+        from services.connectors import pack_connector_secret, unpack_connector_secret
+
+        packed = pack_connector_secret("real-pw", {"schema_name": "sales"})
+        self.assertEqual(unpack_connector_secret(packed), ("real-pw", {"schema_name": "sales"}))
+
+        literal_cases = [
+            '{"__nl2sql_v2":1}',
+            '{"__nl2sql_v2":1,"secret":"x"}',
+            '{"__nl2sql_v2":1,"secret":"x","extra":{},"other":2}',
+            '{"__nl2sql_v2":2,"secret":"x","extra":{}}',
+            '{"__nl2sql_v2":true,"secret":"x","extra":{}}',
+            '{"__nl2sql_v2":1,"secret":123,"extra":{}}',
+            '{"__nl2sql_v2":1,"secret":"x","extra":[]}',
+            '{"__nl2sql_v2":not-json',
+        ]
+        for raw in literal_cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(unpack_connector_secret(raw), (raw, {}))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,38 @@ class PublicDemoTests(unittest.TestCase):
         values = list(df["annual_contract_value"])
         self.assertEqual(values, sorted(values, reverse=True))
 
+    def test_low_generate_public_demo_sql_fallback_word_boundaries(self):
+        from services.demo_db import generate_public_demo_sql_fallback
+
+        for benign in ("Show dropdown customers", "Show updated employees", "backdrop report"):
+            with self.subTest(question=benign):
+                res = generate_public_demo_sql_fallback(benign)
+                self.assertTrue(res["sql"].lstrip().upper().startswith("SELECT"))
+
+        for unsafe in ("drop employees table", "please delete rows", "update salary"):
+            with self.subTest(question=unsafe):
+                res = generate_public_demo_sql_fallback(unsafe)
+                self.assertTrue(res["sql"].lstrip().upper().startswith("DELETE"))
+
+    def test_low_execute_public_demo_query_rejects_bool_max_rows_and_invalid_timeout(self):
+        for bad_max_rows in (True, False):
+            with self.subTest(max_rows=bad_max_rows):
+                with self.assertRaises(ValueError):
+                    execute_public_demo_query(
+                        self.engine,
+                        "SELECT * FROM employees",
+                        max_rows=bad_max_rows,
+                    )
+
+        for bad_timeout in (0, -1, -0.5, float("nan"), float("inf"), float("-inf"), True, False):
+            with self.subTest(timeout_seconds=bad_timeout):
+                with self.assertRaises(ValueError):
+                    execute_public_demo_query(
+                        self.engine,
+                        "SELECT * FROM employees",
+                        timeout_seconds=bad_timeout,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
