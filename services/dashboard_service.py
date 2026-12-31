@@ -77,7 +77,9 @@ def _scope_query(query: Any, *, user_id: str, tenant_id: str | None) -> Any:
     return query.eq("user_id", user_id).is_("tenant_id", "null")
 
 
-def list_dashboards(*, user_id: str, tenant_id: str | None = None) -> list[dict[str, Any]]:
+def list_dashboards(
+    *, user_id: str, tenant_id: str | None = None, include_sql: bool = True
+) -> list[dict[str, Any]]:
     """Return all dashboards and their pinned widgets for the current Solo/Tenant scope."""
     svc = create_service_client()
     dash_q = _scope_query(
@@ -89,10 +91,13 @@ def list_dashboards(*, user_id: str, tenant_id: str | None = None) -> list[dict[
     if not dashboards:
         return []
 
+    widget_cols = (
+        "id,dashboard_id,title,source_type,source_id,saved_sql,viz_type,viz_config,position,created_at"
+        if include_sql
+        else "id,dashboard_id,title,source_type,source_id,viz_type,viz_config,position,created_at"
+    )
     w_q = _scope_query(
-        svc.table("dashboard_widgets").select(
-            "id,dashboard_id,title,source_type,source_id,saved_sql,viz_type,viz_config,position,created_at"
-        ),
+        svc.table("dashboard_widgets").select(widget_cols),
         user_id=user_id,
         tenant_id=tenant_id,
     ).order("position", desc=False).order("created_at", desc=False)

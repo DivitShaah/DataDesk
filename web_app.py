@@ -218,6 +218,7 @@ def _rate_limit_response(
         return JSONResponse(
             {"error": f"Rate limit exceeded. Try again in {retry_after}s."},
             status_code=429,
+            headers={"Retry-After": str(max(1, int(retry_after)))},
         )
     return None
 
@@ -2682,6 +2683,10 @@ def _require_dashboard_editor(tenant_ctx: TenantContext | None) -> JSONResponse 
     return None
 
 
+def _dashboard_error_status(exc: DashboardServiceError) -> int:
+    return 404 if "not found" in str(exc).lower() else 400
+
+
 async def api_dashboards_list(request: Request) -> JSONResponse:
     def _worker():
         try:
@@ -2689,14 +2694,30 @@ async def api_dashboards_list(request: Request) -> JSONResponse:
             tenant_ctx = _resolve_tenant_ctx(user, request)
         except (AuthenticationError, SupabaseConfigError, TenantAccessError, TenantServiceError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
+        include_sql = tenant_ctx is None or tenant_ctx.can_query
         try:
             dashboards = list_dashboards(
                 user_id=user.user_id,
                 tenant_id=tenant_ctx.tenant_id if tenant_ctx else None,
+                include_sql=include_sql,
             )
         except Exception as exc:
             logger.warning("List dashboards failed: %s", exc.__class__.__name__)
-            return JSONResponse({"dashboards": [], "warning": "Dashboards unavailable (check migration 015)."})
+            return JSONResponse(
+                {"error": "Dashboards unavailable. Please try again later."},
+                status_code=503,
+            )
+        if not include_sql:
+            dashboards = [
+                {
+                    **d,
+                    "widgets": [
+                        {k: v for k, v in w.items() if k != "saved_sql"}
+                        for w in (d.get("widgets") or [])
+                    ],
+                }
+                for d in dashboards
+            ]
         return JSONResponse({"dashboards": dashboards})
 
     return await _run_in_pool(_worker)
@@ -2759,7 +2780,7 @@ async def api_dashboards_delete(request: Request) -> JSONResponse:
                 dashboard_id=dashboard_id,
             )
         except DashboardServiceError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return JSONResponse({"error": str(exc)}, status_code=_dashboard_error_status(exc))
         return JSONResponse({"status": "ok"})
 
     return await _run_in_pool(_worker)
@@ -2840,7 +2861,8 @@ async def api_dashboards_add_widget(request: Request) -> JSONResponse:
                 viz_config=body.get("viz_config") if isinstance(body.get("viz_config"), dict) else {},
             )
         except (DashboardServiceError, SQLValidationError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            status_code = _dashboard_error_status(exc) if isinstance(exc, DashboardServiceError) else 400
+            return JSONResponse({"error": str(exc)}, status_code=status_code)
         return JSONResponse({"widget": widget}, status_code=201)
 
     return await _run_in_pool(_worker)
@@ -2868,7 +2890,7 @@ async def api_dashboards_delete_widget(request: Request) -> JSONResponse:
                 widget_id=widget_id,
             )
         except DashboardServiceError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return JSONResponse({"error": str(exc)}, status_code=_dashboard_error_status(exc))
         return JSONResponse({"status": "ok"})
 
     return await _run_in_pool(_worker)
@@ -2920,7 +2942,21 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
                 source_tables=base_permitted,
             )
             if not has_access or not permitted:
-                return JSONResponse({"error": "Access denied for your role on this data source."}, status_code=403)
+                bg_task = _manual_sql_log_task(
+                    workspace_type="customer_postgres",
+                    status="blocked",
+                    raw_sql=raw_sql,
+                    error_code="rbac_denied",
+                    user=user,
+                    tenant_ctx=tenant_ctx,
+                    connection_id=source_id,
+                    source_label=f"Widget {widget_id}",
+                )
+                return JSONResponse(
+                    {"error": "Access denied for your role on this data source."},
+                    status_code=403,
+                    background=bg_task,
+                )
             try:
                 payload, _label = _execute_connection_manual_sql(
                     summary,
@@ -2932,11 +2968,43 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
                     max_rows=_effective_max_rows(tenant_ctx),
                 )
             except (SQLValidationError, ConnectorError) as exc:
-                return JSONResponse({"error": str(exc)}, status_code=400)
+                is_sql_err = isinstance(exc, SQLValidationError)
+                bg_task = _manual_sql_log_task(
+                    workspace_type="customer_postgres",
+                    status="blocked" if is_sql_err else "error",
+                    raw_sql=raw_sql,
+                    error_code="sql_validation" if is_sql_err else exc.__class__.__name__,
+                    user=user,
+                    tenant_ctx=tenant_ctx,
+                    connection_id=source_id,
+                    source_label=f"Widget {widget_id}",
+                )
+                return JSONResponse({"error": str(exc)}, status_code=400, background=bg_task)
             except Exception as exc:
+                is_to = _is_timeout_error(exc)
                 logger.warning("Dashboard widget refresh failed (%s): %s", summary.provider, exc.__class__.__name__)
-                return JSONResponse({"error": "Widget query failed."}, status_code=400)
-            return JSONResponse(payload)
+                bg_task = _manual_sql_log_task(
+                    workspace_type="customer_postgres",
+                    status="error",
+                    raw_sql=raw_sql,
+                    error_code="timeout" if is_to else exc.__class__.__name__,
+                    user=user,
+                    tenant_ctx=tenant_ctx,
+                    connection_id=source_id,
+                    source_label=f"Widget {widget_id}",
+                )
+                return JSONResponse({"error": "Widget query failed."}, status_code=400, background=bg_task)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="ok",
+                raw_sql=raw_sql,
+                row_count=payload.get("row_count", 0),
+                user=user,
+                tenant_ctx=tenant_ctx,
+                connection_id=source_id,
+                source_label=f"Widget {widget_id}",
+            )
+            return JSONResponse(payload, background=bg_task)
 
         owner_key = tenant_id if tenant_id else user.user_id
         try:
@@ -2950,7 +3018,20 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
             source_tables=sorted(base_tables),
         )
         if not has_access or not role_tables:
-            return JSONResponse({"error": "Access denied for your role on this dataset."}, status_code=403)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="blocked",
+                raw_sql=raw_sql,
+                error_code="rbac_denied",
+                user=user,
+                tenant_ctx=tenant_ctx,
+                source_label=f"Widget {widget_id}",
+            )
+            return JSONResponse(
+                {"error": "Access denied for your role on this dataset."},
+                status_code=403,
+                background=bg_task,
+            )
         engine_factory, _sp2, _allowed = get_owned_dataset_context(
             owner_key,
             source_id,
@@ -2964,11 +3045,39 @@ async def api_dashboards_refresh_widget(request: Request) -> JSONResponse:
                 max_rows=_effective_max_rows(tenant_ctx),
             )
         except SQLValidationError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="blocked",
+                raw_sql=raw_sql,
+                error_code="sql_validation",
+                user=user,
+                tenant_ctx=tenant_ctx,
+                source_label=f"Widget {widget_id}",
+            )
+            return JSONResponse({"error": str(exc)}, status_code=400, background=bg_task)
         except Exception as exc:
+            is_to = _is_timeout_error(exc)
             logger.warning("Dashboard dataset widget refresh failed: %s", exc.__class__.__name__)
-            return JSONResponse({"error": "Widget query failed."}, status_code=400)
-        return JSONResponse(payload)
+            bg_task = _manual_sql_log_task(
+                workspace_type="customer_postgres",
+                status="error",
+                raw_sql=raw_sql,
+                error_code="timeout" if is_to else exc.__class__.__name__,
+                user=user,
+                tenant_ctx=tenant_ctx,
+                source_label=f"Widget {widget_id}",
+            )
+            return JSONResponse({"error": "Widget query failed."}, status_code=400, background=bg_task)
+        bg_task = _manual_sql_log_task(
+            workspace_type="customer_postgres",
+            status="ok",
+            raw_sql=raw_sql,
+            row_count=payload.get("row_count", 0),
+            user=user,
+            tenant_ctx=tenant_ctx,
+            source_label=f"Widget {widget_id}",
+        )
+        return JSONResponse(payload, background=bg_task)
 
     return await _run_in_pool(_worker)
 

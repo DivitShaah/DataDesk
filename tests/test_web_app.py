@@ -3135,6 +3135,262 @@ class WebAppTests(unittest.TestCase):
         self.assertIn('e.key === "ArrowRight"', html)
         self.assertIn('e.key === "ArrowLeft"', html)
 
+    def test_rate_limit_response_sets_retry_after_header(self):
+        limiter = MagicMock()
+        limiter.check_and_consume.return_value = (False, 42)
+        res = web_app._rate_limit_response(limiter, _make_request("POST", "/api/demo/query"), scope="demo")
+        self.assertIsNotNone(res)
+        self.assertEqual(res.status_code, 429)
+        self.assertEqual(res.headers.get("retry-after"), "42")
+
+        limiter.check_and_consume.return_value = (False, 0)
+        res_min = web_app._rate_limit_response(limiter, _make_request("POST", "/api/demo/query"), scope="demo")
+        self.assertEqual(res_min.headers.get("retry-after"), "1")
+
+    def test_dashboard_refresh_widget_logs_audit_and_query_without_rows(self):
+        from sqlalchemy import create_engine
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="mem-1",
+            email="mem@example.com",
+            full_name="Member",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok-m",
+            refresh_token="ref-m",
+        )
+        ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-sales",
+            role_name="Sales",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=False,
+        )
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE orders (id INT, revenue INT)")
+            conn.exec_driver_sql("INSERT INTO orders VALUES (1, 987654)")
+
+        widget_row = {
+            "id": "w-1",
+            "dashboard_id": "d-1",
+            "title": "Daily Revenue",
+            "source_type": "dataset",
+            "source_id": "ds-1",
+            "saved_sql": "SELECT id, revenue FROM orders",
+        }
+        req = _make_request("POST", "/api/dashboards/widgets/w-1/refresh", path_params={"widget_id": "w-1"})
+
+        try:
+            with (
+                patch("web_app._rate_limit_response", return_value=None),
+                patch("web_app._require_verified_user", return_value=user),
+                patch("web_app._resolve_tenant_ctx", return_value=ctx),
+                patch("web_app.get_dashboard_widget", return_value=widget_row),
+                patch("web_app.get_owned_dataset_context", return_value=(lambda: eng, "Table orders", {"orders"})),
+                patch("web_app.filter_tables_for_role", return_value=(True, ["orders"])),
+                patch("web_app.record_query_log") as mock_qlog,
+                patch("web_app.write_audit_log") as mock_alog,
+            ):
+                r_ok = _run(web_app.api_dashboards_refresh_widget(req))
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertIsNotNone(r_ok.background)
+                r_ok.background.func(*r_ok.background.args, **r_ok.background.kwargs)
+                mock_qlog.assert_called_once()
+                mock_alog.assert_called_once()
+                self.assertEqual(mock_qlog.call_args.kwargs["status"], "ok")
+                self.assertEqual(mock_qlog.call_args.kwargs["row_count"], 1)
+                self.assertNotIn("987654", repr(mock_qlog.call_args))
+                self.assertNotIn("987654", repr(mock_alog.call_args))
+                self.assertEqual(mock_alog.call_args.kwargs["event_type"], "query_allowed")
+
+            with (
+                patch("web_app._rate_limit_response", return_value=None),
+                patch("web_app._require_verified_user", return_value=user),
+                patch("web_app._resolve_tenant_ctx", return_value=ctx),
+                patch("web_app.get_dashboard_widget", return_value=widget_row),
+                patch("web_app.get_owned_dataset_context", return_value=(lambda: eng, "Table orders", {"orders"})),
+                patch("web_app.filter_tables_for_role", return_value=(False, [])),
+                patch("web_app.record_query_log") as mock_qlog,
+                patch("web_app.write_audit_log") as mock_alog,
+            ):
+                r_blk = _run(web_app.api_dashboards_refresh_widget(req))
+                self.assertEqual(r_blk.status_code, 403)
+                self.assertIsNotNone(r_blk.background)
+                r_blk.background.func(*r_blk.background.args, **r_blk.background.kwargs)
+                self.assertEqual(mock_qlog.call_args.kwargs["status"], "blocked")
+                self.assertEqual(mock_alog.call_args.kwargs["event_type"], "query_blocked")
+        finally:
+            eng.dispose()
+
+    def test_dashboards_list_redacts_saved_sql_and_returns_503_on_error(self):
+        from services import dashboard_service
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="u-1",
+            email="u@example.com",
+            full_name="User",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        no_query_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-view",
+            role_name="Viewer",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=False,
+            can_export=False,
+        )
+        can_query_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-q",
+            role_name="Analyst",
+            is_admin=False,
+            can_manage_sources=False,
+            can_query=True,
+            can_export=False,
+        )
+        sample_dash = [{"id": "d-1", "name": "Ops", "widgets": [{"id": "w-1", "title": "Rev", "saved_sql": "SELECT secret FROM salary"}]}]
+
+        # Defensively omitted when can_query is False and include_sql=False passed
+        with (
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=no_query_ctx),
+            patch("web_app.list_dashboards", return_value=sample_dash) as mock_list,
+        ):
+            r_no_q = _run(web_app.api_dashboards_list(_make_request("GET", "/api/dashboards")))
+        self.assertEqual(r_no_q.status_code, 200)
+        self.assertFalse(mock_list.call_args.kwargs["include_sql"])
+        self.assertNotIn("saved_sql", json.loads(r_no_q.body)["dashboards"][0]["widgets"][0])
+
+        # Retained when can_query is True
+        with (
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=can_query_ctx),
+            patch("web_app.list_dashboards", return_value=sample_dash) as mock_list,
+        ):
+            r_yes_q = _run(web_app.api_dashboards_list(_make_request("GET", "/api/dashboards")))
+        self.assertEqual(r_yes_q.status_code, 200)
+        self.assertTrue(mock_list.call_args.kwargs["include_sql"])
+        self.assertIn("saved_sql", json.loads(r_yes_q.body)["dashboards"][0]["widgets"][0])
+
+        # Returns 503 on unexpected error
+        with (
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=can_query_ctx),
+            patch("web_app.list_dashboards", side_effect=RuntimeError("db down")),
+        ):
+            r_err = _run(web_app.api_dashboards_list(_make_request("GET", "/api/dashboards")))
+        self.assertEqual(r_err.status_code, 503)
+
+        # dashboard_service.list_dashboards omits saved_sql from SELECT when include_sql=False
+        mock_svc = MagicMock()
+        dash_chain = mock_svc.table.return_value.select.return_value.eq.return_value.order.return_value
+        dash_chain.execute.return_value = MagicMock(data=[{"id": "d-1", "name": "Ops"}])
+        widget_chain = mock_svc.table.return_value.select.return_value.eq.return_value.order.return_value.order.return_value
+        widget_chain.execute.return_value = MagicMock(data=[])
+        with patch("services.dashboard_service.create_service_client", return_value=mock_svc):
+            dashboard_service.list_dashboards(user_id="u-1", tenant_id="t-1", include_sql=False)
+        widget_select = mock_svc.table.return_value.select.call_args_list[1].args[0]
+        self.assertNotIn("saved_sql", widget_select)
+
+    def test_dashboard_error_status_400_vs_404_consistency(self):
+        from services.dashboard_service import DashboardServiceError
+        from services.tenant_service import TenantContext
+
+        user = AuthenticatedUser(
+            user_id="adm-1",
+            email="adm@example.com",
+            full_name="Admin",
+            role="user",
+            is_active=True,
+            email_verified=True,
+            access_token="tok",
+            refresh_token="ref",
+        )
+        admin_ctx = TenantContext(
+            tenant_id="t-1",
+            tenant_name="Acme",
+            tenant_slug="acme",
+            role_id="r-adm",
+            role_name="Admin",
+            is_admin=True,
+            can_manage_sources=True,
+            can_query=True,
+            can_export=True,
+        )
+
+        # api_dashboards_delete: invalid UUID -> 400, not found -> 404
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.delete_dashboard", side_effect=DashboardServiceError("Invalid dashboard_id format.")),
+        ):
+            r_400 = _run(web_app.api_dashboards_delete(_make_request("DELETE", "/api/dashboards/bad", path_params={"dashboard_id": "bad"})))
+        self.assertEqual(r_400.status_code, 400)
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.delete_dashboard", side_effect=DashboardServiceError("Dashboard not found or access denied.")),
+        ):
+            r_404 = _run(web_app.api_dashboards_delete(_make_request("DELETE", "/api/dashboards/missing", path_params={"dashboard_id": "missing"})))
+        self.assertEqual(r_404.status_code, 404)
+
+        # api_dashboards_add_widget: missing dashboard -> 404, invalid input -> 400
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.add_dashboard_widget", side_effect=DashboardServiceError("Dashboard not found or access denied.")),
+        ):
+            r_add_404 = _run(
+                web_app.api_dashboards_add_widget(
+                    _make_request(
+                        "POST",
+                        "/api/dashboards/d-miss/widgets",
+                        path_params={"dashboard_id": "d-miss"},
+                        json_body={"title": "W", "source_type": "invalid", "source_id": "", "saved_sql": "SELECT 1"},
+                    )
+                )
+            )
+        self.assertEqual(r_add_404.status_code, 404)
+
+        with (
+            patch("web_app._rate_limit_response", return_value=None),
+            patch("web_app._require_verified_user", return_value=user),
+            patch("web_app._resolve_tenant_ctx", return_value=admin_ctx),
+            patch("web_app.add_dashboard_widget", side_effect=DashboardServiceError("Invalid dashboard_id format.")),
+        ):
+            r_add_400 = _run(
+                web_app.api_dashboards_add_widget(
+                    _make_request(
+                        "POST",
+                        "/api/dashboards/bad/widgets",
+                        path_params={"dashboard_id": "bad"},
+                        json_body={"title": "W", "source_type": "invalid", "source_id": "", "saved_sql": "SELECT 1"},
+                    )
+                )
+            )
+        self.assertEqual(r_add_400.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
