@@ -66,6 +66,7 @@ class _FakeTableQuery:
         self._payload = None
         self._filters: list[tuple[str, str, object]] = []
         self._limit: int | None = None
+        self._order: tuple[str, bool] | None = None
 
     def select(self, *_args):
         self._op = "select"
@@ -106,6 +107,10 @@ class _FakeTableQuery:
         self._limit = n
         return self
 
+    def order(self, col: str, desc: bool = False):
+        self._order = (col, desc)
+        return self
+
     def _matches(self, row: dict) -> bool:
         for op, col, val in self._filters:
             if op == "eq" and row.get(col) != val:
@@ -122,6 +127,9 @@ class _FakeTableQuery:
             rows = self.db.setdefault(self.table, [])
             if self._op == "select":
                 out = [dict(r) for r in rows if self._matches(r)]
+                if self._order is not None:
+                    col, desc = self._order
+                    out.sort(key=lambda r: str(r.get(col) or ""), reverse=bool(desc))
                 if self._limit is not None:
                     out = out[: self._limit]
                 return SimpleNamespace(data=out)
