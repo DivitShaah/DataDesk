@@ -646,6 +646,81 @@ class QueryServiceTests(unittest.TestCase):
         self.assertEqual(clarify["mode"], "clarify")
         self.assertEqual(clarify["options"], [])
 
+    def test_execute_validated_target_sqlite_routing(self):
+        from services.demo_db import DEMO_ALLOWED_TABLES, DEMO_MAX_ROWS
+        from services.query_service import _execute_validated_target
+        from services.sql_validation import SQLValidationError
+
+        fake_engine = Mock()
+        fake_df = pd.DataFrame({"id": [1]})
+
+        # allowed_tables=None or DEMO_ALLOWED_TABLES -> execute_public_demo_query
+        for tables in (None, DEMO_ALLOWED_TABLES):
+            with self.subTest(allowed_tables=tables):
+                with patch(
+                    "services.query_service.execute_public_demo_query",
+                    return_value=fake_df,
+                ) as mock_demo, patch(
+                    "services.dataset_service.execute_readonly_sqlite_query"
+                ) as mock_ds:
+                    res = _execute_validated_target(
+                        engine=fake_engine,
+                        sql="SELECT id FROM employees",
+                        params={},
+                        allowed_tables=tables,  # type: ignore[arg-type]
+                        allowed_functions=None,
+                        dialect="sqlite",
+                        max_rows=500,
+                    )
+                self.assertIs(res, fake_df)
+                mock_demo.assert_called_once_with(
+                    fake_engine, "SELECT id FROM employees", {}, max_rows=DEMO_MAX_ROWS
+                )
+                mock_ds.assert_not_called()
+
+        # Custom allowed_tables -> execute_readonly_sqlite_query with caller's allowed_tables
+        custom_tables = frozenset({"sales"})
+        with patch(
+            "services.query_service.execute_public_demo_query"
+        ) as mock_demo, patch(
+            "services.dataset_service.execute_readonly_sqlite_query",
+            return_value=fake_df,
+        ) as mock_ds:
+            res = _execute_validated_target(
+                engine=fake_engine,
+                sql="SELECT id FROM sales",
+                params={"x": 1},
+                allowed_tables=custom_tables,
+                allowed_functions=None,
+                dialect="sqlite",
+                max_rows=250,
+            )
+        self.assertIs(res, fake_df)
+        mock_demo.assert_not_called()
+        mock_ds.assert_called_once_with(
+            fake_engine,
+            "SELECT id FROM sales",
+            {"x": 1},
+            allowed_tables=custom_tables,
+            max_rows=250,
+        )
+
+        # Caller's allowed_functions are enforced before execute_readonly_sqlite_query
+        with patch(
+            "services.dataset_service.execute_readonly_sqlite_query"
+        ) as mock_ds:
+            with self.assertRaises(SQLValidationError):
+                _execute_validated_target(
+                    engine=fake_engine,
+                    sql="SELECT COUNT(*) FROM sales",
+                    params={},
+                    allowed_tables=custom_tables,
+                    allowed_functions=frozenset({"SUM"}),
+                    dialect="sqlite",
+                    max_rows=50,
+                )
+        mock_ds.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

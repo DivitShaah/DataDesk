@@ -215,14 +215,23 @@ SYSTEM_PROMPT = build_system_prompt(SCHEMA_TEXT, dialect="PostgreSQL")
 
 
 def _decode_first_json_object(text: str) -> dict:
-    """Decode the first JSON object starting at the first '{', ignoring trailing prose."""
-    start = text.find("{")
-    if start == -1:
+    """Decode the first valid JSON object in text, skipping stray '{' and trailing prose."""
+    if not isinstance(text, str):
         raise ValueError("The model reply did not contain JSON.")
-    data, _ = json.JSONDecoder().raw_decode(text, start)
-    if not isinstance(data, dict):
-        raise ValueError("The model reply did not contain a JSON object.")
-    return data
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start == -1:
+            raise ValueError("The model reply did not contain JSON.")
+        try:
+            data, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(data, dict):
+            return data
+        pos = start + 1
 
 
 def parse_reply(text):

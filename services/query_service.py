@@ -95,11 +95,28 @@ def _execute_validated_target(
     max_rows: int,
 ) -> pd.DataFrame:
     if dialect.lower() == "sqlite":
-        return execute_public_demo_query(
+        if allowed_tables is None or frozenset(allowed_tables) == DEMO_ALLOWED_TABLES:
+            return execute_public_demo_query(
+                engine,
+                sql,
+                params,
+                max_rows=min(max_rows, DEMO_MAX_ROWS),
+            )
+        from services.dataset_service import execute_readonly_sqlite_query
+
+        if allowed_functions is not None:
+            parse_read_only_select(
+                sql,
+                allowed_tables=allowed_tables,
+                allowed_functions=allowed_functions,
+                dialect="sqlite",
+            )
+        return execute_readonly_sqlite_query(
             engine,
             sql,
             params,
-            max_rows=min(max_rows, DEMO_MAX_ROWS),
+            allowed_tables=frozenset(allowed_tables),
+            max_rows=max_rows,
         )
     return execute_read_only_query(
         engine,

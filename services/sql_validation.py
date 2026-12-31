@@ -219,7 +219,12 @@ class SQLValidationError(ValueError):
 DEFAULT_ALLOWED_FUNCTIONS = ALLOWED_FUNCTIONS
 
 
-def _normalize_identifier(ident: exp.Expression | str | None, *, case_sensitive: bool = False) -> str:
+def _normalize_identifier(
+    ident: exp.Expression | str | None,
+    *,
+    case_sensitive: bool = False,
+    fold_upper: bool = False,
+) -> str:
     """Normalize an identifier for comparison, preserving case for quoted identifiers."""
     if ident is None:
         return ""
@@ -229,18 +234,29 @@ def _normalize_identifier(ident: exp.Expression | str | None, *, case_sensitive:
             return ""
         if case_sensitive and ident.quoted:
             return name
-        return name.lower()
+        return name.upper() if fold_upper else name.lower()
     text = str(ident)
-    return text.lower() if text else ""
+    if not text:
+        return ""
+    return text.upper() if fold_upper else text.lower()
 
 
-def _cte_alias_key(cte: exp.CTE, *, case_sensitive: bool = False) -> str:
+def _cte_alias_key(
+    cte: exp.CTE,
+    *,
+    case_sensitive: bool = False,
+    fold_upper: bool = False,
+) -> str:
     """Return the normalized CTE name respecting quoted identifier case."""
     alias = cte.args.get("alias")
     ident = alias.this if isinstance(alias, exp.TableAlias) else alias
     if isinstance(ident, exp.Identifier):
-        return _normalize_identifier(ident, case_sensitive=case_sensitive)
-    return cte.alias_or_name.lower() if cte.alias_or_name else ""
+        return _normalize_identifier(
+            ident, case_sensitive=case_sensitive, fold_upper=fold_upper
+        )
+    if not cte.alias_or_name:
+        return ""
+    return cte.alias_or_name.upper() if fold_upper else cte.alias_or_name.lower()
 
 
 def _iter_tables_with_cte_scope(
@@ -248,6 +264,7 @@ def _iter_tables_with_cte_scope(
     visible_ctes: frozenset[str] = frozenset(),
     *,
     case_sensitive: bool = False,
+    fold_upper: bool = False,
 ):
     """Yield (table, visible_cte_names) respecting lexical WITH scoping."""
     with_node = node.args.get("with_")
@@ -259,7 +276,11 @@ def _iter_tables_with_cte_scope(
             all_cte_names = {
                 key
                 for cte in ctes
-                if (key := _cte_alias_key(cte, case_sensitive=case_sensitive))
+                if (
+                    key := _cte_alias_key(
+                        cte, case_sensitive=case_sensitive, fold_upper=fold_upper
+                    )
+                )
             }
             for cte in ctes:
                 if cte.this is not None:
@@ -267,8 +288,11 @@ def _iter_tables_with_cte_scope(
                         cte.this,
                         frozenset(scope_ctes | all_cte_names),
                         case_sensitive=case_sensitive,
+                        fold_upper=fold_upper,
                     )
-                if key := _cte_alias_key(cte, case_sensitive=case_sensitive):
+                if key := _cte_alias_key(
+                    cte, case_sensitive=case_sensitive, fold_upper=fold_upper
+                ):
                     scope_ctes.add(key)
         else:
             for cte in ctes:
@@ -278,8 +302,11 @@ def _iter_tables_with_cte_scope(
                         cte.this,
                         frozenset(scope_ctes),
                         case_sensitive=case_sensitive,
+                        fold_upper=fold_upper,
                     )
-                if key := _cte_alias_key(cte, case_sensitive=case_sensitive):
+                if key := _cte_alias_key(
+                    cte, case_sensitive=case_sensitive, fold_upper=fold_upper
+                ):
                     scope_ctes.add(key)
         body_ctes = frozenset(scope_ctes)
     else:
@@ -294,13 +321,16 @@ def _iter_tables_with_cte_scope(
             continue
         if isinstance(value, exp.Expression):
             yield from _iter_tables_with_cte_scope(
-                value, body_ctes, case_sensitive=case_sensitive
+                value, body_ctes, case_sensitive=case_sensitive, fold_upper=fold_upper
             )
         elif isinstance(value, list):
             for item in value:
                 if isinstance(item, exp.Expression):
                     yield from _iter_tables_with_cte_scope(
-                        item, body_ctes, case_sensitive=case_sensitive
+                        item,
+                        body_ctes,
+                        case_sensitive=case_sensitive,
+                        fold_upper=fold_upper,
                     )
 
 
@@ -338,14 +368,16 @@ def parse_read_only_select(
     }
     sql_dialect = _DIALECT_MAP.get((dialect or "postgres").strip().lower(), "postgres")
     case_sensitive_ctes = sql_dialect in ("postgres", "redshift", "oracle", "snowflake", "duckdb")
-    tables_allowlist = (
-        ALLOWED_TABLES
-        if allowed_tables is None
-        else frozenset(
-            (name.strip() if case_sensitive_ctes else name.strip().lower())
-            for name in allowed_tables
-            if name and name.strip()
+    fold_upper = sql_dialect == "snowflake"
+    raw_tables = ALLOWED_TABLES if allowed_tables is None else allowed_tables
+    tables_allowlist = frozenset(
+        (
+            (name.strip().upper() if name.strip().islower() else name.strip())
+            if fold_upper
+            else (name.strip() if case_sensitive_ctes else name.strip().lower())
         )
+        for name in raw_tables
+        if name and name.strip()
     )
     if not tables_allowlist:
         raise SQLValidationError("No approved tables are available for querying.")
@@ -435,17 +467,21 @@ def parse_read_only_select(
         raise SQLValidationError("The query contains a prohibited SQL operation.")
 
     for table, visible_ctes in _iter_tables_with_cte_scope(
-        query, case_sensitive=case_sensitive_ctes
+        query, case_sensitive=case_sensitive_ctes, fold_upper=fold_upper
     ):
         name = _normalize_identifier(
-            table.this, case_sensitive=case_sensitive_ctes
+            table.this, case_sensitive=case_sensitive_ctes, fold_upper=fold_upper
         )
         cte_lookup_name = name
         schema = _normalize_identifier(
-            table.args.get("db"), case_sensitive=case_sensitive_ctes
+            table.args.get("db"),
+            case_sensitive=case_sensitive_ctes,
+            fold_upper=fold_upper,
         )
         catalog = _normalize_identifier(
-            table.args.get("catalog"), case_sensitive=case_sensitive_ctes
+            table.args.get("catalog"),
+            case_sensitive=case_sensitive_ctes,
+            fold_upper=fold_upper,
         )
         if not name:
             raise SQLValidationError("Only approved public tables may be queried.")
@@ -480,7 +516,7 @@ def parse_read_only_select(
             ):
                 continue
             if (
-                schema == "public"
+                (schema.lower() if fold_upper else schema) == "public"
                 and (
                     not is_warehouse_dialect
                     or (schemas_allowlist is not None and "public" in schemas_allowlist)

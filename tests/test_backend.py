@@ -119,6 +119,17 @@ class BackendTests(unittest.TestCase):
         self.assertIn("&lt;/database_error&gt;", captured["user"])
         self.assertIn("WHERE a < 5", captured["user"])
 
+    def test_decode_first_json_object_handles_none_and_leading_brace(self):
+        with self.assertRaisesRegex(ValueError, "did not contain JSON"):
+            backend._decode_first_json_object(None)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(ValueError, "did not contain JSON"):
+            backend._decode_first_json_object("Note: use {placeholder} syntax only.")
+        leading = 'Note: replace {col} first:\n{"answerable": true, "sql": "SELECT 1", "explanation": "ok"}'
+        self.assertEqual(
+            backend.parse_reply(leading),
+            {"sql": "SELECT 1", "explanation": "ok"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

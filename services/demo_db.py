@@ -207,6 +207,16 @@ def generate_public_demo_sql_fallback(question: str) -> dict[str, Any]:
             "explanation": "Simulated unknown column query to demonstrate safe error handling.",
         }
     if "customer" in cleaned or "contract" in cleaned or "technology" in cleaned:
+        if "technology" in cleaned:
+            return {
+                "sql": (
+                    "SELECT name AS customer, industry, city, annual_contract_value\n"
+                    "FROM customers\n"
+                    "WHERE industry = 'Technology'\n"
+                    "ORDER BY annual_contract_value DESC"
+                ),
+                "explanation": "Lists Technology customers ordered from highest annual contract value to lowest.",
+            }
         return {
             "sql": (
                 "SELECT name AS customer, industry, city, annual_contract_value\n"

@@ -101,6 +101,17 @@ class PublicDemoTests(unittest.TestCase):
                 max_rows=DEMO_MAX_ROWS + 1,
             )
 
+    def test_technology_customers_offline_fallback_filters_industry(self):
+        from services.demo_db import DEMO_EXAMPLES, generate_public_demo_sql_fallback
+
+        fallback = generate_public_demo_sql_fallback(DEMO_EXAMPLES[3])
+        self.assertIn("WHERE industry = 'Technology'", fallback["sql"])
+        df = execute_public_demo_query(self.engine, fallback["sql"])
+        self.assertGreaterEqual(len(df), 1)
+        self.assertTrue((df["industry"] == "Technology").all())
+        values = list(df["annual_contract_value"])
+        self.assertEqual(values, sorted(values, reverse=True))
+
 
 if __name__ == "__main__":
     unittest.main()

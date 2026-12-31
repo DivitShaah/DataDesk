@@ -501,7 +501,8 @@ class SQLValidationTests(unittest.TestCase):
 
     def test_quoted_table_name_case_sensitivity_in_case_sensitive_dialects(self):
         departments_only = frozenset({"departments"})
-        for dialect in ("postgres", "snowflake", "oracle", "redshift", "duckdb"):
+        # Lowercase-folding dialects: unquoted folds to lower, quoted preserves case.
+        for dialect in ("postgres", "oracle", "redshift", "duckdb"):
             with self.subTest(dialect=dialect):
                 self.assertFalse(
                     is_read_only_select(
@@ -531,6 +532,43 @@ class SQLValidationTests(unittest.TestCase):
                         dialect=dialect,
                     )
                 )
+
+        # Snowflake folds unquoted identifiers to uppercase, quoted preserves case.
+        self.assertFalse(
+            is_read_only_select(
+                'SELECT id FROM "Departments"',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                'SELECT id FROM public."Departments"',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                'SELECT id FROM "departments"',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                'SELECT id FROM "DEPARTMENTS"',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        self.assertTrue(
+            is_read_only_select(
+                "SELECT id FROM Departments",
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
 
         # Case-insensitive dialects continue to fold quoted table names.
         for dialect in ("sqlite", "mysql"):
@@ -993,6 +1031,62 @@ class SQLValidationTests(unittest.TestCase):
                 allowed_schemas=frozenset({"my_schema"}),
                 dialect="databricks",
             )
+        )
+
+    def test_med11_snowflake_unquoted_identifier_folding(self):
+        departments_only = frozenset({"departments"})
+        # In Snowflake, unquoted identifiers fold to uppercase: orders == ORDERS == "ORDERS".
+        self.assertTrue(
+            is_read_only_select(
+                'WITH "SALARY_HISTORY" AS (SELECT 1 AS id) SELECT * FROM salary_history',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        # Quoted lowercase CTE must NOT match unquoted identifier (which folds to uppercase).
+        self.assertFalse(
+            is_read_only_select(
+                'WITH "salary_history" AS (SELECT 1 AS id) SELECT * FROM salary_history',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        # Unquoted CTE matches quoted uppercase and unquoted references, not quoted lowercase.
+        self.assertTrue(
+            is_read_only_select(
+                'WITH salary_history AS (SELECT 1 AS id) SELECT * FROM "SALARY_HISTORY"',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        self.assertFalse(
+            is_read_only_select(
+                'WITH salary_history AS (SELECT 1 AS id) SELECT * FROM "salary_history"',
+                allowed_tables=departments_only,
+                dialect="snowflake",
+            )
+        )
+        # Allowlist matching respects Snowflake uppercase folding for unquoted/quoted identifiers.
+        orders_allowed = frozenset({"orders"})
+        self.assertTrue(
+            is_read_only_select("SELECT * FROM orders", allowed_tables=orders_allowed, dialect="snowflake")
+        )
+        self.assertTrue(
+            is_read_only_select("SELECT * FROM ORDERS", allowed_tables=orders_allowed, dialect="snowflake")
+        )
+        self.assertTrue(
+            is_read_only_select('SELECT * FROM "ORDERS"', allowed_tables=orders_allowed, dialect="snowflake")
+        )
+        self.assertFalse(
+            is_read_only_select('SELECT * FROM "orders"', allowed_tables=orders_allowed, dialect="snowflake")
+        )
+        # Quoted mixed-case allowlist entry still matches only exact quoted identifier.
+        mixed_allowed = frozenset({"MyOrders"})
+        self.assertTrue(
+            is_read_only_select('SELECT * FROM "MyOrders"', allowed_tables=mixed_allowed, dialect="snowflake")
+        )
+        self.assertFalse(
+            is_read_only_select("SELECT * FROM MyOrders", allowed_tables=mixed_allowed, dialect="snowflake")
         )
 
 
