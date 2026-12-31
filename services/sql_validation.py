@@ -197,6 +197,14 @@ _FORBIDDEN_EXPRESSIONS = (
     exp.Operator,
     exp.WithTableHint,
 )
+_POSTGRES_JSON_OPERATOR_NODES = (
+    exp.JSONExtract,
+    exp.JSONExtractScalar,
+    exp.JSONBExtract,
+    exp.JSONBExtractScalar,
+    exp.ArrayContainsAll,
+    exp.ArrayContainedBy,
+)
 _NILADIC_SYSTEM_FUNCTIONS = frozenset(
     {
         "USER",
@@ -529,6 +537,10 @@ def parse_read_only_select(
             raise SQLValidationError("Only approved public tables may be queried.")
 
     for function in query.find_all(exp.Func):
+        if sql_dialect == "postgres" and isinstance(
+            function, _POSTGRES_JSON_OPERATOR_NODES
+        ):
+            continue
         name = (
             function.name.upper()
             if isinstance(function, exp.Anonymous)

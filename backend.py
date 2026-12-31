@@ -163,29 +163,47 @@ def _escape_xml_delimiters(text: str) -> str:
     )
 
 
+def _schema_has_table(schema_text: str, table_name: str) -> bool:
+    """Return True when table_name appears as a standalone identifier in schema_text."""
+    if not schema_text or not table_name:
+        return False
+    return bool(re.search(rf"(?i)\b{re.escape(table_name)}\b", schema_text))
+
+
+def _is_answerable_false(value) -> bool:
+    return value is False or (
+        isinstance(value, str) and value.strip().lower() == "false"
+    )
+
+
+def _normalize_explanation(value) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("The model explanation must be a string.")
+    return value.strip()
+
+
 def build_system_prompt(schema_text: str, *, dialect: str = "PostgreSQL") -> str:
     """Build a schema-aware read-only SQL generation prompt for any supported target."""
     dialect_key = (dialect or "PostgreSQL").strip().lower()
     dialect_note = _dialect_syntax_note(dialect)
+    rules: list[str] = []
+    if _schema_has_table(schema_text, "employee_location_history"):
+        rules.append(
+            "- For current employee office assignments, filter employee_location_history\n"
+            "  with end_date IS NULL. Include the date range when reporting past offices."
+        )
+    if _schema_has_table(schema_text, "sales") and _schema_has_table(schema_text, "orders"):
+        rules.append(
+            "- Do not join sales and orders to sum revenue; orders mirror sales."
+        )
+    rules.append(f"- {dialect_note}")
     if dialect_key == "sqlite":
-        dialect_rules = (
-            f"- {dialect_note}\n"
+        rules.append(
             "- Write valid SQLite SELECT syntax only (do not use ILIKE, DATE_TRUNC, or :: casts)."
         )
-    elif dialect_key in ("postgres", "postgresql"):
-        dialect_rules = (
-            "- For current employee office assignments if present, filter employee_location_history\n"
-            "  with end_date IS NULL. Include the date range when reporting past offices.\n"
-            "- Do not join sales and orders to sum revenue if both exist; orders mirror sales.\n"
-            f"- {dialect_note}"
-        )
-    else:
-        dialect_rules = (
-            "- For current employee office assignments if present, filter employee_location_history\n"
-            "  with end_date IS NULL. Include the date range when reporting past offices.\n"
-            "- Do not join sales and orders to sum revenue if both exist; orders mirror sales.\n"
-            f"- {dialect_note}"
-        )
+    dialect_rules = "\n".join(rules)
 
     safe_schema = _escape_xml_delimiters(schema_text)
     return f"""You turn questions about a database into one {dialect} query.
@@ -241,14 +259,14 @@ def parse_reply(text):
     """
     data = _decode_first_json_object(text)
 
-    if data.get("answerable") is False:
+    if _is_answerable_false(data.get("answerable")):
         raise ValueError("The question cannot be answered from the available tables.")
 
     sql = data.get("sql")
-    explanation = data.get("explanation")
+    explanation = _normalize_explanation(data.get("explanation"))
     if not isinstance(sql, str) or not sql.strip():
         raise ValueError("The model returned no SQL.")
-    return {"sql": sql.strip(), "explanation": "" if explanation is None else str(explanation).strip()}
+    return {"sql": sql.strip(), "explanation": explanation}
 
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
@@ -308,6 +326,18 @@ def build_intelligent_system_prompt(
     else:
         ci_filter_hint = "(e.g. `LOWER(col) = LOWER('completed')`)"
 
+    sqlite_note = (
+        "\n   - Write valid SQLite SELECT syntax only (do not use ILIKE, DATE_TRUNC, or :: casts)."
+        if dialect_key == "sqlite"
+        else ""
+    )
+    orders_revenue_rule = (
+        "\n   - Revenue on Orders: `orders` does not store a total column; compute order revenue "
+        "as `SUM(oi.quantity * oi.unit_price)` by joining `order_items oi ON oi.order_id = o.id`."
+        if _schema_has_table(schema_text, "orders") and _schema_has_table(schema_text, "order_items")
+        else ""
+    )
+
     safe_schema = _escape_xml_delimiters(schema_text)
     return f"""You are an expert {dialect} SQL engineer. Turn natural-language questions (in English, Hindi, Marathi, or Hinglish) into accurate, safe, read-only {dialect} queries.
 
@@ -323,8 +353,7 @@ Rules:
 4. Every SQL query MUST be exactly one read-only SELECT statement (CTEs with WITH ... AS are allowed) over the listed tables and columns only. Never invent columns or emit INSERT/UPDATE/DELETE/DDL.
 5. Full SQL Mastery — use whatever read-only SQL best answers the question:
    - JOINs: Infer foreign keys from column names (e.g. employee_id -> employees.id, department_id -> departments.id, customer_id -> customers.id, product_id -> products.id, order_id -> orders.id, vendor_id -> vendors.id, project_id -> projects.id). Use explicit JOIN / LEFT JOIN with short aliases and always qualify shared column names (e.g. e.name, d.name).
-   - Aggregations & Filtering: GROUP BY, HAVING, COUNT(DISTINCT ...), SUM, AVG, MIN, MAX, CASE WHEN, COALESCE, NULLIF. ALWAYS use case-insensitive matching for text/status/category/name filters {ci_filter_hint} instead of case-sensitive `=` so values like `'Completed'` match reliably.
-   - Revenue on Orders: `orders` does not store a total column; compute order revenue as `SUM(oi.quantity * oi.unit_price)` by joining `order_items oi ON oi.order_id = o.id`.
+   - Aggregations & Filtering: GROUP BY, HAVING, COUNT(DISTINCT ...), SUM, AVG, MIN, MAX, CASE WHEN, COALESCE, NULLIF. ALWAYS use case-insensitive matching for text/status/category/name filters {ci_filter_hint} instead of case-sensitive `=` so values like `'Completed'` match reliably.{orders_revenue_rule}{sqlite_note}
    - Window Functions & CTEs: WITH ... AS, DENSE_RANK(), RANK(), ROW_NUMBER(), LAG(), LEAD(), NTILE(), running totals/averages with OVER (PARTITION BY ... ORDER BY ...).
    - Subqueries & Set Ops: IN, NOT IN, EXISTS, NOT EXISTS, scalar subqueries, UNION / UNION ALL / INTERSECT / EXCEPT.
    - Nth highest/lowest (e.g. "2nd highest salary"): use SELECT DISTINCT for a single value, or include employee/entity columns if the user asks who earns/has it.
@@ -350,7 +379,7 @@ def parse_intelligent_reply(
 
     data = _decode_first_json_object(text)
 
-    if data.get("answerable") is False:
+    if _is_answerable_false(data.get("answerable")):
         raise ValueError("The question cannot be answered from the available tables.")
 
     lang = str(data.get("language") or default_language).strip().lower()
@@ -382,19 +411,19 @@ def parse_intelligent_reply(
             sql = entry.get("sql")
             if not isinstance(sql, str) or not sql.strip():
                 raise ValueError("One of the generated sub-queries had empty SQL.")
-            explanation = entry.get("explanation")
+            explanation = _normalize_explanation(entry.get("explanation"))
             items.append(
                 {
                     "sub_question": str(entry.get("sub_question") or original_question).strip(),
                     "sql": sql.strip(),
-                    "explanation": "" if explanation is None else str(explanation).strip(),
+                    "explanation": explanation,
                 }
             )
         return {"mode": "queries", "language": lang, "items": items}
 
     # Backward-compatible fallback if model returned single {"sql": ..., "explanation": ...}
     sql = data.get("sql")
-    explanation = data.get("explanation")
+    explanation = _normalize_explanation(data.get("explanation"))
     if not isinstance(sql, str) or not sql.strip():
         raise ValueError("The model returned no usable SQL.")
     return {
@@ -404,7 +433,7 @@ def parse_intelligent_reply(
             {
                 "sub_question": original_question.strip(),
                 "sql": sql.strip(),
-                "explanation": "" if explanation is None else str(explanation).strip(),
+                "explanation": explanation,
             }
         ],
     }

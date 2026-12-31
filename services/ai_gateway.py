@@ -335,6 +335,7 @@ def _call_platform_provider(
             )
             if resp.text:
                 return resp
+            raise ProviderCallError("server_error", "AI provider returned an empty response.")
 
     if not groq_key:
         raise RuntimeError("GROQ_API_KEY is not configured.")

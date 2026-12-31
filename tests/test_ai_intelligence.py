@@ -437,6 +437,55 @@ class AIIntelligenceTests(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assertEqual(detect_language(prompt), "en")
 
+    def test_offline_aggregate_summary_singular_row_and_nond(self):
+        from services.ai_intelligence import _offline_aggregate_summary
+
+        one_row = {
+            "row_count": 1,
+            "column_names": ["total"],
+            "numeric_aggregates": {},
+            "categorical_distinct_counts": {},
+        }
+        two_rows = {
+            "row_count": 2,
+            "column_names": ["total"],
+            "numeric_aggregates": {},
+            "categorical_distinct_counts": {},
+        }
+        mr_one = _offline_aggregate_summary(one_row, "mr")
+        self.assertIn("1 नोंद परत केली आहे", mr_one)
+        self.assertNotIn("नोंदी", mr_one)
+        self.assertIn("2 नोंदी परत केल्या आहेत", _offline_aggregate_summary(two_rows, "mr"))
+
+        hinglish_one = _offline_aggregate_summary(one_row, "hinglish")
+        self.assertIn("1 row return ki hai", hinglish_one)
+        self.assertNotIn("1 rows", hinglish_one)
+        self.assertIn("2 rows return kiye hain", _offline_aggregate_summary(two_rows, "hinglish"))
+
+        en_one = _offline_aggregate_summary(one_row, "en")
+        self.assertIn("1 row across 1 column.", en_one)
+
+    def test_retry_sql_for_error_guards_missing_llm(self):
+        from services.sql_generation import retry_sql_for_error
+
+        with patch("services.sql_generation.has_configured_llm", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "No LLM API key"):
+                retry_sql_for_error(
+                    "list employees",
+                    failed_sql="SELECT bad FROM employees",
+                    error_hint="no such column: bad",
+                    schema_text=DEMO_SCHEMA_TEXT,
+                    dialect="SQLite",
+                )
+
+    def test_sanitize_db_error_for_retry_redacts_token(self):
+        from services.ai_intelligence import sanitize_db_error_for_retry
+
+        err = RuntimeError("auth failed: token=supersecret123; user=alice")
+        cleaned = sanitize_db_error_for_retry(err)
+        self.assertNotIn("supersecret123", cleaned)
+        self.assertIn("token=[redacted]", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from services.ai_key_crypto import redact_secrets
 
@@ -606,7 +606,11 @@ class OpenAICompatibleAdapter(AIProviderAdapter):
                 "bad_request",
                 "A valid https:// base URL is required for custom OpenAI-compatible providers.",
             )
-        url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        parsed = urlparse(base)
+        clean_path = parsed.path.rstrip("/")
+        if not clean_path.endswith("/chat/completions"):
+            clean_path = f"{clean_path}/chat/completions"
+        url = urlunparse((parsed.scheme, parsed.netloc, clean_path, "", "", ""))
 
         payload: dict[str, Any] = {
             "model": chosen_model,

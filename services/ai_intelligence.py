@@ -262,7 +262,7 @@ def sanitize_db_error_for_retry(error: Exception) -> str:
         flags=re.IGNORECASE,
     )
     redacted = re.sub(
-        r"""(?i)\b(password|passwd|pwd)\s*=\s*(?:'(?:''|\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s;]+)""",
+        r"""(?i)\b(password|passwd|pwd|token)\s*=\s*(?:'(?:''|\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s;]+)""",
         r"\1=[redacted]",
         redacted,
     )
@@ -393,8 +393,10 @@ def _offline_aggregate_summary(stats: dict[str, Any], language: str) -> str:
             )
         )
     if language == "mr":
+        row_word = "नोंद" if rows == 1 else "नोंदी"
+        verb_word = "केली आहे" if rows == 1 else "केल्या आहेत"
         return (
-            f"क्वेरीने {len(cols)} कॉलमसह {rows} नोंदी परत केल्या आहेत."
+            f"क्वेरीने {len(cols)} कॉलमसह {rows} {row_word} परत {verb_word}."
             + (
                 f" `{next(iter(num_aggs))}` चे मूल्य {next(iter(num_aggs.values()))['min']} ते "
                 f"{next(iter(num_aggs.values()))['max']} (सरासरी {next(iter(num_aggs.values()))['avg']}) दरम्यान आहे."
@@ -404,7 +406,8 @@ def _offline_aggregate_summary(stats: dict[str, Any], language: str) -> str:
         )
     if language == "hinglish":
         return (
-            f"Query ne {len(cols)} columns ke saath {rows} rows return kiye hain."
+            f"Query ne {len(cols)} column{'' if len(cols) == 1 else 's'} ke saath "
+            f"{rows} row{'' if rows == 1 else 's'} return {'ki hai' if rows == 1 else 'kiye hain'}."
             + (
                 f" `{next(iter(num_aggs))}` ki value {next(iter(num_aggs.values()))['min']} se "
                 f"{next(iter(num_aggs.values()))['max']} (average {next(iter(num_aggs.values()))['avg']}) tak hai."
@@ -446,27 +449,16 @@ def summarize_aggregates(
     )
 
     try:
-        if groq_client_factory is not None:
-            client = groq_client_factory()
-            completion = client.chat.completions.create(
-                model="llama-3.1-8b-instant",
-                temperature=0,
-                messages=[
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-            )
-            text = (completion.choices[0].message.content or "").strip()
-        else:
-            from backend import complete_chat_with_fallback
-
-            text = complete_chat_with_fallback(
-                sys_prompt,
-                prompt,
-                temperature=0.0,
-                json_mode=False,
-                groq_model="llama-3.1-8b-instant",
-            )
+        client = groq_client_factory()
+        completion = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            temperature=0,
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": prompt},
+            ],
+        )
+        text = (completion.choices[0].message.content or "").strip()
         if text:
             return text
     except Exception:

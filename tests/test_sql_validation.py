@@ -325,12 +325,14 @@ class SQLValidationTests(unittest.TestCase):
         self.assertIn("[redacted-uri]", sanitized_drv)
         self.assertNotIn("u:p@h", sanitized_drv)
 
-        err_kv = RuntimeError("auth failed: host=db password='my secret pw'; pwd=tok123")
+        err_kv = RuntimeError("auth failed: host=db password='my secret pw'; pwd=tok123 token='api-tok-9'")
         sanitized_kv = sanitize_db_error_for_retry(err_kv)
         self.assertNotIn("my secret pw", sanitized_kv)
         self.assertNotIn("tok123", sanitized_kv)
+        self.assertNotIn("api-tok-9", sanitized_kv)
         self.assertIn("password=[redacted]", sanitized_kv)
         self.assertIn("pwd=[redacted]", sanitized_kv)
+        self.assertIn("token=[redacted]", sanitized_kv)
 
     def test_build_intelligent_system_prompt_dialect_notes_and_ilike(self):
         from backend import build_intelligent_system_prompt
@@ -352,7 +354,10 @@ class SQLValidationTests(unittest.TestCase):
             with self.subTest(dialect=dialect):
                 prompt = build_intelligent_system_prompt("Table t (id, status)", dialect=dialect)
                 self.assertIn(expected_note, prompt)
-                if expect_ilike:
+                if dialect == "SQLite":
+                    self.assertIn("do not use ILIKE, DATE_TRUNC, or :: casts", prompt)
+                    self.assertNotIn("col ILIKE", prompt)
+                elif expect_ilike:
                     self.assertIn("ILIKE", prompt)
                 else:
                     self.assertNotIn("ILIKE", prompt)
@@ -1087,6 +1092,39 @@ class SQLValidationTests(unittest.TestCase):
         )
         self.assertFalse(
             is_read_only_select("SELECT * FROM MyOrders", allowed_tables=mixed_allowed, dialect="snowflake")
+        )
+
+    def test_postgres_json_and_containment_operators_allowed(self):
+        employees_only = frozenset({"employees"})
+        valid_pg_queries = (
+            "SELECT data->'a' FROM employees",
+            "SELECT data->>'a' FROM employees",
+            "SELECT data#>'{a,b}' FROM employees",
+            "SELECT data#>>'{a,b}' FROM employees",
+            "SELECT data @> '{\"a\": 1}'::jsonb FROM employees",
+            "SELECT data <@ '{\"a\": 1}'::jsonb FROM employees",
+        )
+        for sql in valid_pg_queries:
+            with self.subTest(sql=sql):
+                self.assertTrue(
+                    is_read_only_select(sql, allowed_tables=employees_only, dialect="postgres")
+                )
+        # Explicit custom OPERATOR(...) remains blocked.
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT 1 OPERATOR(public.+) 2",
+                allowed_tables=employees_only,
+                dialect="postgres",
+            )
+        )
+        # Restricted allowlist still blocks JSON operator AST bypass in non-postgres dialects.
+        self.assertFalse(
+            is_read_only_select(
+                "SELECT data->'a' FROM employees",
+                allowed_tables=employees_only,
+                allowed_functions=frozenset({"COUNT"}),
+                dialect="sqlite",
+            )
         )
 
 
