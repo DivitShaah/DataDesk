@@ -162,15 +162,22 @@ def commit_deferred_trial_unit() -> bool:
                 question_id=qid,
                 step="generate",
             )
-            # Clear only after reserve succeeds so transient errors keep the charge retryable.
+            try:
+                settled = settle_tenant_usage(
+                    request_id=trial_req_id,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cost_minor=0,
+                    consume_trial_unit=True,
+                )
+            except Exception:
+                release_tenant_usage(request_id=trial_req_id, final_status="failed")
+                raise
+            if not settled:
+                release_tenant_usage(request_id=trial_req_id, final_status="failed")
+                return False
+            # Clear only after settle succeeds so transient errors keep the charge retryable.
             req_ctx["_deferred_trial_pending"] = None
-            settle_tenant_usage(
-                request_id=trial_req_id,
-                input_tokens=0,
-                output_tokens=0,
-                cost_minor=0,
-                consume_trial_unit=True,
-            )
             req_ctx["trial_unit_consumed"] = True
             return True
         if scope == "solo" and pending.get("user_id"):
@@ -186,14 +193,22 @@ def commit_deferred_trial_unit() -> bool:
                 estimated_tokens=0,
                 reserved_minor=0,
             )
+            try:
+                settled = settle_solo_usage(
+                    request_id=trial_req_id,
+                    input_tokens=0,
+                    output_tokens=0,
+                    consume_trial_unit=True,
+                    cost_minor=0,
+                )
+            except Exception:
+                release_solo_usage(request_id=trial_req_id, final_status="failed")
+                raise
+            if not settled or (isinstance(settled, dict) and not settled.get("settled", True)):
+                release_solo_usage(request_id=trial_req_id, final_status="failed")
+                return False
+            # Clear only after settle succeeds so transient errors keep the charge retryable.
             req_ctx["_deferred_trial_pending"] = None
-            settle_solo_usage(
-                request_id=trial_req_id,
-                input_tokens=0,
-                output_tokens=0,
-                consume_trial_unit=True,
-                cost_minor=0,
-            )
             req_ctx["trial_unit_consumed"] = True
             return True
         return False
@@ -692,6 +707,9 @@ def invoke_ai_chat(
                         request_id=str(uuid.uuid4()),
                     )
                 raise RuntimeError(exc.safe_message) from exc
+            except Exception:
+                release_tenant_usage(request_id=request_id, final_status="failed")
+                raise
 
         return _execute_metered_platform_for_tenant(
             tenant_id=effective_tenant_id,
@@ -723,6 +741,9 @@ def invoke_ai_chat(
                 effective_user_id,
                 exc.__class__.__name__,
             )
+            raise RuntimeError(
+                "Stored API key could not be decrypted. Please re-save your API key."
+            ) from exc
         if solo_byok and solo_byok.get("api_key") and solo_byok.get("provider"):
             adapter = get_provider_adapter(solo_byok["provider"])
             try:

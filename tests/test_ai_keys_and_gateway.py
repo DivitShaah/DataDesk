@@ -981,5 +981,193 @@ class LowBillingSecurityRegressionTests(unittest.TestCase):
         self.assertEqual(svc.store["usage_events"][0]["key_source"], "platform_fallback")
 
 
+class MedAiGatewayRegressionTests(unittest.TestCase):
+    def test_tenant_byok_releases_reservation_on_non_provider_exception(self):
+        from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+
+        billing_row = {
+            "tenant_id": "t-byok-err",
+            "billing_mode": "own_key",
+            "allow_platform_fallback": False,
+        }
+        fake_adapter = MagicMock()
+        fake_adapter.provider_id = "openai"
+        fake_adapter.default_model = "gpt-4o-mini"
+        fake_adapter.chat_completion.side_effect = ValueError("unexpected adapter crash")
+
+        tok = set_ai_request_context(tenant_id="t-byok-err", user_id="u-1", workspace_scope="tenant")
+        try:
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.get_or_init_tenant_billing", return_value=billing_row
+            ), patch(
+                "services.ai_gateway.enforce_tenant_rate_limit"
+            ), patch(
+                "services.ai_key_service.get_decrypted_tenant_ai_key",
+                return_value={"provider": "openai", "api_key": "sk-test-12345678", "model_override": ""},
+            ), patch(
+                "services.ai_gateway.get_provider_adapter", return_value=fake_adapter
+            ), patch(
+                "services.ai_gateway.reserve_tenant_usage"
+            ) as mock_reserve, patch(
+                "services.ai_gateway.release_tenant_usage"
+            ) as mock_release:
+                with self.assertRaises(ValueError):
+                    invoke_ai_chat("sys", "user")
+
+            reserved_req_id = mock_reserve.call_args.kwargs["request_id"]
+            mock_release.assert_called_once_with(
+                request_id=reserved_req_id,
+                final_status="failed",
+            )
+        finally:
+            reset_ai_request_context(tok)
+
+    def test_commit_deferred_trial_unit_keeps_pending_and_releases_on_settle_failure_tenant(self):
+        from services.ai_gateway import (
+            commit_deferred_trial_unit,
+            get_ai_request_context,
+            reset_ai_request_context,
+            set_ai_request_context,
+        )
+
+        tok = set_ai_request_context(
+            tenant_id="t-def", user_id="u-1", workspace_scope="tenant", question_id="q-t-1", defer_trial_unit=True
+        )
+        try:
+            ctx = get_ai_request_context()
+            pending = {
+                "scope": "tenant",
+                "tenant_id": "t-def",
+                "user_id": "u-1",
+                "provider": "groq",
+                "model": "llama-3.3-70b-versatile",
+                "question_id": "q-t-1",
+            }
+            ctx["_deferred_trial_pending"] = dict(pending)
+
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.reserve_tenant_usage"
+            ), patch(
+                "services.ai_gateway.settle_tenant_usage", return_value=False
+            ), patch(
+                "services.ai_gateway.release_tenant_usage"
+            ) as mock_release:
+                self.assertFalse(commit_deferred_trial_unit())
+                mock_release.assert_called_once_with(request_id="trial:q-t-1", final_status="failed")
+                self.assertIsNotNone(ctx["_deferred_trial_pending"])
+                self.assertFalse(ctx["trial_unit_consumed"])
+
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.reserve_tenant_usage"
+            ), patch(
+                "services.ai_gateway.settle_tenant_usage", side_effect=RuntimeError("db blip")
+            ), patch(
+                "services.ai_gateway.release_tenant_usage"
+            ) as mock_release:
+                with self.assertRaises(RuntimeError):
+                    commit_deferred_trial_unit()
+                mock_release.assert_called_once_with(request_id="trial:q-t-1", final_status="failed")
+                self.assertIsNotNone(ctx["_deferred_trial_pending"])
+                self.assertFalse(ctx["trial_unit_consumed"])
+
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.reserve_tenant_usage"
+            ), patch(
+                "services.ai_gateway.settle_tenant_usage", return_value=True
+            ), patch(
+                "services.ai_gateway.release_tenant_usage"
+            ) as mock_release:
+                self.assertTrue(commit_deferred_trial_unit())
+                mock_release.assert_not_called()
+                self.assertIsNone(ctx["_deferred_trial_pending"])
+                self.assertTrue(ctx["trial_unit_consumed"])
+        finally:
+            reset_ai_request_context(tok)
+
+    def test_commit_deferred_trial_unit_keeps_pending_and_releases_on_settle_failure_solo(self):
+        from services.ai_gateway import (
+            commit_deferred_trial_unit,
+            get_ai_request_context,
+            reset_ai_request_context,
+            set_ai_request_context,
+        )
+
+        tok = set_ai_request_context(
+            tenant_id=None, user_id="u-solo", workspace_scope="solo", question_id="q-s-1", defer_trial_unit=True
+        )
+        try:
+            ctx = get_ai_request_context()
+            pending = {
+                "scope": "solo",
+                "user_id": "u-solo",
+                "provider": "groq",
+                "model": "llama-3.3-70b-versatile",
+                "question_id": "q-s-1",
+            }
+            ctx["_deferred_trial_pending"] = dict(pending)
+
+            for bad_result in ({}, {"settled": False}):
+                with self.subTest(bad_result=bad_result):
+                    with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                        "services.ai_gateway.reserve_solo_usage"
+                    ), patch(
+                        "services.ai_gateway.settle_solo_usage", return_value=bad_result
+                    ), patch(
+                        "services.ai_gateway.release_solo_usage"
+                    ) as mock_release:
+                        self.assertFalse(commit_deferred_trial_unit())
+                        mock_release.assert_called_once_with(request_id="trial:q-s-1", final_status="failed")
+                        self.assertIsNotNone(ctx["_deferred_trial_pending"])
+                        self.assertFalse(ctx["trial_unit_consumed"])
+
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.reserve_solo_usage"
+            ), patch(
+                "services.ai_gateway.settle_solo_usage", side_effect=RuntimeError("db blip")
+            ), patch(
+                "services.ai_gateway.release_solo_usage"
+            ) as mock_release:
+                with self.assertRaises(RuntimeError):
+                    commit_deferred_trial_unit()
+                mock_release.assert_called_once_with(request_id="trial:q-s-1", final_status="failed")
+                self.assertIsNotNone(ctx["_deferred_trial_pending"])
+                self.assertFalse(ctx["trial_unit_consumed"])
+
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_gateway.reserve_solo_usage"
+            ), patch(
+                "services.ai_gateway.settle_solo_usage", return_value={"settled": True}
+            ), patch(
+                "services.ai_gateway.release_solo_usage"
+            ) as mock_release:
+                self.assertTrue(commit_deferred_trial_unit())
+                mock_release.assert_not_called()
+                self.assertIsNone(ctx["_deferred_trial_pending"])
+                self.assertTrue(ctx["trial_unit_consumed"])
+        finally:
+            reset_ai_request_context(tok)
+
+    def test_solo_byok_crypto_error_fails_closed_without_platform_fallback(self):
+        from services.ai_gateway import reset_ai_request_context, set_ai_request_context
+
+        tok = set_ai_request_context(tenant_id=None, user_id="u-solo", workspace_scope="solo")
+        try:
+            with patch("services.ai_gateway.get_platform_limits", return_value={}), patch(
+                "services.ai_key_service.get_decrypted_user_ai_key",
+                side_effect=AIKeyCryptoError("corrupted key"),
+            ), patch(
+                "services.ai_gateway.reserve_solo_usage"
+            ) as mock_reserve, patch(
+                "services.ai_gateway.GroqAdapter.chat_completion"
+            ) as mock_groq:
+                with self.assertRaises(RuntimeError) as ctx:
+                    invoke_ai_chat("sys", "user")
+                self.assertIn("could not be decrypted", str(ctx.exception))
+                mock_reserve.assert_not_called()
+                mock_groq.assert_not_called()
+        finally:
+            reset_ai_request_context(tok)
+
+
 if __name__ == "__main__":
     unittest.main()
